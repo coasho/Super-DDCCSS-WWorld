@@ -462,7 +462,7 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
     // 2. Active EA Jammer Lobes
     for (const ms::Emission& em : emissions_) {
         if (out.jammers.size() >= ipc::kMaxTacticalJammersV1) break;
-        if (em.mode != ms::EmitterMode::Jammer || !em.state || !(em.powerW > 0.0)) continue;
+        if (em.mode != ms::EmitterMode::Jammer || !em.state || em.state->crashed || em.state->diverged || !(em.powerW > 0.0)) continue;
         ipc::TacticalJammerLobeWireV1 j{};
         j.vehicleId = em.entity;
         if (const Entry* je = entry(em.entity)) j.slot = static_cast<std::uint32_t>(je->slot);

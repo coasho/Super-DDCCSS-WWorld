@@ -17,6 +17,33 @@ constexpr double kDegToRad = geom::kPi / 180.0;
 constexpr double kGravityMs2 = 9.80665;
 constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
 
+double refuelAirDensityKgM3(double altitudeMslM, double seaLevelTempK, double seaLevelPressurePa) noexcept {
+    const double h = std::isfinite(altitudeMslM) ? std::max(altitudeMslM, 0.0) : 0.0;
+    const double t0 = (std::isfinite(seaLevelTempK) && seaLevelTempK > 180.0 && seaLevelTempK < 340.0)
+                          ? seaLevelTempK
+                          : 288.15;
+    const double p0 = (std::isfinite(seaLevelPressurePa) && seaLevelPressurePa > 50000.0 && seaLevelPressurePa < 120000.0)
+                          ? seaLevelPressurePa
+                          : 101325.0;
+    if (t0 == 288.15 && p0 == 101325.0) {
+        return 1.225 * geom::densityRatio(h);
+    }
+    constexpr double kGasConstAir = 287.05287;
+    constexpr double kLapseRateKM = 0.0065;
+    constexpr double kTropopauseM = 11000.0;
+    constexpr double kExp = kGravityMs2 / (kGasConstAir * kLapseRateKM);
+    const double hClamped = std::min(h, 45000.0);
+    if (hClamped <= kTropopauseM) {
+        const double temp = std::max(180.0, t0 - kLapseRateKM * hClamped);
+        const double pressure = p0 * std::pow(temp / t0, kExp);
+        return pressure / (kGasConstAir * temp);
+    }
+    const double tTrop = std::max(180.0, t0 - kLapseRateKM * kTropopauseM);
+    const double pTrop = p0 * std::pow(tTrop / t0, kExp);
+    const double pressure = pTrop * std::exp(-kGravityMs2 * (hClamped - kTropopauseM) / (kGasConstAir * tTrop));
+    return std::max(1e-4, pressure / (kGasConstAir * tTrop));
+}
+
 // Mechanical & aerodynamic actuator limits (real KC-135R / KC-46A flying boom and hose-drogue physics).
 constexpr double kBoomStowedElRad = -6.0 * kDegToRad;    ///< Stowed boom tucked under aft ventral tailcone
 constexpr double kBoomTrailElRad = -30.0 * kDegToRad;    ///< Nominal ready trail elevation (-30 deg)
@@ -454,6 +481,15 @@ public:
             dt = std::clamp(now - lastStepTimeS_, 0.0, 0.5);
         }
         lastStepTimeS_ = now;
+        const auto& envState = scene.environment();
+        seaLevelTempK_ = (std::isfinite(envState.temperatureSeaLevelK) && envState.temperatureSeaLevelK > 180.0 &&
+                          envState.temperatureSeaLevelK < 340.0)
+                             ? envState.temperatureSeaLevelK
+                             : 288.15;
+        seaLevelPressurePa_ = (std::isfinite(envState.pressureSeaLevelPa) && envState.pressureSeaLevelPa > 50000.0 &&
+                               envState.pressureSeaLevelPa < 120000.0)
+                                  ? envState.pressureSeaLevelPa
+                                  : 101325.0;
 
         // Resolve live tanker identity, CG-from-origin offset, and ambient turbulence intensity.
         VehicleRefuelBinding tankerBind{};
@@ -774,7 +810,7 @@ private:
                              double cmdAzRate = 0.0, double cmdElRate = 0.0, double cmdExtRate = 0.0,
                              bool fineAlign = false) noexcept {
         if (!(dt > 0.0)) return;
-        const double rho = 1.225 * geom::densityRatio(std::max(tankerAltM, 0.0));
+        const double rho = refuelAirDensityKgM3(tankerAltM, seaLevelTempK_, seaLevelPressurePa_);
         const double qInf = 0.5 * rho * tankerTas * tankerTas;
         const double qScale = std::clamp(qInf / 11500.0, 0.35, 1.85);
         const double wn = (coupled ? 4.8 : (fineAlign ? 5.2 : 3.8)) * std::sqrt(qScale);
@@ -883,7 +919,7 @@ private:
                                    double* outTankerDragBody,
                                    const double* approachProbeVelBody = nullptr) noexcept {
         const double Lnom = std::max(activeHoseLenM_, 1.0);
-        const HoseDrogueSolution cat = solveHoseCatenary(Lnom, tankerAltM, tankerTas);
+        const HoseDrogueSolution cat = solveHoseCatenary(Lnom, tankerAltM, tankerTas, seaLevelTempK_, seaLevelPressurePa_);
         double eqTip[3]{};
         drogueEquilibriumRelPivotBody(own, cat, eqTip);
 
@@ -918,7 +954,7 @@ private:
         const double vyFree = std::isfinite(own.velocityBodyMs[1]) ? -own.velocityBodyMs[1] : 0.0;
         const double vzFree = std::isfinite(own.velocityBodyMs[2]) ? -own.velocityBodyMs[2] : 0.0;
 
-        const double rho = 1.225 * geom::densityRatio(std::max(tankerAltM, 0.0));
+        const double rho = refuelAirDensityKgM3(tankerAltM, seaLevelTempK_, seaLevelPressurePa_);
         const double qFree = 0.5 * rho * tankerTas * tankerTas;
 
         // Wet 3-inch flexible fuel hose & 32-in MA-2 paradrogue physical parameters (Ro & Kamman 2010 / NASA Dryden)
@@ -1426,7 +1462,7 @@ private:
         hoseWhipActive_ = false;
         basketPitchRad_ = basketYawRad_ = 0.0;
 
-        const double rho = 1.225 * geom::densityRatio(std::max(tankerAltM, 0.0));
+        const double rho = refuelAirDensityKgM3(tankerAltM, seaLevelTempK_, seaLevelPressurePa_);
         const double qInf = 0.5 * rho * tankerTas * tankerTas;
         const double boomDragBody[3] = {-std::clamp(qInf * 0.12, 150.0, 2200.0), 0.0, 0.0};
 
@@ -2288,6 +2324,8 @@ private:
     RefuelTransferDemand demand_{};
     Reason finished_ = Reason::None;
     bool selfEnded_ = false;
+    double seaLevelTempK_ = 288.15;
+    double seaLevelPressurePa_ = 101325.0;
 };
 
 } // namespace
@@ -2403,9 +2441,14 @@ bool lookupVehicleRefuelBinding(const sim::VehicleState* statePtr, VehicleRefuel
 }
 
 HoseDrogueSolution solveHoseCatenary(double payoutM, double altitudeMslM, double airspeedMs) noexcept {
+    return solveHoseCatenary(payoutM, altitudeMslM, airspeedMs, 288.15, 101325.0);
+}
+
+HoseDrogueSolution solveHoseCatenary(double payoutM, double altitudeMslM, double airspeedMs,
+                                     double seaLevelTempK, double seaLevelPressurePa) noexcept {
     HoseDrogueSolution sol{};
     const double L = std::max(payoutM, 0.1);
-    const double rho = 1.225 * geom::densityRatio(std::max(altitudeMslM, 0.0));
+    const double rho = refuelAirDensityKgM3(altitudeMslM, seaLevelTempK, seaLevelPressurePa);
     const double v = std::max(std::isfinite(airspeedMs) ? airspeedMs : 180.0, 35.0);
     const double q = 0.5 * rho * v * v;
     sol.dynamicPressurePa = q;

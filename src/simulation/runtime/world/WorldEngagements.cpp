@@ -737,6 +737,12 @@ void World::prepareEngagements() {
     };
     std::vector<std::unique_ptr<ClutterWeaponPlan>> clutterPlans(liveWeapons.size());
     std::vector<ClutterAzJob> clutterJobs;
+    // Wind-roughened sea surface clutter scaling (Nathanson/Barton Beaufort sea-state model),
+    // shared identically between parallel and serial weapon clutter paths for bit-exact MT determinism.
+    const double seaClutterScale = (environment_.windSpeedMs > 0.0 || environment_.windGustMs > 0.0)
+        ? std::pow(10.0, (ms::radar::Radar::seaGammaDb(environment_.windSpeedMs, environment_.windGustMs)
+                          - ms::radar::Radar::kGammaSeaDb) / 10.0)
+        : 1.0;
     if (pool_->workers() > 1u && !liveWeapons.empty()) {
         const double baseResM = ground_ ? ground_->resolutionM() : std::numeric_limits<double>::infinity();
         const bool hasTerrainProfile = ground_ && std::isfinite(baseResM);
@@ -758,7 +764,10 @@ void World::prepareEngagements() {
             bool illuminated = false;
             if (semi) {
                 const auto* d = designation(e->origin.target);
-                if (d && launcher && d->valid) {
+                const bool launcherAlive = launcher && launcher->slot < pool_->states().size() &&
+                                           !pool_->states()[launcher->slot].crashed &&
+                                           !pool_->states()[launcher->slot].diverged;
+                if (d && launcherAlive && d->valid) {
                     if (d->fusedEntityV1) {
                         if (const auto fused = fusedWeaponInputV1(d->owner, d->id)) {
                             for (const auto& source : fused->sources) {
@@ -804,7 +813,7 @@ void World::prepareEngagements() {
             plan->semi = semi;
             plan->illuminator = illuminator;
             plan->launcher = launcher;
-            plan->sigma0Sea = receiver->scene.groundSigma0Sea;
+            plan->sigma0Sea = receiver->scene.groundSigma0Sea * seaClutterScale;
             plan->sigma0Land = receiver->scene.groundSigma0Land;
             plan->grazingExp = receiver->scene.groundGrazingExponent;
             plan->totalBands = receiver->scene.groundRangeBands;
@@ -1131,7 +1140,10 @@ void World::prepareEngagements() {
                 {f.stateEcef[0]+age*f.stateEcef[1],f.stateEcef[2]+age*f.stateEcef[3],f.stateEcef[4]+age*f.stateEcef[5]},
                 {f.stateEcef[1],f.stateEcef[3],f.stateEcef[5]},false};
         }
-        if(d && launcher && d->valid) {
+        const bool launcherAlive = launcher && launcher->slot < pool_->states().size() &&
+                                   !pool_->states()[launcher->slot].crashed &&
+                                   !pool_->states()[launcher->slot].diverged;
+        if(d && launcherAlive && d->valid) {
             if(d->fusedEntityV1) {
                 if(const auto fused=fusedWeaponInputV1(d->owner,d->id))for(const auto& source:fused->sources) {
                     if(source.kind!=ms::FusionSourceKindV1::LocalRadar||source.payload>65535)continue;
@@ -1151,13 +1163,9 @@ void World::prepareEngagements() {
         const bool passiveRf=spec.seeker=="passive_rf";
         const bool insGps=spec.seeker=="ins_gps";
         const bool semiLaser=spec.seeker=="semi_active_laser";
-        // Genuine GNSS jamming impact on INS/GPS guided munitions (JDAM): deterministic INS drift on own navigation.
-        if(insGps && e->pntCoupling.gnssDenied) {
-            const double driftM = std::clamp(in.ageS * 1.4, 0.0, 45.0);
-            const double az = static_cast<double>(e->info.id % 37u) * 0.17;
-            in.position.x += driftM * std::cos(az);
-            in.position.y += driftM * std::sin(az);
-        }
+        // INS/GPS munitions (e.g. GBU-31 JDAM) derive ownship position/velocity strictly from
+        // their onboard NavigationV1 4-state Kalman INS/GPS filter (WorldWeaponLinks.cpp), which
+        // integrates real IMU bias/noise drift whenever evaluateWeaponGnssJamming() denies GNSS.
         ms::components::ThermalSceneFrameV1 thermalScene;
         ms::components::ThermalSceneFrameV1 secondThermalScene;
         if(thermalReceiver) {
@@ -1197,6 +1205,7 @@ void World::prepareEngagements() {
             if (!illuminator || !in.illuminated || !launcher || !illuminator->illuminating()
                 || illuminator->designated()!=illuminatedTrack) return false;
             const auto& transmitter=pool_->states()[launcher->slot];
+            if (transmitter.crashed || transmitter.diverged) return false;
             const V ray=delta(position,point(transmitter.positionEcef));
             const double raw[3]={ray.x,ray.y,ray.z}; double body[3]; ms::geom::toBody(transmitter,raw,body);
             if (!e->seekerProvider->illuminated(body,illuminator->beamAzimuthRad(),illuminator->beamElevationRad(),
@@ -1279,7 +1288,8 @@ void World::prepareEngagements() {
             // dropping tracking so Guidance transitions to INS last-known-emitter memory.
             constexpr double kFourPiOverC = 4.0 * 3.14159265358979323846 / 299792458.0;
             for (const ms::Emission& em : emissions_) {
-                if (!em.state || em.entity == e->info.id || em.entity == e->info.launcher) continue;
+                if (!em.state || em.state->crashed || em.state->diverged ||
+                    em.entity == e->info.id || em.entity == e->info.launcher) continue;
                 if (em.mode != ms::EmitterMode::Search && em.mode != ms::EmitterMode::Lock &&
                     em.mode != ms::EmitterMode::Illumination) continue;
                 const double watts = em.peakPowerW > 0.0 ? em.peakPowerW : em.powerW;
@@ -1549,7 +1559,8 @@ void World::prepareEngagements() {
                 };
                 std::vector<ms::ea::DrfmGhost> ghosts;
                 for(const ms::Emission& em:activeJammers) {
-                    if(em.mode!=ms::EmitterMode::Jammer||!em.state||em.entity==e->info.id||!(em.powerW>0.))continue;
+                    if(em.mode!=ms::EmitterMode::Jammer||!em.state||em.state->crashed||em.state->diverged||
+                       em.entity==e->info.id||!(em.powerW>0.))continue;
                     const double overlap=ms::ea::spectralOverlap(em.frequencyHz,em.bandwidthHz,radioScene.frequencyHz,seekerBwHz);
                     if(!(overlap>0.))continue;
                     const V jamPos=point(em.state->positionEcef);
@@ -1803,7 +1814,7 @@ void World::prepareEngagements() {
                             double xyz[3];
                             ms::rf::geodeticToEcef(place.latitudeRad, place.longitudeRad, terrain, xyz);
                             at = point(xyz);
-                            const double sigma = (terrain <= 0 ? receiver->scene.groundSigma0Sea : receiver->scene.groundSigma0Land) *
+                            const double sigma = (terrain <= 0 ? (receiver->scene.groundSigma0Sea * seaClutterScale) : receiver->scene.groundSigma0Land) *
                                                  std::pow(bg.grazing, receiver->scene.groundGrazingExponent) * bg.area;
 
                             std::optional<ms::components::SeekerSceneV3> physical;

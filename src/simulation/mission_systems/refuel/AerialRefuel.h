@@ -140,8 +140,12 @@ struct HoseDrogueSolution {
 };
 
 /// Solve equilibrium catenary trail position and mid-span sag for a trailing hose of `payoutM`
-/// at tanker altitude `altitudeMslM` and true airspeed `airspeedMs`.
+/// at tanker altitude `altitudeMslM` and true airspeed `airspeedMs` (ISA standard sea-level density).
 HoseDrogueSolution solveHoseCatenary(double payoutM, double altitudeMslM, double airspeedMs) noexcept;
+
+/// Non-standard atmosphere overload accounting for sea-level temperature (K) and pressure (Pa).
+HoseDrogueSolution solveHoseCatenary(double payoutM, double altitudeMslM, double airspeedMs,
+                                     double seaLevelTempK, double seaLevelPressurePa) noexcept;
 
 /// Tanker trailing-vortex downwash and roll-gradient perturbation at a receiver position
 /// relative to an airborne heavy tanker (Biot-Savart Hallock-Burnham vortex pair + jetwash).

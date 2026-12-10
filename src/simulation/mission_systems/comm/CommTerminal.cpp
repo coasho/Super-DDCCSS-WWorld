@@ -54,6 +54,7 @@ public:
         double totalJ0 = 0.0;
         for (const Emission& e : scene.emissions()) {
             if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
+                e.state->crashed || e.state->diverged ||
                 e.deceptionMode != EaDeceptionModeV1::Noise) continue;
             const double overlap = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, centerHz, bandBwHz);
             if (overlap <= 0.0) continue;
@@ -80,6 +81,7 @@ public:
             double ownJ01090 = 0.0;
             for (const Emission& e : scene.emissions()) {
                 if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
+                    e.state->crashed || e.state->diverged ||
                     e.deceptionMode != EaDeceptionModeV1::Noise) continue;
                 const double ov1090 = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, kIffReplyHz, kIffBwHz);
                 if (!(ov1090 > 0.0)) continue;
@@ -106,6 +108,7 @@ public:
                 double tgtJ01030 = 0.0;
                 for (const Emission& e : scene.emissions()) {
                     if (e.mode != EmitterMode::Jammer || !e.state || e.entity == ids[k] ||
+                        e.state->crashed || e.state->diverged ||
                         e.deceptionMode != EaDeceptionModeV1::Noise) continue;
                     const double ov1030 = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, kIffInterrogateHz, kIffBwHz);
                     if (!(ov1030 > 0.0)) continue;

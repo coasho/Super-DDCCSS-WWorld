@@ -740,6 +740,7 @@ void CarrierFleet::sampleBurbleWindNed(double latRad, double lonRad, double altM
                                        const double ambientWindNed[3],
                                        double burbleOutNed[3]) const noexcept {
     burbleOutNed[0] = burbleOutNed[1] = burbleOutNed[2] = 0.0;
+    if (carrierCount_.load(std::memory_order_acquire) == 0u) return;
     std::lock_guard<std::mutex> lock(mutex_);
     for (const Entry& e : carriers_) {
         const CarrierState& st = e.state;
@@ -1320,7 +1321,23 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
                     const double wodHead = (deck.deckVelocityNedMs[0] - ambientWindNed[0]) * eCatNed[0] +
                                            (deck.deckVelocityNedMs[1] - ambientWindNed[1]) * eCatNed[1];
                     const double massScale = std::sqrt(std::clamp(massKg / std::max(cfg_.referenceMassKg, 1000.0), 0.75, 1.55));
-                    const double targetAirspeed = std::max(cfg_.targetCatapultEndAirspeedMs, cfg_.targetCatapultEndAirspeedMs * massScale);
+                    // Calibrate catapult end-speed for non-standard ambient air density (hot/low-pressure days
+                    // require higher TAS for identical lift/CAS margin off the bow; exact 1.0 at ISA sea level).
+                    const double tSl = (std::isfinite(ctx.environment.temperatureSeaLevelK) &&
+                                        ctx.environment.temperatureSeaLevelK > 180.0 &&
+                                        ctx.environment.temperatureSeaLevelK < 340.0)
+                                           ? ctx.environment.temperatureSeaLevelK
+                                           : 288.15;
+                    const double pSl = (std::isfinite(ctx.environment.pressureSeaLevelPa) &&
+                                        ctx.environment.pressureSeaLevelPa > 50000.0 &&
+                                        ctx.environment.pressureSeaLevelPa < 120000.0)
+                                           ? ctx.environment.pressureSeaLevelPa
+                                           : 101325.0;
+                    const double rhoDensityScale = (tSl == 288.15 && pSl == 101325.0)
+                                                       ? 1.0
+                                                       : std::sqrt(std::clamp(1.225 / (pSl / (287.05287 * tSl)), 0.78, 1.32));
+                    const double targetAirspeed =
+                        std::max(cfg_.targetCatapultEndAirspeedMs, cfg_.targetCatapultEndAirspeedMs * massScale) * rhoDensityScale;
                     const double targetDeckEndSpeed = std::max(54.0, targetAirspeed - std::max(wodHead, 0.0));
                     const double v0 = std::max(vAlong, 0.0);
 
@@ -1618,7 +1635,22 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
         const double fLong = ramp * (massKg * vPos * vPos / (2.0 * xRem) +
                                      0.95 * totalThrustN + 0.14 * massKg * vPos);
         const double uLongAft = std::max(-(uSumShip[0] * eAngShip[0] + uSumShip[1] * eAngShip[1]), 0.22);
-        const double tensionPerLeg = std::clamp(fLong / uLongAft, 0.0, 4.8 * massKg * kG);
+        const double rawTensionPerLeg = fLong / uLongAft;
+
+        // Physical Mk 7 Mod 3 / AAG purchase-cable limits (344 ft = 104.85 m max runout + stretch margin;
+        // 1-7/16" 6x31 wire breaking strength ~215 klbf / 956 kN, operational parting cap 1.15 MN once
+        // the V-bight has formed past initial sheave-slack transient xRun >= 8 m) and airborne climb-out
+        // separation: prevents infinite elastic wire stretch off the angled deck!
+        constexpr double kMaxPurchaseRunoutM = 112.0;
+        constexpr double kWirePartingTensionN = 1.15e6;
+        if (xRun > kMaxPurchaseRunoutM || (xRun >= 8.0 && rawTensionPerLeg > kWirePartingTensionN) ||
+            (deck.heightAboveDeckM > 15.0 && xRun > 20.0)) {
+            tel_.arrestPhase = ArrestPhase::Bolter;
+            tel_.bolterDetected = true;
+            tel_.wireCableTensionN = 0.0;
+            fleet_->updateVisualWire(carrier.id, tel_.wireCaught, false, nullptr, 0.0);
+        } else {
+        const double tensionPerLeg = std::clamp(rawTensionPerLeg, 0.0, 4.8 * massKg * kG);
 
         const double fCableShip[3] = {
             tensionPerLeg * uSumShip[0],
@@ -1648,6 +1680,7 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
             tel_.arrestPhase = ArrestPhase::Arrested;
             tel_.wireCableTensionN = 0.0;
             arrestRetractTimerS_ = 0.0;
+        }
         }
     } else if (tel_.arrestPhase == ArrestPhase::Arrested) {
         // ZERO synthetic holding force: aircraft rests on the moving 6-DOF deck strictly

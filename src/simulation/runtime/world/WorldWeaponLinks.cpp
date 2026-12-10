@@ -141,7 +141,7 @@ void World::bindWeaponLinkV1(Entry& weapon,const Entry& launcher,const ms::Store
             navigationConfig.gnssAiding = (card.id == "aim-120d" || card.seeker == "ins_gps");
             b.navigation=std::make_unique<ms::weapon::NavigationV1>(navigationConfig,seed);
             const auto input=nativeNavigationInputV2(own,simTime_,releaseGnss);
-            ms::weapon::NavigationInputV1 legacy;legacy.timeS=input.timeS;legacy.position=input.position;legacy.velocity=input.velocity;
+            ms::weapon::NavigationInputV1 legacy;legacy.timeS=input.timeS;legacy.position=input.position;legacy.velocity=input.velocity;legacy.gnssAvailable=releaseGnss;
             b.navigation->initialize(legacy);
         }
         b.navigationVelocity=nativeNavigationInputV2(own,simTime_,releaseGnss).velocity;b.navigationTimeS=simTime_;

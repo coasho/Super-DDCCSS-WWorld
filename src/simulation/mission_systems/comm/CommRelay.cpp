@@ -134,6 +134,7 @@ public:
         const double effChannelBwHz = std::max(1.0e5, channelBwHz_);
         for (const Emission& e : scene.emissions()) {
             if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
+                e.state->crashed || e.state->diverged ||
                 e.deceptionMode != EaDeceptionModeV1::Noise) {
                 continue;
             }

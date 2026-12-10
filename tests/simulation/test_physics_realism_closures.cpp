@@ -8,12 +8,17 @@
 #include "simulation/flight/SurfaceUnitModel.h"
 #include "simulation/mission_systems/Cards.h"
 #include "simulation/mission_systems/Model.h"
+#include "simulation/mission_systems/comm/CommRelay.h"
+#include "simulation/mission_systems/comm/CommTerminal.h"
+#include "simulation/mission_systems/components/implementations/seeker/EngineeringSeekerV3.h"
 #include "simulation/mission_systems/damage/Destruction.h"
 #include "simulation/mission_systems/ea/Dircm.h"
+#include "simulation/mission_systems/ea/Jammer.h"
 #include "simulation/mission_systems/esm/ComintReceiver.h"
 #include "simulation/mission_systems/esm/Receiver.h"
 #include "simulation/mission_systems/optical/OpticalSensor.h"
 #include "simulation/mission_systems/radar/Radar.h"
+#include "simulation/mission_systems/refuel/AerialRefuel.h"
 #include "simulation/mission_systems/rf/Rain.h"
 #include "simulation/mission_systems/sar/SarRadar.h"
 #include "simulation/mission_systems/smti/SmtiRadar.h"
@@ -2829,4 +2834,406 @@ TEST_CASE("Pass 7: ESM triangulation chi-square residual scaling & moving-emitte
     REQUIRE(hotLowSpd < 1e8);
     REQUIRE(coldHighSpd < 1e8);
     CHECK(hotLowSpd > coldHighSpd + 25.0); // Thinner air retains substantially higher ballistic velocity at 1 s!
+}
+
+TEST_CASE("Pass 8: Crashed EW/comm silence, EngineeringSeekerV3 Widger-Woodall Planck accuracy, and wind sea-state weapon clutter determinism",
+          "[physics][pass8][sensors]") {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kC2 = 0.01438776877;
+
+    // 1. Standalone RF Jammer stops radiating and fails cleanly once ownship crashes
+    {
+        ms::Card jamCard;
+        jamCard.id = "alr-pass8-jam";
+        jamCard.family = ms::Family::ElectronicAttack;
+        auto jam = ms::ea::makeJammer(jamCard, 1);
+        REQUIRE(jam != nullptr);
+        ms::PayloadTask jt;
+        jt.kind = ms::TaskKind::Jam;
+        jt.frequencyHz = 10.0e9;
+        jt.bandwidthHz = 100.0e6;
+        REQUIRE(jam->begin(jt, 0.0) == ms::Reason::None);
+
+        struct EmptyScene final : ms::Scene {
+            std::vector<ms::Emission> ems;
+            sim::EnvironmentState env{};
+            std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+            double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+            double pathLossDb(std::uint32_t, double) const override { return 110.0; }
+            double surfaceHeightM(double, double) const override { return 0.0; }
+            const std::vector<ms::Emission>& emissions() const override { return ems; }
+            const sim::EnvironmentState& environment() const override { return env; }
+        } sc;
+        sim::VehicleState own{};
+        fsim::Rng rng(801);
+        jam->step(0.5, own, sc, rng);
+        ms::Emission em{};
+        REQUIRE(jam->emission(em));
+        CHECK(em.powerW > 0.0);
+
+        own.crashed = true;
+        jam->step(1.0, own, sc, rng);
+        CHECK_FALSE(jam->emission(em));
+        CHECK(jam->finished() == ms::Reason::PayloadFailed);
+        std::vector<ms::PayloadValue> rep;
+        jam->report(rep);
+        CHECK(reportValue(rep, "active") == 0.0);
+    }
+
+    // 2. CommRelay and CommTerminal ignore crashed jammer emissions
+    {
+        struct JamScene final : ms::Scene {
+            std::vector<ms::Emission> ems;
+            sim::EnvironmentState env{};
+            std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+            double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+            double pathLossDb(std::uint32_t, double) const override { return 95.0; } // close high-power jammer
+            double surfaceHeightM(double, double) const override { return 0.0; }
+            const std::vector<ms::Emission>& emissions() const override { return ems; }
+            const sim::EnvironmentState& environment() const override { return env; }
+        } sc;
+        sim::VehicleState own{};
+        own.positionEcef[0] = 6378137.0 + 9000.0;
+        sim::VehicleState jamState{};
+        jamState.positionEcef[0] = 6378137.0 + 9000.0;
+        jamState.positionEcef[1] = 2000.0;
+
+        ms::Emission jem{};
+        jem.entity = 55;
+        jem.mode = ms::EmitterMode::Jammer;
+        jem.frequencyHz = 1.05e9;
+        jem.bandwidthHz = 200.0e6;
+        jem.powerW = 50000.0;
+        jem.peakGainDbi = 12.0;
+        jem.allRound = true;
+        jem.deceptionMode = ms::EaDeceptionModeV1::Noise;
+        jem.state = &jamState;
+        sc.ems.push_back(jem);
+
+        ms::Card relayCard;
+        relayCard.id = "relay-pass8";
+        relayCard.family = ms::Family::CommRelay;
+        auto relay = ms::comm_payload::makeCommRelay(relayCard, 1);
+        ms::Card termCard;
+        termCard.id = "mids-jtrs";
+        termCard.family = ms::Family::CommTerminal;
+        auto term = ms::comm_payload::makeCommTerminal(termCard, 1);
+        REQUIRE(relay != nullptr);
+        REQUIRE(term != nullptr);
+
+        fsim::Rng rng(802);
+        // Live jammer jams both relay and Link-16 terminal
+        relay->step(1.0, own, sc, rng);
+        term->step(1.0, own, sc, rng);
+        std::vector<ms::PayloadValue> rRep, tRep;
+        relay->report(rRep);
+        term->report(tRep);
+        CHECK(reportValue(rRep, "jammed") == 1.0);
+        CHECK(reportValue(tRep, "jammed") == 1.0);
+
+        // Crashed jammer is completely ignored
+        jamState.crashed = true;
+        relay->step(2.0, own, sc, rng);
+        term->step(2.0, own, sc, rng);
+        rRep.clear();
+        tRep.clear();
+        relay->report(rRep);
+        term->report(tRep);
+        CHECK(reportValue(rRep, "jammed") == 0.0);
+        CHECK(reportValue(tRep, "jammed") == 0.0);
+    }
+
+    // 3. EngineeringSeekerV3::bandFraction Widger-Woodall + 8-pt GL matches high-order Simpson across all regimes
+    {
+        auto simpsonRef = [](double tempK, double lowUm, double highUm) {
+            const double lo = std::min(80.0, kC2 / (highUm * 1e-6 * tempK));
+            const double hi = std::min(80.0, kC2 / (lowUm * 1e-6 * tempK));
+            if (!(hi > lo)) return 0.0;
+            constexpr unsigned N = 32768u;
+            const double h = (hi - lo) / static_cast<double>(N);
+            double s = 0.0;
+            for (unsigned i = 0; i <= N; ++i) {
+                const double x = lo + static_cast<double>(i) * h;
+                const double f = (x > 0.0) ? ((x * x * x) / std::expm1(x)) : 0.0;
+                const double w = (i == 0u || i == N) ? 1.0 : ((i % 2u != 0u) ? 4.0 : 2.0);
+                s += w * f;
+            }
+            return s * (h / 3.0) * (15.0 / std::pow(kPi, 4));
+        };
+        struct Case { double T, lo, hi; };
+        const Case cases[] = {
+            {200.0, 3.0, 5.0}, {300.0, 8.0, 12.0}, {900.0, 3.0, 5.0},
+            {2000.0, 8.0, 12.0},  // upper <= 2.0 pure GL-8 regime
+            {1500.0, 3.0, 12.0},  // lower < 2.0 < upper split regime
+            {5778.0, 0.4, 0.7},   // solar visible
+            {5778.0, 3.0, 5.0},   // solar MWIR (upper <= 2.0)
+            {1000.0, 0.1, 1000.0} // full spectrum
+        };
+        for (const auto& tc : cases) {
+            const double fast = ms::components::EngineeringSeekerV3::bandFraction(tc.T, tc.lo, tc.hi);
+            const double ref = simpsonRef(tc.T, tc.lo, tc.hi);
+            CHECK(fast == Catch::Approx(ref).epsilon(1e-10).margin(1e-12));
+        }
+        CHECK(ms::components::EngineeringSeekerV3::bandFraction(900.0, 5.0, 3.0) == 0.0);
+        CHECK(ms::components::EngineeringSeekerV3::bandFraction(100.0, 0.1, 0.2) == 0.0);
+    }
+
+    // 4. Wind-roughened sea clutter on active-radar weapon seekers is bit-exact between workers=1 and workers=2
+    auto runSeaClutterSalvo = [](unsigned workers, double windMs) {
+        auto opts = makeOpts("pass8-sea-clutter-mt", 8004);
+        opts.workers = workers;
+        session::World w(opts);
+        auto env = w.environment();
+        env.windSpeedMs = windMs;
+        env.windGustMs = windMs > 0.0 ? 3.5 : 0.0;
+        env.windDirectionDeg = 90.0;
+        w.setEnvironment(env);
+
+        session::VehicleSpec blueSpec;
+        blueSpec.type = "jsbsim:f16c";
+        blueSpec.name = "blue-1";
+        blueSpec.initial.latitudeDeg = 35.0;
+        blueSpec.initial.longitudeDeg = -122.0;
+        blueSpec.initial.altitudeMslM = 1200.0;
+        blueSpec.initial.headingDeg = 0.0;
+        blueSpec.initial.airspeedTrueMs = 240.0;
+        const std::uint32_t blue = w.createVehicle(blueSpec);
+
+        session::VehicleSpec redSpec;
+        redSpec.type = "jsbsim:f16c";
+        redSpec.name = "red-1";
+        redSpec.initial.latitudeDeg = 35.12;
+        redSpec.initial.longitudeDeg = -122.0;
+        redSpec.initial.altitudeMslM = 1000.0;
+        redSpec.initial.headingDeg = 180.0;
+        redSpec.initial.airspeedTrueMs = 230.0;
+        const std::uint32_t red = w.createVehicle(redSpec);
+        REQUIRE(blue != 0u);
+        REQUIRE(red != 0u);
+        holdLevel(w, blue, 0.0, 240.0);
+        holdLevel(w, red, 180.0, 230.0);
+
+        const int sta = findPayload(w, blue, ms::Family::StoreStation);
+        REQUIRE(sta >= 0);
+        REQUIRE(w.loadStore(blue, static_cast<std::uint16_t>(sta), 2, "aim-120c") == ms::Reason::None);
+        setOperate(w, blue, static_cast<std::uint16_t>(sta), ms::PayloadState::Operate);
+        for (int k = 0; k < 5; ++k) w.step(1);
+        const int amraam = findStoreIndex(w, blue, "aim-120c");
+        REQUIRE(amraam >= 0);
+        fireStore(w, blue, static_cast<std::uint16_t>(sta), static_cast<std::uint16_t>(amraam), red);
+        w.step(45); // 1.5 s flight over sea
+
+        std::array<double, 6> pv{};
+        for (const auto& wr : w.weapons()) {
+            if (wr.launcher == blue && wr.store == "aim-120c") {
+                if (const auto* st = w.vehicleState(wr.id)) {
+                    pv = {st->positionEcef[0], st->positionEcef[1], st->positionEcef[2],
+                          st->velocityNedMs[0], st->velocityNedMs[1], st->velocityNedMs[2]};
+                }
+                break;
+            }
+        }
+        return pv;
+    };
+    const auto pv1 = runSeaClutterSalvo(1u, 18.0);
+    const auto pv2 = runSeaClutterSalvo(2u, 18.0);
+    REQUIRE(std::hypot(pv1[0], pv1[1], pv1[2]) > 6.3e6);
+    for (std::size_t k = 0; k < 6; ++k) {
+        CHECK(pv1[k] == pv2[k]);
+    }
+}
+
+TEST_CASE("Pass 8: Carrier Mk 7 wire parting/spool runout limits, hot-day catapult calibration, and non-standard refuel catenary",
+          "[physics][pass8][carrier][refuel]") {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+
+    // 1. Non-standard atmosphere air density in aerial refueling solveHoseCatenary
+    {
+        const auto isoDefault = ms::refuel::solveHoseCatenary(15.0, 6000.0, 155.0);
+        const auto isoExplicit = ms::refuel::solveHoseCatenary(15.0, 6000.0, 155.0, 288.15, 101325.0);
+        CHECK(isoDefault.dynamicPressurePa == isoExplicit.dynamicPressurePa);
+        CHECK(isoDefault.trailAngleRad == isoExplicit.trailAngleRad);
+        CHECK(isoDefault.dropZM == isoExplicit.dropZM);
+        CHECK(isoDefault.catenarySagM == isoExplicit.catenarySagM);
+
+        const auto hotLow = ms::refuel::solveHoseCatenary(15.0, 6000.0, 155.0, 318.15, 97000.0);
+        const auto coldHigh = ms::refuel::solveHoseCatenary(15.0, 6000.0, 155.0, 258.15, 104000.0);
+        CHECK(hotLow.dynamicPressurePa < coldHigh.dynamicPressurePa);
+        CHECK(hotLow.tensionN < coldHigh.tensionN);
+        CHECK(hotLow.trailAngleRad > coldHigh.trailAngleRad);
+        CHECK(hotLow.dropZM > coldHigh.dropZM);
+        CHECK(hotLow.catenarySagM > coldHigh.catenarySagM);
+    }
+
+    // 2. Carrier Mk 7 arresting wire spool limit (112 m) & cable parting load (1.15 MN), plus hot-day catapult calibration
+    auto setupCarrierShip = []() {
+        auto fleet = std::make_shared<effects::CarrierFleet>();
+        effects::CarrierSpec spec{};
+        spec.name = "CVN-Pass8";
+        spec.latitudeRad = 35.0 * kDeg;
+        spec.longitudeRad = -122.0 * kDeg;
+        spec.headingRad = 0.0;
+        spec.speedMs = 12.0;
+        fleet->addCarrier(spec);
+        return fleet;
+    };
+
+    auto makeDeckAircraftState = [](const effects::CarrierState& cs, double shipX, double shipY,
+                                    double heightAboveDeckM, double vAlongDeckMs, double yawRad) {
+        sim::VehicleState st{};
+        const double lat0 = cs.latitudeRad;
+        const double lon0 = cs.longitudeRad;
+        constexpr double kEarthR = 6371000.0;
+        // Carrier heading is 0 (North): ship +X = North, +Y = East, +Z = Down
+        st.latitudeRad = lat0 + shipX / kEarthR;
+        st.longitudeRad = lon0 + shipY / (kEarthR * std::cos(lat0));
+        st.altitudeMslM = cs.geometry.deckHeightMslM + heightAboveDeckM;
+        st.altitudeAglM = st.altitudeMslM;
+        st.onGround = (heightAboveDeckM <= 1.2);
+        st.eulerRad[0] = 0.0;
+        st.eulerRad[1] = 0.0;
+        st.eulerRad[2] = yawRad;
+        const double cy = std::cos(yawRad), sy = std::sin(yawRad);
+        st.velocityNedMs[0] = cs.velocityNedMs[0] + vAlongDeckMs * cy;
+        st.velocityNedMs[1] = cs.velocityNedMs[1] + vAlongDeckMs * sy;
+        st.velocityNedMs[2] = 0.0;
+        st.airspeedTrueMs = std::hypot(st.velocityNedMs[0], st.velocityNedMs[1]);
+        // NED-to-Body -> Body-to-ECEF identity-aligned simplified frame at (lat, lon)
+        const double sl = std::sin(st.latitudeRad), cl = std::cos(st.latitudeRad);
+        const double so = std::sin(st.longitudeRad), co = std::cos(st.longitudeRad);
+        // Columns of R_ned_to_ecef: N = (-sl*co, -sl*so, cl), E = (-so, co, 0), D = (-cl*co, -cl*so, -sl)
+        const double nE[3] = {-sl * co, -sl * so, cl};
+        const double eE[3] = {-so, co, 0.0};
+        const double dE[3] = {-cl * co, -cl * so, -sl};
+        for (int r = 0; r < 3; ++r) {
+            st.rotationBodyToEcef[r * 3 + 0] = cy * nE[r] + sy * eE[r];
+            st.rotationBodyToEcef[r * 3 + 1] = -sy * nE[r] + cy * eE[r];
+            st.rotationBodyToEcef[r * 3 + 2] = dE[r];
+        }
+        constexpr double kWgsA = 6378137.0, kWgsE2 = 0.00669437999014;
+        const double wgsN = kWgsA / std::sqrt(1.0 - kWgsE2 * sl * sl);
+        st.positionEcef[0] = (wgsN + st.altitudeMslM) * cl * co;
+        st.positionEcef[1] = (wgsN + st.altitudeMslM) * cl * so;
+        st.positionEcef[2] = (wgsN * (1.0 - kWgsE2) + st.altitudeMslM) * sl;
+        return st;
+    };
+
+    // 2a. Overspeed cable parting (> 1.15 MN) vs normal trap
+    {
+        auto fleet = setupCarrierShip();
+        effects::CarrierState cs{};
+        REQUIRE(fleet->primaryCarrierState(cs));
+        const auto wire2 = cs.geometry.wireEndpoints(1); // #2 wire
+        const double angYaw = cs.geometry.angledDeckRad();
+
+        auto runArrestTest = [&](double speedMs, double massKg, double runoutOffsetM) {
+            auto cfg = effects::CarrierDeckEffectConfig::forAircraft("fa18c");
+            cfg.referenceMassKg = massKg;
+            effects::CarrierDeckEffect eff(fleet, cfg);
+            eff.setHookCommand(true, true);
+
+            sim::SurfaceUnitModel stubModel(0.02, nullptr);
+            sim::EnvironmentState env{};
+            effects::SensedState sensed{};
+            fsim::Rng rng(810);
+
+            const double hookAftM = -cfg.hookPivotBodyM[0] + cfg.hookLengthM * 0.85;
+
+            // Step 1: place tailhook cleanly before #2 wire on angled centerline (shoes touching deck)
+            double x1 = 0.0, y1 = 0.0;
+            cs.geometry.angledToShipXY(wire2.alongM - 3.0 + hookAftM, 0.0, x1, y1);
+            auto st1 = makeDeckAircraftState(cs, x1, y1, 1.8, speedMs, angYaw);
+            st1.simTime = 0.02;
+            sensed.state = st1;
+            effects::EffectContext ctx1(1u, st1, sensed, stubModel, env, rng, 0.02, 0.02);
+            eff.apply(ctx1);
+
+            // Step 2: sweep cleanly across #2 wire to engage (must enter Engaged!)
+            double x2 = 0.0, y2 = 0.0;
+            cs.geometry.angledToShipXY(wire2.alongM + 3.0 + hookAftM, 0.0, x2, y2);
+            auto st2 = makeDeckAircraftState(cs, x2, y2, 1.8, speedMs, angYaw);
+            st2.simTime = 0.04;
+            sensed.state = st2;
+            effects::EffectContext ctx2(1u, st2, sensed, stubModel, env, rng, 0.02, 0.04);
+            eff.apply(ctx2);
+            REQUIRE(eff.telemetry().arrestPhase == effects::ArrestPhase::Engaged);
+
+            // Step 3: advance to target runout offset along angled deck
+            double x3 = 0.0, y3 = 0.0;
+            cs.geometry.angledToShipXY(wire2.alongM + runoutOffsetM + hookAftM, 0.0, x3, y3);
+            auto st3 = makeDeckAircraftState(cs, x3, y3, 1.8, speedMs, angYaw);
+            st3.simTime = 0.06;
+            sensed.state = st3;
+            effects::EffectContext ctx3(1u, st3, sensed, stubModel, env, rng, 0.02, 0.06);
+            eff.apply(ctx3);
+            return eff.telemetry();
+        };
+
+        // Normal F/A-18C trap at 68 m/s, 16,500 kg, 25 m runout -> stays cleanly Engaged
+        const auto normalTel = runArrestTest(68.0, 16500.0, 25.0);
+        CHECK(normalTel.arrestPhase == effects::ArrestPhase::Engaged);
+        CHECK(normalTel.wireCableTensionN > 5.0e4);
+        CHECK(normalTel.wireCableTensionN < 1.15e6);
+
+        // Extreme overspeed 145 m/s, 24,000 kg -> cable exceeds 1.15 MN breaking load and parts to Bolter!
+        const auto partedTel = runArrestTest(145.0, 24000.0, 55.0);
+        CHECK(partedTel.arrestPhase == effects::ArrestPhase::Bolter);
+        CHECK(partedTel.bolterDetected);
+        CHECK(partedTel.wireCableTensionN == 0.0);
+
+        // Exceeding 112 m purchase-cable spool end -> cable parts cleanly to Bolter instead of infinite stretch!
+        const auto spoolTel = runArrestTest(68.0, 16500.0, 118.0);
+        CHECK(spoolTel.arrestPhase == effects::ArrestPhase::Bolter);
+        CHECK(spoolTel.bolterDetected);
+        CHECK(spoolTel.wireCableTensionN == 0.0);
+    }
+
+    // 2b. Hot low-pressure day calibrates strictly higher catapult launch force than ISA standard day
+    {
+        auto fleet = setupCarrierShip();
+        effects::CarrierState cs{};
+        REQUIRE(fleet->primaryCarrierState(cs));
+        const auto cat0 = cs.geometry.catapultTrack(0);
+
+        auto runCatapultCalibration = [&](double tempSeaK, double pressSeaPa) {
+            auto cfg = effects::CarrierDeckEffectConfig::forAircraft("fa18c");
+            effects::CarrierDeckEffect eff(fleet, cfg);
+            eff.armCatapult(0);
+            eff.fireCatapult();
+
+            sim::SurfaceUnitModel stubModel(0.02, nullptr);
+            sim::EnvironmentState env{};
+            env.temperatureSeaLevelK = tempSeaK;
+            env.pressureSeaLevelPa = pressSeaPa;
+            effects::SensedState sensed{};
+            fsim::Rng rng(811);
+
+            auto st = makeDeckAircraftState(cs, cat0.startX, cat0.startY, 0.8, 0.0, cat0.headingOffsetRad);
+            st.onGround = true;
+            st.engineCount = 2;
+            st.throttlePosition[0] = 1.0;
+            st.throttlePosition[1] = 1.0;
+            st.thrustN[0] = 75000.0;
+            st.thrustN[1] = 75000.0;
+            double maxForce = 0.0;
+            int strokeSteps = 0;
+            for (int i = 1; i <= 40; ++i) {
+                sensed.state = st;
+                effects::EffectContext ctx(1u, st, sensed, stubModel, env, rng, 0.02, 0.02 * i);
+                eff.apply(ctx);
+                const auto t = eff.telemetry();
+                if (t.catapultPhase == effects::CatapultPhase::Stroke) {
+                    maxForce = std::max(maxForce, t.catapultForceN);
+                    if (++strokeSteps >= 6) break;
+                }
+            }
+            return maxForce;
+        };
+
+        const double isaForce = runCatapultCalibration(288.15, 101325.0);
+        const double hotForce = runCatapultCalibration(318.15, 98000.0);
+        REQUIRE(isaForce > 1.0e5);
+        CHECK(hotForce > isaForce * 1.05);
+    }
 }

@@ -188,8 +188,14 @@ public:
         contactAcquired_ = true;
     }
 
-    void step(double now, const sim::VehicleState&, const Scene&, Rng&) override {
+    void step(double now, const sim::VehicleState& own, const Scene&, Rng&) override {
         if (!active_) return;
+        if (own.crashed || own.diverged) {
+            active_ = false;
+            contactAcquired_ = false;
+            finished_ = Reason::PayloadFailed;
+            return;
+        }
         lastS_ = now;
         if (std::isfinite(durationS_) && now - startS_ + 1e-9 >= durationS_) {
             active_ = false;
