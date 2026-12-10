@@ -144,6 +144,8 @@ public:
 private:
     struct WeaponCpa {
         std::uint32_t targetSlot = 0;
+        std::uint32_t launcherSlot = ~0u;
+        double birthTimeS = 0.0;
         double minDistM = 1e9;
         double minTimeS = 0.0;
         bool hasPass = false;
@@ -153,6 +155,7 @@ private:
 
     std::vector<DebriefEvent> events_;
     std::vector<unsigned char> prevAlive_;
+    std::vector<unsigned char> prevIsWeapon_;
     std::vector<unsigned char> prevCrashed_;
     std::vector<unsigned char> prevGloc_;
     std::vector<std::string> prevNames_;

@@ -289,6 +289,66 @@ TEST_CASE("SoundEngine applies physiological G-LOC auditory muffle strictly from
         if (ev.label.find("G-LOC") != std::string::npos) ++glocEvents;
     }
     CHECK(glocEvents == 1);
+
+    // Self-launcher CPA rejection: a missile spawning 4 m from its own carrier aircraft must NOT log a fake
+    // self-CPA against the launcher, while a real 35 m near-miss against a distant target MUST be logged!
+    {
+        ui::LiveDebriefTracker cpaTracker;
+        std::vector<sim::VehicleState> st(3);
+        st[0].positionEcef[0] = 6378137.0; // launcher
+        st[1].positionEcef[0] = 6378137.0;
+        st[1].positionEcef[1] = 2000.0;    // enemy 2 km away
+        std::vector<unsigned char> alv = {1u, 1u, 0u};
+        std::vector<std::string> nms = {"blue-viper-1", "red-flanker-1", "blue-viper-1-aim120d-3"};
+        std::vector<std::string> tps = {"jsbsim:f16c", "jsbsim:su35s", "jsbsim:aim120d"};
+
+        // t=0: airborne pre-launch
+        cpaTracker.observeLiveFrame(0.0, st, alv, nms, tps, nullptr, nullptr, nullptr);
+        // t=0.1: missile spawns 4.0 m from launcher (must NOT latch self-CPA!)
+        alv[2] = 1u;
+        st[2].positionEcef[0] = 6378137.0;
+        st[2].positionEcef[1] = 4.0;
+        cpaTracker.observeLiveFrame(0.1, st, alv, nms, tps, nullptr, nullptr, nullptr);
+        // t=2.0: missile passes 35.0 m from enemy
+        st[2].positionEcef[1] = 2035.0;
+        cpaTracker.observeLiveFrame(2.0, st, alv, nms, tps, nullptr, nullptr, nullptr);
+        // t=2.5: missile detonates / removed
+        alv[2] = 0u;
+        cpaTracker.observeLiveFrame(2.5, st, alv, nms, tps, nullptr, nullptr, nullptr);
+
+        int cpaCount = 0;
+        bool hitEnemy = false;
+        bool hitSelf = false;
+        for (const auto& ev : cpaTracker.events()) {
+            if (ev.kind == ui::DebriefEventKind::CpaMiss) {
+                ++cpaCount;
+                if (ev.label.find("red-flanker-1") != std::string::npos) hitEnemy = true;
+                if (ev.label.find("blue-viper-1 (CPA") != std::string::npos) hitSelf = true;
+            }
+        }
+        CHECK(cpaCount == 1);
+        CHECK(hitEnemy);
+        CHECK_FALSE(hitSelf);
+    }
+
+    // SoundEngine replay backward scrub must flush queued delayed explosions cleanly (zero ghost bangs after seek!)
+    {
+        audio::SoundEngine scrubSe;
+        audio::AcousticFrameInput fi{};
+        fi.activeSession = true;
+        fi.simTimeS = 50.0;
+        fi.eyeEcef[0] = 6378137.0;
+        scrubSe.updateFrame(fi);
+        const double farBoom[3] = {6378137.0, 2000.0, 0.0};
+        scrubSe.triggerExplosion(farBoom, 50.0);
+        CHECK(scrubSe.telemetry().pendingDelayedEvents == 0); // telemetry updates on updateFrame
+        scrubSe.updateFrame(fi);
+        CHECK(scrubSe.telemetry().pendingDelayedEvents == 1);
+        // Scrub backward to t = 5.0 s
+        fi.simTimeS = 5.0;
+        scrubSe.updateFrame(fi);
+        CHECK(scrubSe.telemetry().pendingDelayedEvents == 0);
+    }
 }
 
 TEST_CASE("PacedDatabasePager enforces per-frame tile merge/byte/eviction budgets and drops stale LODs", "[phase3][pager]") {

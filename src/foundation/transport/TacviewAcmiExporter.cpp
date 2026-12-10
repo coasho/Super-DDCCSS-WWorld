@@ -62,7 +62,7 @@ const char* classifyAcmiType(std::string_view typeRaw, std::string_view callsign
     const std::string n = toLowerAscii(callsignRaw);
     if (containsAny(t, {"aim-", "aim9", "aim120", "aim7", "aim54", "pl-", "r-77", "r-73", "r-27", "r-37",
                         "agm-", "kh-", "mim-", "48n6", "40n6", "9m3", "hq-9", "meteor", "mica", "iris-t",
-                        "python", "asraam", "missile", "sam_msl", "harm", "aarGM", "aargm"}) ||
+                        "python", "asraam", "missile", "sam_msl", "harm", "aargm"}) ||
         containsAny(n, {"aim-", "pl-", "r-77", "r-73", "agm-", "mim-", "missile", "msl"})) {
         return "Weapon+Missile";
     }
@@ -245,11 +245,12 @@ bool exportRecordingToTacviewAcmi(const Recording& recording,
                                 ::strnlen(recording.header().name, kNameLength));
     const std::string title = !options.title.empty() ? options.title
                             : (!worldName.empty() ? worldName : "Super-DDCCSS-WWorld Replay");
+    const double t0 = frames.front().simTime;
     std::string refTime = options.referenceTimeUtc;
     if (refTime.empty()) {
         for (const auto& f : frames) {
             if (f.environment && f.environment->epochUtcSeconds > 0.0) {
-                refTime = formatUtcIso8601(f.environment->epochUtcSeconds);
+                refTime = formatUtcIso8601(f.environment->epochUtcSeconds + (std::isfinite(t0) ? std::max(0.0, t0) : 0.0));
                 if (!refTime.empty()) break;
             }
         }
@@ -265,7 +266,6 @@ bool exportRecordingToTacviewAcmi(const Recording& recording,
               writeRawLine("0,DataSource=" + sanitizeAcmiField(dataSource)) &&
               writeRawLine("0,Title=" + sanitizeAcmiField(title));
 
-    const double t0 = frames.front().simTime;
     std::map<std::uint32_t, ActiveSlotState> slots;
     std::uint64_t uniqueObjCounter = 0;
     std::string frameBlock;

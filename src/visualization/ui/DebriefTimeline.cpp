@@ -119,10 +119,14 @@ std::vector<DebriefEvent> extractDebriefEvents(
         }
     }
 
-    // 1b. Compute physical weapon Closest Point of Approach (CPA / near-miss < 450 m) from real recording trajectories
+    // 1b. Compute physical weapon Closest Point of Approach (CPA / near-miss < 450 m) from real recording trajectories.
+    // Exclude each weapon's own carrier aircraft during launch separation so release never logs a fake self-CPA.
     {
+        constexpr std::uint32_t kNoLauncher = ~0u;
         struct TrackedWpn {
             bool active = false;
+            double birthTimeS = 0.0;
+            std::uint32_t launcherSlot = kNoLauncher;
             double minDistM = 1e9;
             double minTimeS = 0.0;
             std::uint32_t targetSlot = 0;
@@ -142,7 +146,7 @@ std::vector<DebriefEvent> extractDebriefEvents(
                 if (wpn && row.alive) {
                     auto& tw = wpns[slot];
                     if (!tw.active) {
-                        tw = TrackedWpn{true, 1e9, f.simTime, 0u, nm.empty() ? nameOf(slot) : nm};
+                        tw = TrackedWpn{true, f.simTime, kNoLauncher, 1e9, f.simTime, 0u, nm.empty() ? nameOf(slot) : nm};
                     }
                 } else if (wpn && !row.alive) {
                     auto it = wpns.find(slot);
@@ -169,8 +173,25 @@ std::vector<DebriefEvent> extractDebriefEvents(
                 const auto wIt = framePos.find(wSlot);
                 if (wIt == framePos.end()) continue;
                 const auto& wp = wIt->second;
+                const double ageS = f.simTime - tw.birthTimeS;
+                // Identify the launching carrier on the weapon's earliest sampled frame (< 80 m separation).
+                if (tw.launcherSlot == kNoLauncher && ageS <= 0.5) {
+                    double bestLaunchD = 80.0;
+                    for (const auto& [tSlot, tp] : framePos) {
+                        if (tSlot == wSlot || isWeaponSlot[tSlot] || !slotAlive[tSlot]) continue;
+                        const double dx = wp[0] - tp[0];
+                        const double dy = wp[1] - tp[1];
+                        const double dz = wp[2] - tp[2];
+                        const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                        if (d < bestLaunchD) {
+                            bestLaunchD = d;
+                            tw.launcherSlot = tSlot;
+                        }
+                    }
+                }
                 for (const auto& [tSlot, tp] : framePos) {
                     if (tSlot == wSlot || isWeaponSlot[tSlot] || !slotAlive[tSlot]) continue;
+                    if (tSlot == tw.launcherSlot && ageS < 4.0) continue;
                     const double dx = wp[0] - tp[0];
                     const double dy = wp[1] - tp[1];
                     const double dz = wp[2] - tp[2];
@@ -464,6 +485,7 @@ std::vector<DebriefChapter> DebriefTimeline::defaultChaptersForReplay(const std:
 void LiveDebriefTracker::reset() noexcept {
     events_.clear();
     prevAlive_.clear();
+    prevIsWeapon_.clear();
     prevCrashed_.clear();
     prevGloc_.clear();
     prevNames_.clear();
@@ -526,6 +548,7 @@ void LiveDebriefTracker::observeLiveFrame(double simTime,
     const std::size_t n = std::min(states.size(), alive.size());
     if (prevAlive_.size() < n) {
         prevAlive_.resize(n, 0u);
+        prevIsWeapon_.resize(n, 0u);
         prevCrashed_.resize(n, 0u);
         prevGloc_.resize(n, 0u);
         prevNames_.resize(n);
@@ -547,19 +570,37 @@ void LiveDebriefTracker::observeLiveFrame(double simTime,
     for (std::size_t i = 0; i < n; ++i) {
         const bool isAlive = (alive[i] != 0u);
         const bool wasAlive = (prevAlive_[i] != 0u);
-        const bool isWpn = isWeaponSlot(i);
+        const bool isWpn = isAlive ? isWeaponSlot(i) : (prevIsWeapon_[i] != 0u);
         const std::string nm = nameAt(i);
         if (isAlive && i < names.size() && !names[i].empty()) prevNames_[i] = names[i];
 
         if (isAlive && !wasAlive && isWpn) {
             weaponCpa_[i] = WeaponCpa{};
+            weaponCpa_[i].birthTimeS = simTime;
+            // Identify launching carrier (< 80 m separation at launch) so release never triggers a fake self-CPA.
+            const auto& ws = states[i];
+            double bestLaunchD = 80.0;
+            for (std::size_t j = 0; j < n; ++j) {
+                if (j == i || !alive[j] || isWeaponSlot(j)) continue;
+                const auto& ts = states[j];
+                const double dx = ws.positionEcef[0] - ts.positionEcef[0];
+                const double dy = ws.positionEcef[1] - ts.positionEcef[1];
+                const double dz = ws.positionEcef[2] - ts.positionEcef[2];
+                const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (d < bestLaunchD) {
+                    bestLaunchD = d;
+                    weaponCpa_[i].launcherSlot = static_cast<std::uint32_t>(j);
+                }
+            }
             pushEvent(simTime, static_cast<std::uint32_t>(i), DebriefEventKind::Launch, nm + " 发射", 0.5);
         }
         if (isAlive && isWpn) {
-            // Track physical closest pass against non-weapon entities
+            // Track physical closest pass against non-weapon entities (excluding own carrier during launch separation)
             const auto& ws = states[i];
+            const double ageS = simTime - weaponCpa_[i].birthTimeS;
             for (std::size_t j = 0; j < n; ++j) {
                 if (j == i || !alive[j] || isWeaponSlot(j)) continue;
+                if (static_cast<std::uint32_t>(j) == weaponCpa_[i].launcherSlot && ageS < 4.0) continue;
                 const auto& ts = states[j];
                 const double dx = ws.positionEcef[0] - ts.positionEcef[0];
                 const double dy = ws.positionEcef[1] - ts.positionEcef[1];
@@ -586,6 +627,7 @@ void LiveDebriefTracker::observeLiveFrame(double simTime,
             pushEvent(simTime, static_cast<std::uint32_t>(i), DebriefEventKind::BreakupImpact, nm + " 战损/坠毁", 2.0);
         }
         prevAlive_[i] = alive[i];
+        prevIsWeapon_[i] = (isAlive && isWpn) ? 1u : 0u;
         prevCrashed_[i] = crashed ? 1u : 0u;
     }
 

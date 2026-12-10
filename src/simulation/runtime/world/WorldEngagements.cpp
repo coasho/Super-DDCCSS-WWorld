@@ -1315,6 +1315,9 @@ void World::prepareEngagements() {
             constexpr double kLgbMinSnr = 6.0;
             for (const ms::LaserSpot& spot : activeLaserSpots) {
                 if (spot.prfCode != spec.laserPrfCode) continue;
+                // Physical silicon-quadrant photodiode with narrowband 1.064 um Nd:YAG interference filter
+                // (STANAG 3733): completely blind to eye-safe 1.54 um Er:glass rangefinders (e.g. 101KS-V).
+                if (!std::isfinite(spot.wavelengthUm) || std::abs(spot.wavelengthUm - 1.064) > 0.05) continue;
                 if (!(spot.attenuatedPowerW > 1e-3)) continue;
                 const V spotPos = point(spot.spotEcef);
                 const V spotVel = point(spot.spotVelEcef);

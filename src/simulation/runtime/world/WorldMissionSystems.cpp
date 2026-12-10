@@ -127,6 +127,9 @@ ms::CommandResult World::submit(std::uint32_t id, const ms::AmtiCommand& command
 ms::CommandResult World::submit(std::uint32_t id, const ms::PayloadTask& command, const ms::CommandOptions& options) {
     Entry* e = entry(id);
     if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, 0, options.commandId};
+    if (command.kind == ms::TaskKind::Fire && (e->crewLost || (e->pilot.manned() && e->pilot.state().gloc))) {
+        return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::Restricted, 0, options.commandId};
+    }
     return e->ms.submit(command, options, simTime_);
 }
 
@@ -160,18 +163,20 @@ void World::gatherActiveEaEmissions(Span<const sim::VehicleState> states, std::v
 
 void World::gatherActiveDircmBeams(std::vector<ms::DircmBeam>& out) const {
     out.clear();
-    for (std::size_t s = 0; s < entries_.size(); ++s) {
+    const auto states = pool_->states();
+    for (std::size_t s = 0; s < entries_.size() && s < states.size(); ++s) {
         const Entry* e = entries_[s].get();
-        if (!e) continue;
+        if (!e || !e->info.alive || states[s].crashed || states[s].diverged) continue;
         e->ms.dircmBeams(out);
     }
 }
 
 void World::gatherActiveLaserSpots(std::vector<ms::LaserSpot>& out) const {
     out.clear();
-    for (std::size_t s = 0; s < entries_.size(); ++s) {
+    const auto states = pool_->states();
+    for (std::size_t s = 0; s < entries_.size() && s < states.size(); ++s) {
         const Entry* e = entries_[s].get();
-        if (!e || !e->info.alive) continue;
+        if (!e || !e->info.alive || states[s].crashed || states[s].diverged) continue;
         e->ms.laserSpots(out);
     }
 }

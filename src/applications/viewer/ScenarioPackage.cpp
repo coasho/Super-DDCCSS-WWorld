@@ -358,6 +358,7 @@ bool extractZipSafelyWithPython(const std::filesystem::path& pythonExe,
              "        target = (out_dir / name).resolve()\n"
              "        if target != out_dir and out_dir not in target.parents:\n"
              "            raise RuntimeError(f'zip-slip blocked: {name}')\n"
+             "    written = 0\n"
              "    for info in infos:\n"
              "        name = info.filename.replace('\\\\', '/')\n"
              "        if name.endswith('/'):\n"
@@ -370,6 +371,9 @@ bool extractZipSafelyWithPython(const std::filesystem::path& pythonExe,
              "                chunk = src.read(65536)\n"
              "                if not chunk:\n"
              "                    break\n"
+             "                written += len(chunk)\n"
+             "                if written > max_bytes:\n"
+             "                    raise RuntimeError('archive decompressed size exceeds limit')\n"
              "                dst.write(chunk)\n";
     }
     const std::wstring cmd =

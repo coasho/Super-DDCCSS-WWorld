@@ -2909,6 +2909,14 @@ void World::step(unsigned n) {
                 if (!e) continue;
                 if (e->pilotEventMask != 0) {
                     if (e->pilotEventMask & 0x01u) {
+                        // Unconscious pilot releases the gun trigger immediately without wasting remaining ammo.
+                        const auto& payloads = e->ms.payloads();
+                        for (const auto& act : e->ms.activities()) {
+                            if (act.live() && act.payload < payloads.size() &&
+                                payloads[act.payload].family == ms::Family::Gun) {
+                                (void)e->ms.cancel(control::Caller{act.source, act.controller}, act.id, simTime_);
+                            }
+                        }
                         recordEngagement("pilot_gloc", *e, e->info.id, "gloc_onset", false);
                         LOG_INFO("session") << e->info.name << ": pilot entered G-LOC (blood_supply=0, recovery="
                                             << e->pilot.state().incapacitationRemainingS << " s)";

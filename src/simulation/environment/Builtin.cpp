@@ -112,6 +112,16 @@ void WindShearProfile::apply(EffectContext& ctx) {
         wEast += -speed * std::sin(fromRad);
     }
 
+    // World::preStep adds the flat global environment wind (-env.windSpeedMs * [cos, sin]) whenever
+    // !ctx.windOverride(). When this profile explicitly specifies a surface boundary layer (surfaceWindMs > 0),
+    // subtract that flat ambient vector so total wind equals the exact Ekman + jet-stream profile instead of
+    // double-counting surface wind, while still allowing DrydenTurbulence & WindGusts to add in any order!
+    if (surfaceWindMs > 0.0 && std::isfinite(ctx.environment.windSpeedMs) && ctx.environment.windSpeedMs > 0.0) {
+        const double envFromRad = ctx.environment.windDirectionDeg * units::kDegreesToRadians;
+        wNorth -= -ctx.environment.windSpeedMs * std::cos(envFromRad);
+        wEast -= -ctx.environment.windSpeedMs * std::sin(envFromRad);
+    }
+
     ctx.addWindNed(wNorth, wEast, 0.0);
 }
 

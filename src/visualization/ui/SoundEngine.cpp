@@ -126,6 +126,7 @@ void SoundEngine::reset() {
     for (auto& v : voices_) v.active = false;
     for (auto& t : transients_) t.active = false;
     machTracks_.clear();
+    lastSimTimeS_ = -1.0;
     rwrSttLock_ = false;
     mawsWarning_ = false;
     rwrGateTime_ = 0.0;
@@ -259,14 +260,37 @@ void SoundEngine::updateFrame(const AcousticFrameInput& input) {
     pilotBloodSupply01_ = std::clamp(std::isfinite(input.pilotBloodSupply01) ? input.pilotBloodSupply01 : 1.0f, 0.0f, 1.0f);
 
     const double dt = std::clamp(std::isfinite(input.realDtS) ? input.realDtS : 0.016, 0.0, 0.1);
+    // Detect replay timeline scrubbing / discontinuity and flush stale delayed transients & Mach-cone memory.
+    if (std::isfinite(input.simTimeS)) {
+        if (lastSimTimeS_ >= 0.0 &&
+            (input.simTimeS + 0.25 < lastSimTimeS_ || std::abs(input.simTimeS - lastSimTimeS_) > 2.0)) {
+            for (auto& t : transients_) t.active = false;
+            machTracks_.clear();
+        }
+        lastSimTimeS_ = input.simTimeS;
+    }
     for (auto& mt : machTracks_) {
         mt.cooldownS = std::max(0.0, mt.cooldownS - dt);
+    }
+    // Prune Mach-cone tracks for dead/removed vehicle slots to prevent unbounded growth in long battles.
+    if (!machTracks_.empty()) {
+        machTracks_.erase(std::remove_if(machTracks_.begin(), machTracks_.end(), [&](const MachConeTrack& mt) {
+            for (const auto& veh : input.vehicles) {
+                if (veh.slot == mt.slot) return false;
+            }
+            return true;
+        }), machTracks_.end());
     }
 
     if (!activeSession_ || input.vehicles.empty()) {
         for (auto& v : voices_) v.active = false;
+        int pendingEv = 0;
+        for (const auto& tr : transients_) {
+            if (tr.active) ++pendingEv;
+        }
         telemetry_.deviceOpen = deviceOpen_.load(std::memory_order_relaxed);
         telemetry_.activeVoices = 0;
+        telemetry_.pendingDelayedEvents = pendingEv;
         telemetry_.rwrToneActive = false;
         telemetry_.mawsToneActive = false;
         telemetry_.pilotMuffleActive = false;

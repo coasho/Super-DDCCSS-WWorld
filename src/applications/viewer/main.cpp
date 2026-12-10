@@ -2615,10 +2615,14 @@ int main(int argc, char** argv) {
     soundEngine.start();
     ui::LiveDebriefTracker liveDebriefTracker;
     std::uint64_t lastLiveDebriefRev = 0u;
+    double lastLiveDebriefSimTimeS = -1.0;
+    std::vector<std::string> liveDebriefNames;
+    std::vector<std::string> liveDebriefTypes;
     int userReplayBookmarkSeq = 0;
     vsg::dvec3 prevAudioEyeEcef(0.0, 0.0, 0.0);
     double prevAudioWallS = -1.0;
     double lastAudioVfxSimTimeS = -1.0;
+    double prevAudioSimTimeS = -1.0;
     std::vector<unsigned char> prevAudioAlive(slots, 0u);
     std::vector<std::uint8_t> prevCatapultMask;
     std::vector<std::uint8_t> prevWireMask;
@@ -2626,8 +2630,10 @@ int main(int argc, char** argv) {
         soundEngine.reset();
         liveDebriefTracker.reset();
         lastLiveDebriefRev = 0u;
+        lastLiveDebriefSimTimeS = -1.0;
         prevAudioWallS = -1.0;
         lastAudioVfxSimTimeS = -1.0;
+        prevAudioSimTimeS = -1.0;
         std::fill(prevAudioAlive.begin(), prevAudioAlive.end(), 0u);
         prevCatapultMask.clear();
         prevWireMask.clear();
@@ -5375,6 +5381,17 @@ int main(int argc, char** argv) {
                     }
                 }
 
+                const bool audioTimeScrubbed =
+                    (prevAudioSimTimeS >= 0.0 &&
+                     (uiSimTime + 0.25 < prevAudioSimTimeS || std::abs(uiSimTime - prevAudioSimTimeS) > 2.0));
+                if (audioTimeScrubbed) {
+                    lastAudioVfxSimTimeS = uiSimTime - 1e-3;
+                    std::fill(prevAudioAlive.begin(), prevAudioAlive.end(), 0u);
+                    prevCatapultMask.clear();
+                    prevWireMask.clear();
+                }
+                prevAudioSimTimeS = uiSimTime;
+
                 const auto& audStates = !frame.drawnStates.empty()
                     ? frame.drawnStates
                     : (frame.rawBatch ? frame.rawBatch->states : frame.drawnStates);
@@ -5419,7 +5436,7 @@ int main(int argc, char** argv) {
                             vi.kind = audio::PropulsionAudioKind::Silent;
                         } else if (glyph == ui::MonitorGui::LabelGlyph::Missile) {
                             vi.kind = audio::PropulsionAudioKind::Rocket;
-                            if (!wasA && !advInput.paused) {
+                            if (!wasA && !advInput.paused && !audioTimeScrubbed) {
                                 soundEngine.triggerMissileLaunch(vi.posEcef, std::max(vi.totalThrustN, 15000.0));
                             }
                         } else if (glyph == ui::MonitorGui::LabelGlyph::BombStore) {
@@ -5471,8 +5488,8 @@ int main(int argc, char** argv) {
                             frameCarriers[ci].positionEcef[1],
                             frameCarriers[ci].positionEcef[2],
                         };
-                        if ((catMask & ~prevCatapultMask[ci]) != 0u) soundEngine.triggerCatapult(cPos);
-                        if ((wireMask & ~prevWireMask[ci]) != 0u) soundEngine.triggerArrestingWire(cPos);
+                        if (!audioTimeScrubbed && (catMask & ~prevCatapultMask[ci]) != 0u) soundEngine.triggerCatapult(cPos);
+                        if (!audioTimeScrubbed && (wireMask & ~prevWireMask[ci]) != 0u) soundEngine.triggerArrestingWire(cPos);
                         prevCatapultMask[ci] = catMask;
                         prevWireMask[ci] = wireMask;
                     }
@@ -5501,13 +5518,18 @@ int main(int argc, char** argv) {
 
                 // Live rolling debrief events & manual "+ 书签" bookmark button handling
                 if (!isReplay && frame.hasBatch && frame.rawBatch && !frame.rawBatch->states.empty()) {
-                    std::vector<std::string> nmVec(meta.size()), tpVec(meta.size());
-                    for (std::size_t i = 0; i < meta.size(); ++i) {
-                        nmVec[i] = meta[i].name;
-                        tpVec[i] = meta[i].type;
+                    if (std::abs(uiSimTime - lastLiveDebriefSimTimeS) > 1e-6) {
+                        lastLiveDebriefSimTimeS = uiSimTime;
+                        liveDebriefNames.resize(meta.size());
+                        liveDebriefTypes.resize(meta.size());
+                        for (std::size_t i = 0; i < meta.size(); ++i) {
+                            liveDebriefNames[i].assign(meta[i].name);
+                            liveDebriefTypes[i].assign(meta[i].type);
+                        }
+                        liveDebriefTracker.observeLiveFrame(uiSimTime, frame.rawBatch->states, alive,
+                                                            liveDebriefNames, liveDebriefTypes,
+                                                            frame.tacticalFrame, frame.combatVfxFrame, frame.avionicsFrame);
                     }
-                    liveDebriefTracker.observeLiveFrame(uiSimTime, frame.rawBatch->states, alive, nmVec, tpVec,
-                                                        frame.tacticalFrame, frame.combatVfxFrame, frame.avionicsFrame);
                     if (controls->addBookmarkRequested.exchange(false, std::memory_order_relaxed)) {
                         liveDebriefTracker.addUserBookmark(uiSimTime, static_cast<std::uint32_t>(std::max(activeSlot, 0)), followName);
                     }

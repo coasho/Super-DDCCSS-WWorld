@@ -213,6 +213,7 @@ private:
     std::array<ContinuousVoice, kMaxContinuousVoices> voices_{};
     std::array<TransientEvent, kMaxPendingTransients> transients_{};
     std::vector<MachConeTrack> machTracks_;
+    double lastSimTimeS_ = -1.0;
 
     // RWR / MAWS cockpit warning tone oscillators
     double rwrPhase_ = 0.0;

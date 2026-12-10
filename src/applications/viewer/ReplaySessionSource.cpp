@@ -260,8 +260,13 @@ void ReplaySessionSource::advance(const SessionAdvanceInput& input, SessionFrame
                 });
             }
 
-            for (const auto& e : frames[f].events) {
-                out.events.push_back(e);
+            // On a seek/loop rebuild from frame 0 (replayFrame_ == kNoFrame), only emit live instantaneous
+            // engagement events on the target frame itself so seeking to t=60 s never detonates all historical
+            // t=0..59 s explosions, shockwaves, and audio bangs simultaneously!
+            if (f == target || replayFrame_ != kNoFrame) {
+                for (const auto& e : frames[f].events) {
+                    out.events.push_back(e);
+                }
             }
 
             if (frames[f].environment) {

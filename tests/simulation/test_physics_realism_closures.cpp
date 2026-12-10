@@ -116,7 +116,8 @@ TEST_CASE("GBU-12 LGB requires live OpticalSensor laser spot: supports buddy las
           "[physics][lgb][laser]") {
     auto runLgbScenario = [](bool enableBuddyLaser, double buddyPrfCode, double cloudCover,
                              bool& sawDesignating, double& reportedPrf, bool& sawTracking,
-                             bool& bombDetonated, double& finalSamHull) {
+                             bool& bombDetonated, double& finalSamHull,
+                             const char* buddyAircraftType = "jsbsim:f35a") {
         sawDesignating = false;
         reportedPrf = 0.0;
         sawTracking = false;
@@ -163,8 +164,8 @@ TEST_CASE("GBU-12 LGB requires live OpticalSensor laser spot: supports buddy las
         int eotsIdx = -1;
         if (enableBuddyLaser) {
             session::VehicleSpec f35Spec;
-            f35Spec.type = "jsbsim:f35a";
-            f35Spec.name = "blue-buddy-f35";
+            f35Spec.type = buddyAircraftType;
+            f35Spec.name = "blue-buddy-lase";
             f35Spec.initial.latitudeDeg = 36.065; // ~7.2 km north, looking down-forward at SAM inside EOTS FOR
             f35Spec.initial.longitudeDeg = 122.012;
             f35Spec.initial.altitudeMslM = 4200.0;
@@ -275,6 +276,15 @@ TEST_CASE("GBU-12 LGB requires live OpticalSensor laser spot: supports buddy las
         bool desig = false, trk = false, det = false;
         double prf = 0.0, hull = 1.0;
         runLgbScenario(true, 1688.0, 0.95, desig, prf, trk, det, hull);
+        CHECK_FALSE(trk);
+    }
+
+    // 1F: Eye-safe 1.54 um Er:glass rangefinder (Su-57 101KS-V) on matching PRF 1688 MUST NOT guide a
+    // 1.064 um silicon-photodiode GBU-12 Paveway II (physical silicon bandgap & narrowband filter rejection!).
+    {
+        bool desig = false, trk = false, det = false;
+        double prf = 0.0, hull = 1.0;
+        runLgbScenario(true, 1688.0, 0.0, desig, prf, trk, det, hull, "jsbsim:su57");
         CHECK_FALSE(trk);
     }
 
@@ -679,6 +689,19 @@ TEST_CASE("Physiological pilot G-LOC model reproduces Stoll tolerance curve, rec
         const auto res = wg.submit(v, sc);
         CHECK(res.status == control::CommandStatus::Rejected);
         CHECK(res.reason == ms::Reason::Restricted);
+
+        // Unconscious pilot also cannot pull the gun trigger (TaskKind::Fire refused as Restricted)
+        const int gunIdx = findPayload(wg, v, ms::Family::Gun);
+        if (gunIdx >= 0) {
+            setOperate(wg, v, static_cast<std::uint16_t>(gunIdx), ms::PayloadState::Operate);
+            ms::PayloadTask gunTask;
+            gunTask.payload = static_cast<std::uint16_t>(gunIdx);
+            gunTask.kind = ms::TaskKind::Fire;
+            gunTask.rounds = 20;
+            const auto gunRes = wg.submit(v, gunTask);
+            CHECK(gunRes.status == control::CommandStatus::Rejected);
+            CHECK(gunRes.reason == ms::Reason::Restricted);
+        }
     }
 
     // Parked aircraft on the runway must feel exact ~+1.0 G body-spine Nz (ZERO false Push-Pull zero-G penalty!)
@@ -747,6 +770,35 @@ TEST_CASE("Altitude-layered WindShearProfile and MIL-F-8785C DrydenTurbulence co
     // Westerly jet core at 10.5 km blows strongly eastward (+East) and weakens in stratosphere
     CHECK(eJet > 45.0);
     CHECK(std::hypot(nStrat, eStrat) < std::hypot(nJet, eJet) * 0.45);
+
+    // Zero double-counting when EnvironmentState ALSO specifies ambient surface wind:
+    // World::preStep adds (-env.windSpeedMs * [cos, sin]) on top of ctx.windNed(), so the total net
+    // surface wind at 10 m AGL must equal surface_wind_ms (8.0 m/s), NOT 16.0 m/s!
+    {
+        sim::EnvironmentState envWind{};
+        envWind.windSpeedMs = 8.0;
+        envWind.windDirectionDeg = 270.0; // westerly (+8.0 m/s East)
+        auto shearSurf = effects::createBuiltinEffect("wind_shear", {
+            {"surface_wind_ms", 8.0},
+            {"surface_from_deg", 270.0},
+            {"ekman_veer_deg", 0.0},
+            {"jet_speed_ms", 0.0},
+        });
+        REQUIRE(shearSurf != nullptr);
+        sim::VehicleState st10{};
+        st10.latitudeRad = 37.0 * units::kDegreesToRadians;
+        st10.altitudeMslM = 10.0;
+        st10.altitudeAglM = 10.0;
+        effects::SensedState s10{st10};
+        Rng r10(1);
+        effects::EffectContext c10(1, st10, s10, dummy, envWind, r10, 1.0 / 120.0, 0.0);
+        shearSurf->apply(c10);
+        const double envRad = envWind.windDirectionDeg * units::kDegreesToRadians;
+        const double netN = c10.windNed()[0] - envWind.windSpeedMs * std::cos(envRad);
+        const double netE = c10.windNed()[1] - envWind.windSpeedMs * std::sin(envRad);
+        CHECK(netN == Catch::Approx(0.0).margin(1e-6));
+        CHECK(netE == Catch::Approx(8.0).margin(0.05));
+    }
 
     // 2. MIL-F-8785C DrydenTurbulence: exact stationary variance & colored spectrum autocorrelation
     auto dryden = effects::createBuiltinEffect("dryden_turbulence", {
