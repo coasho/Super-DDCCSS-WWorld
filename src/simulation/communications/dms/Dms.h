@@ -249,12 +249,18 @@ private:
                         const sim::GroundProvider* ground, Rng& rng, double& extraDelayS);
     void deliver(const InFlight& f, double now);
 
+    struct CachedLoc {
+        bool valid = false;
+        double lat = 0.0, lon = 0.0, heightM = 0.0;
+        double ecef[3] = {0.0, 0.0, 0.0};
+    };
     struct RelayStats {
         std::uint64_t packets = 0;
         double lastTimeS = std::numeric_limits<double>::quiet_NaN();
     };
 
     std::vector<System> systems_;
+    std::vector<CachedLoc> stepLocs_; ///< per-system geodetic + ECEF snapshot cached once per Dms::step()
     std::unordered_map<std::uint32_t, std::size_t> byEntity_;
     std::unordered_map<comm::SystemId, std::size_t> bySystem_;
     std::unordered_map<std::uint32_t, RelayState> relayStates_;

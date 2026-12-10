@@ -148,13 +148,41 @@ void World::bindWeaponLinkV1(Entry& weapon,const Entry& launcher,const ms::Store
 ms::weapon::WeaponLinkPathV1 World::weaponLinkPathV1(const Entry& a,const Entry& b,const ms::WeaponLinkProfileV1& profile)const {
     const auto states=pool_->states();
     const auto& x=states[a.slot];const auto& y=states[b.slot];
-    ms::rf::PathOptions options;options.frequencyHz=profile.frequencyHz;options.ground=ground_.get();
-    const auto path=ms::rf::computePath({x.latitudeRad,x.longitudeRad,x.altitudeMslM},{y.latitudeRad,y.longitudeRad,y.altitudeMslM},options);
-    bool clear=!path.terrainMasked&&path.mode==ms::rf::PathMode::LineOfSight&&std::isfinite(path.slantRangeM);
-    if(clear&&std::isfinite(path.totalDb)) {
-        std::vector<ms::Emission> jammers;
-        gatherActiveEaEmissions(states,jammers);
-        if(!jammers.empty()) {
+    const double d[3]={y.positionEcef[0]-x.positionEcef[0],y.positionEcef[1]-x.positionEcef[1],y.positionEcef[2]-x.positionEcef[2]};
+    const double slantRangeM=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+    const double rangeClamped=std::max(1.0,slantRangeM);
+    const double freeSpaceDb=20.0*std::log10(4.0*3.14159265358979323846*rangeClamped*profile.frequencyHz/299792458.0);
+    const bool forward=a.info.id<b.info.id;
+    const PathKey key{forward?a.info.id:b.info.id,forward?b.info.id:a.info.id,profile.frequencyHz};
+    bool cached=false;
+    double excessDb=0.0;
+    bool masked=false;
+    if(const PathExcess* hit=pathExcess_.find(key);hit&&simTime_-hit->timeS<0.25) {
+        cached=true;excessDb=hit->excessDb;masked=hit->terrainMasked;
+    }
+    bool clear=false;
+    double totalDb=freeSpaceDb+excessDb;
+    if(!cached) {
+        ms::rf::PathOptions options;options.frequencyHz=profile.frequencyHz;options.ground=ground_.get();options.skipLossIfMasked=true;
+        const ms::rf::Terminal tA{x.latitudeRad,x.longitudeRad,x.altitudeMslM};
+        const ms::rf::Terminal tB{y.latitudeRad,y.longitudeRad,y.altitudeMslM};
+        const auto path=forward?ms::rf::computePath(tA,tB,options):ms::rf::computePath(tB,tA,options);
+        masked=path.terrainMasked||path.mode!=ms::rf::PathMode::LineOfSight||!std::isfinite(path.totalDb);
+        excessDb=masked?0.0:std::max(0.0,path.totalDb-path.freeSpaceDb);
+        totalDb=freeSpaceDb+excessDb;
+        clear=!masked&&std::isfinite(path.slantRangeM);
+        pathExcess_.put(key,{simTime_,excessDb,masked,!masked});
+    } else {
+        clear=!masked&&std::isfinite(slantRangeM);
+    }
+    if(clear&&std::isfinite(totalDb)) {
+        std::vector<ms::Emission> localJammers;
+        const std::vector<ms::Emission>* jammersPtr=&noiseJammers_;
+        if(emissions_.empty()) {
+            gatherActiveEaEmissions(states,localJammers);
+            jammersPtr=&localJammers;
+        }
+        if(!jammersPtr->empty()) {
             // Evaluate live in-band RF noise jamming at receiver `b` against weapon datalink.
             constexpr double kLinkTxPowerW=50.0;       // Weapon datalink transmitter power (W)
             constexpr double kLinkTxGainDbi=3.0;       // Launch platform / weapon antenna transmit gain (dBi)
@@ -162,19 +190,37 @@ ms::weapon::WeaponLinkPathV1 World::weaponLinkPathV1(const Entry& a,const Entry&
             constexpr double kProcessingGainDb=15.0;   // Spread-spectrum / coding anti-jam processing gain (dB)
             constexpr double kRequiredSirDb=10.0;      // Minimum post-processing SIR for packet decode (dB)
             const double rxBwHz=std::max(1.0e6,profile.dataRateBps*2.0);
-            const double sigDbw=10.0*std::log10(kLinkTxPowerW)+kLinkTxGainDbi+kLinkRxGainDbi-path.totalDb;
+            const double sigDbw=10.0*std::log10(kLinkTxPowerW)+kLinkTxGainDbi+kLinkRxGainDbi-totalDb;
             double totalJamW=0.0;
-            for(const ms::Emission& em:jammers) {
+            for(const ms::Emission& em:*jammersPtr) {
                 if(em.mode!=ms::EmitterMode::Jammer||!em.state||em.deceptionMode!=ms::EaDeceptionModeV1::Noise)continue;
                 if(em.entity==a.info.id||em.entity==b.info.id)continue;
                 const double overlap=ms::ea::spectralOverlap(em.frequencyHz,em.bandwidthHz,profile.frequencyHz,rxBwHz);
                 if(!(overlap>0.0))continue;
-                const auto jPath=ms::rf::computePath(
-                    {em.state->latitudeRad,em.state->longitudeRad,em.state->altitudeMslM},
-                    {y.latitudeRad,y.longitudeRad,y.altitudeMslM},options);
-                if(jPath.terrainMasked||!std::isfinite(jPath.totalDb))continue;
+                const double jdx=y.positionEcef[0]-em.state->positionEcef[0];
+                const double jdy=y.positionEcef[1]-em.state->positionEcef[1];
+                const double jdz=y.positionEcef[2]-em.state->positionEcef[2];
+                const double jRange=std::max(1.0,std::sqrt(jdx*jdx+jdy*jdy+jdz*jdz));
+                const double jFspl=20.0*std::log10(4.0*3.14159265358979323846*jRange*profile.frequencyHz/299792458.0);
+                const bool jFwd=em.entity<b.info.id;
+                const PathKey jKey{jFwd?em.entity:b.info.id,jFwd?b.info.id:em.entity,profile.frequencyHz};
+                bool jHit=false,jMasked=false;
+                double jExcess=0.0;
+                if(const PathExcess* hit=pathExcess_.find(jKey);hit&&simTime_-hit->timeS<0.25) {
+                    jHit=true;jExcess=hit->excessDb;jMasked=hit->terrainMasked;
+                }
+                if(!jHit) {
+                    ms::rf::PathOptions options;options.frequencyHz=profile.frequencyHz;options.ground=ground_.get();options.skipLossIfMasked=true;
+                    const ms::rf::Terminal jA{em.state->latitudeRad,em.state->longitudeRad,em.state->altitudeMslM};
+                    const ms::rf::Terminal jB{y.latitudeRad,y.longitudeRad,y.altitudeMslM};
+                    const auto jPath=jFwd?ms::rf::computePath(jA,jB,options):ms::rf::computePath(jB,jA,options);
+                    jMasked=jPath.terrainMasked||!std::isfinite(jPath.totalDb);
+                    jExcess=jMasked?0.0:std::max(0.0,jPath.totalDb-jPath.freeSpaceDb);
+                    pathExcess_.put(jKey,{simTime_,jExcess,jMasked,!jMasked});
+                }
+                if(jMasked)continue;
                 const double txGainDbi=em.gainTowardsDbi(y.positionEcef);
-                const double j0=ms::ea::receivedJammerDensityWHz(em.powerW,txGainDbi,kLinkRxGainDbi,jPath.totalDb,em.bandwidthHz,overlap);
+                const double j0=ms::ea::receivedJammerDensityWHz(em.powerW,txGainDbi,kLinkRxGainDbi,jFspl+jExcess,em.bandwidthHz,overlap);
                 if(j0>0.0&&std::isfinite(j0))totalJamW+=j0*rxBwHz;
             }
             if(totalJamW>0.0) {
@@ -183,7 +229,7 @@ ms::weapon::WeaponLinkPathV1 World::weaponLinkPathV1(const Entry& a,const Entry&
             }
         }
     }
-    return {path.slantRangeM,clear};
+    return {slantRangeM,clear};
 }
 void World::evaluateWeaponGnssJamming() {
     if(weaponLinksV1_.empty())return;
@@ -232,15 +278,15 @@ void World::evaluateWeaponGnssJamming() {
                 const double kTtlS=highAlt?0.25:0.0;
                 bool hit1=false,hit2=false,masked1=false,masked2=false;
                 double excess1=0.0,excess2=0.0;
+                const PathKey key1{idLo,idHi,kGpsL1Hz},key2{idLo,idHi,kGpsL2Hz};
                 if(kTtlS>0.0) {
-                    std::lock_guard<std::mutex> lk(pathExcessMutex_);
                     if(ov1>0.0) {
-                        if(auto it=pathExcess_.find({idLo,idHi,kGpsL1Hz});it!=pathExcess_.end()&&simTime_-it->second.timeS<kTtlS)
-                            hit1=true,excess1=it->second.excessDb,masked1=it->second.terrainMasked;
+                        if(const PathExcess* hit=pathExcess_.find(key1);hit&&simTime_-hit->timeS<kTtlS)
+                            hit1=true,excess1=hit->excessDb,masked1=hit->terrainMasked;
                     }
                     if(ov2>0.0) {
-                        if(auto it=pathExcess_.find({idLo,idHi,kGpsL2Hz});it!=pathExcess_.end()&&simTime_-it->second.timeS<kTtlS)
-                            hit2=true,excess2=it->second.excessDb,masked2=it->second.terrainMasked;
+                        if(const PathExcess* hit=pathExcess_.find(key2);hit&&simTime_-hit->timeS<kTtlS)
+                            hit2=true,excess2=hit->excessDb,masked2=hit->terrainMasked;
                     }
                 }
                 const bool need1=(ov1>0.0&&!hit1),need2=(ov2>0.0&&!hit2);
@@ -270,7 +316,7 @@ void World::evaluateWeaponGnssJamming() {
                         const auto p=ms::rf::computePathFromProfile(txTerm,rxTerm,po,profPtr,profN,profSpacing,flatH);
                         masked1=p.terrainMasked||!std::isfinite(p.totalDb)||!std::isfinite(p.freeSpaceDb);
                         excess1=masked1?0.0:std::max(0.0,p.totalDb-p.freeSpaceDb);
-                        if(kTtlS>0.0){std::lock_guard<std::mutex> lk(pathExcessMutex_);pathExcess_[{idLo,idHi,kGpsL1Hz}]={simTime_,excess1,masked1};}
+                        if(kTtlS>0.0){pathExcess_.put(key1,{simTime_,excess1,masked1,!masked1});}
                     }
                     if(need2) {
                         if(need1&&masked1) {
@@ -281,7 +327,7 @@ void World::evaluateWeaponGnssJamming() {
                             masked2=p.terrainMasked||!std::isfinite(p.totalDb)||!std::isfinite(p.freeSpaceDb);
                             excess2=masked2?0.0:std::max(0.0,p.totalDb-p.freeSpaceDb);
                         }
-                        if(kTtlS>0.0){std::lock_guard<std::mutex> lk(pathExcessMutex_);pathExcess_[{idLo,idHi,kGpsL2Hz}]={simTime_,excess2,masked2};}
+                        if(kTtlS>0.0){pathExcess_.put(key2,{simTime_,excess2,masked2,!masked2});}
                     }
                 }
                 constexpr double kFourPiOverC=4.0*3.14159265358979323846/299792458.0;

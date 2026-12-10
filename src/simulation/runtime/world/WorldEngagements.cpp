@@ -1104,11 +1104,11 @@ void World::prepareEngagements() {
                                         bool& outMasked,double& outExcessDb) {
             const bool highAlt=(targetId!=0u&&s.altitudeAglM>500.0&&targetAglM>500.0);
             const std::uint32_t idLo=std::min(e->info.id,targetId),idHi=std::max(e->info.id,targetId);
+            const PathKey key{idLo,idHi,freqHz};
             if(highAlt) {
-                std::lock_guard<std::mutex> lk(pathExcessMutex_);
-                if(auto it=pathExcess_.find({idLo,idHi,freqHz});it!=pathExcess_.end()&&simTime_-it->second.timeS<0.25) {
-                    outMasked=it->second.terrainMasked;
-                    outExcessDb=it->second.excessDb;
+                if(const PathExcess* cached=pathExcess_.find(key);cached&&simTime_-cached->timeS<0.25) {
+                    outMasked=cached->terrainMasked;
+                    outExcessDb=cached->excessDb;
                     return;
                 }
             }
@@ -1117,8 +1117,7 @@ void World::prepareEngagements() {
             outMasked=pr.terrainMasked||!std::isfinite(pr.totalDb)||!std::isfinite(pr.freeSpaceDb);
             outExcessDb=outMasked?0.0:std::max(0.0,pr.totalDb-pr.freeSpaceDb);
             if(highAlt) {
-                std::lock_guard<std::mutex> lk(pathExcessMutex_);
-                pathExcess_[{idLo,idHi,freqHz}]={simTime_,outExcessDb,outMasked};
+                pathExcess_.put(key,{simTime_,outExcessDb,outMasked,!outMasked});
             }
         };
         const auto sceneFor=[&](V position,double rcs,std::uint32_t targetId=0u,double targetAglM=0.0)->std::optional<ms::components::SeekerSceneV3> {

@@ -627,19 +627,26 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
         det.sigma[2] = floored(spec_.rangeResolutionM / root, spec_.rangeFloorResolutions * spec_.rangeResolutionM);
         det.sigma[3] = floored(doppler / root, spec_.rangeRateFloorResolutions * doppler);
     };
+    const double maxOffRad = 3.0 * std::max(bwAz, bwEl);
+    const double cosMaxOff = maxOffRad < kPi ? std::cos(maxOffRad) : -2.0;
+    const double coarseRangeM = search_.rangeScaleM + 2000.0;
+    const double coarseRangeSq = coarseRangeM * coarseRangeM;
     for (std::size_t k = 0; k < n; ++k) {
         const sim::VehicleState& t = *states[k];
+        const double rawDx = t.positionEcef[0] - own.positionEcef[0];
+        const double rawDy = t.positionEcef[1] - own.positionEcef[1];
+        const double rawDz = t.positionEcef[2] - own.positionEcef[2];
+        if (rawDx * rawDx + rawDy * rawDy + rawDz * rawDz > coarseRangeSq) continue;
         double vt[3];
         velocityEcef(t, vt);
-        double d[3] = {t.positionEcef[0] - vt[0] * lag_ - own.positionEcef[0], t.positionEcef[1] - vt[1] * lag_ - own.positionEcef[1],
-                       t.positionEcef[2] - vt[2] * lag_ - own.positionEcef[2]}; // (where it was at the dwell's time: lag_)
+        double d[3] = {rawDx - vt[0] * lag_, rawDy - vt[1] * lag_,
+                       rawDz - vt[2] * lag_}; // (where it was at the dwell's time: lag_)
         const double range = std::sqrt(dot(d, d));
         if (!(range > 1.0) || range > search_.rangeScaleM) continue;
         for (double& c : d) c /= range;
         // the target in the body axes; far off the beam: none of its main lobe
         const double db[3] = {r[0] * d[0] + r[3] * d[1] + r[6] * d[2], r[1] * d[0] + r[4] * d[1] + r[7] * d[2], r[2] * d[0] + r[5] * d[1] + r[8] * d[2]};
-        const double off = std::acos(std::clamp(dot(db, beamBody), -1.0, 1.0));
-        if (off > 3.0 * std::max(bwAz, bwEl)) continue;
+        if (dot(db, beamBody) < cosMaxOff) continue;
         if (spec_.iffCapable && ids[k] < kDecoyIds) {
             interrogateIff(ids[k], time, own, scene);
         }

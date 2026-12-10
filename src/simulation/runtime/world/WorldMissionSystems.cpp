@@ -984,7 +984,18 @@ void World::sense() {
     struct Scene final : ms::Scene {
         const World& world;
         std::uint32_t own = 0;
+        const Entry* ownEntry = nullptr;
+        std::vector<std::pair<PathKey, PathExcess>>* localMisses = nullptr;
         Span<const sim::VehicleState> states;
+        struct CachedNoiseJammer {
+            const ms::Emission* em = nullptr;
+            double db[3] = {0.0, 0.0, 0.0};
+            double txGainDbi = 0.0;
+            double lastFreqHz = -1.0;
+            double lastBaseDensityWHz = 0.0;
+        };
+        mutable std::vector<CachedNoiseJammer> cachedJammers_;
+        mutable bool cachedJammersInit_ = false;
         Scene(const World& w, Span<const sim::VehicleState> s) : world(w), states(s) {}
         std::size_t targets(std::uint32_t* ids, const sim::VehicleState** out, std::size_t max) const override {
             std::size_t n = 0;
@@ -1040,12 +1051,12 @@ void World::sense() {
             return std::sqrt(squared/12.); // uniform bounding-volume RMS, explicitly an engineering geometry scale
         }
         double pathLossDb(std::uint32_t target, double frequencyHz) const override {
-            const Entry* a = world.entry(own);
+            const Entry* a = ownEntry ? ownEntry : world.entryFast(own);
             if (!a) return 200.0;
             const sim::VehicleState& sa = states[a->slot];
             double bEcef[3] = {0.0, 0.0, 0.0};
             double bLat = 0.0, bLon = 0.0, bAlt = 0.0;
-            if (const Entry* b = world.entry(target)) {
+            if (const Entry* b = world.entryFast(target)) {
                 const sim::VehicleState& sb = states[b->slot];
                 bEcef[0] = sb.positionEcef[0], bEcef[1] = sb.positionEcef[1], bEcef[2] = sb.positionEcef[2];
                 bLat = sb.latitudeRad, bLon = sb.longitudeRad, bAlt = sb.altitudeMslM;
@@ -1071,13 +1082,16 @@ void World::sense() {
             const double freeSpace = 20.0 * std::log10(4.0 * 3.14159265358979323846 * range * frequencyHz / 299792458.0);
             const bool forward = own < target;
             const PathKey key{forward ? own : target, forward ? target : own, frequencyHz};
-            {
-                std::lock_guard<std::mutex> lock(world.pathExcessMutex_);
-                const PathExcess& x = world.pathExcess_[key];
-                if (world.simTime_ - x.timeS < 1.0) return freeSpace + x.excessDb;
+            if (const PathExcess* cached = world.pathExcess_.find(key);
+                cached && cached->hasLoss && world.simTime_ - cached->timeS < 1.0) {
+                return freeSpace + cached->excessDb;
             }
-            // (worked out outside the lock: another radar of this step that finds it stale too works out the same - the
-            // same two states, the same order - so whoever writes last, the answer is the one)
+            if (localMisses) {
+                for (auto it = localMisses->rbegin(); it != localMisses->rend(); ++it) {
+                    if (it->first == key && it->second.hasLoss) return freeSpace + it->second.excessDb;
+                }
+            }
+            // Compute lock-free; buffer locally and merge deterministically after pool_->forEach.
             ms::rf::PathOptions o;
             o.frequencyHz = frequencyHz;
             o.ground = world.ground_.get();
@@ -1085,10 +1099,8 @@ void World::sense() {
             const ms::rf::Terminal tB{bLat, bLon, bAlt};
             const auto p = forward ? ms::rf::computePath(tA, tB, o) : ms::rf::computePath(tB, tA, o);
             const double excess = std::max(0.0, p.totalDb - p.freeSpaceDb);
-            {
-                std::lock_guard<std::mutex> lock(world.pathExcessMutex_);
-                PathExcess& x = world.pathExcess_[key];
-                x.timeS = world.simTime_, x.excessDb = excess, x.terrainMasked = p.terrainMasked;
+            if (localMisses) {
+                localMisses->push_back({key, PathExcess{world.simTime_, excess, p.terrainMasked, true}});
             }
             return freeSpace + excess;
         }
@@ -1096,32 +1108,44 @@ void World::sense() {
                                  double beamAzimuthRad, double beamElevationRad,
                                  const ms::rf::Pattern& pattern, unsigned azimuthFaces,
                                  bool electronic, const sim::VehicleState& ownState) const override {
-            if (world.emissions_.empty()) return 0.0;
+            if (world.noiseJammers_.empty()) return 0.0;
             constexpr double kPi = 3.14159265358979323846;
+            if (!cachedJammersInit_) {
+                cachedJammersInit_ = true;
+                cachedJammers_.reserve(world.noiseJammers_.size());
+                for (const ms::Emission& e : world.noiseJammers_) {
+                    if (!e.state || e.entity == own) continue;
+                    double los[3];
+                    const double rangeM = ms::geom::lineOfSight(ownState, e.state->positionEcef, los);
+                    if (!(rangeM > 1.0)) continue;
+                    CachedNoiseJammer cj;
+                    cj.em = &e;
+                    ms::geom::toBody(ownState, los, cj.db);
+                    cj.txGainDbi = e.gainTowardsDbi(ownState.positionEcef);
+                    cachedJammers_.push_back(cj);
+                }
+            }
+            if (cachedJammers_.empty()) return 0.0;
             const double cb = std::cos(beamElevationRad);
             const double beamBody[3] = {cb * std::cos(beamAzimuthRad), cb * std::sin(beamAzimuthRad), -std::sin(beamElevationRad)};
             const double sy = beamBody[1], sz = beamBody[2];
             double totalJ0 = 0.0;
-            for (const ms::Emission& e : world.emissions_) {
-                if (e.mode != ms::EmitterMode::Jammer || !e.state || e.entity == own ||
-                    e.deceptionMode != ms::EaDeceptionModeV1::Noise) continue;
+            for (CachedNoiseJammer& cj : cachedJammers_) {
+                const ms::Emission& e = *cj.em;
+                if (!(e.powerW > 0.0) || !(e.bandwidthHz > 0.0)) continue;
                 const double overlap = ms::ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, frequencyHz, bandwidthHz);
                 if (overlap <= 0.0) continue;
-                double los[3];
-                const double rangeM = ms::geom::lineOfSight(ownState, e.state->positionEcef, los);
-                if (!(rangeM > 1.0)) continue;
-                double db[3];
-                ms::geom::toBody(ownState, los, db);
-                double rxGainDbi = 0.0;
+                const double* db = cj.db;
+                double rxGainLin = 0.0;
                 if (electronic) {
                     if (azimuthFaces <= 1) {
-                        rxGainDbi = pattern.gainDbi(db, sy, sz);
+                        rxGainLin = std::max(1e-12, pattern.gain(db, sy, sz));
                     } else {
                         const double spacing = 2.0 * kPi / static_cast<double>(azimuthFaces);
                         const double centre = std::round(std::atan2(beamBody[1], beamBody[0]) / spacing) * spacing;
                         const double c = std::cos(centre), s = std::sin(centre);
                         const double local[3] = {c * db[0] + s * db[1], -s * db[0] + c * db[1], db[2]};
-                        rxGainDbi = 10.0 * std::log10(std::max(1e-12, pattern.gain(local, -s * beamBody[0] + c * beamBody[1], beamBody[2])));
+                        rxGainLin = std::max(1e-12, pattern.gain(local, -s * beamBody[0] + c * beamBody[1], beamBody[2]));
                     }
                 } else {
                     double y[3] = {-beamBody[1], beamBody[0], 0.0};
@@ -1134,11 +1158,16 @@ void World::sense() {
                         beamBody[0] * y[1] - beamBody[1] * y[0]
                     };
                     const double face[3] = {ms::geom::dot3(db, beamBody), ms::geom::dot3(db, y), ms::geom::dot3(db, z)};
-                    rxGainDbi = pattern.gainDbi(face);
+                    rxGainLin = std::max(1e-12, pattern.gain(face));
                 }
-                const double txGainDbi = e.gainTowardsDbi(ownState.positionEcef);
-                const double lossDb = pathLossDb(e.entity, frequencyHz);
-                totalJ0 += ms::ea::receivedJammerDensityWHz(e.powerW, txGainDbi, rxGainDbi, lossDb, e.bandwidthHz, overlap);
+                if (cj.lastFreqHz != frequencyHz) {
+                    const double lossDb = pathLossDb(e.entity, frequencyHz);
+                    cj.lastBaseDensityWHz = (std::isfinite(cj.txGainDbi) && std::isfinite(lossDb))
+                                                ? (e.powerW / e.bandwidthHz) * std::pow(10.0, (cj.txGainDbi - lossDb) / 10.0)
+                                                : 0.0;
+                    cj.lastFreqHz = frequencyHz;
+                }
+                totalJ0 += cj.lastBaseDensityWHz * rxGainLin * overlap;
             }
             return totalJ0;
         }
@@ -1148,7 +1177,7 @@ void World::sense() {
                              const ms::rf::Pattern& pattern, unsigned azimuthFaces, bool electronic,
                              const sim::VehicleState& ownState, const double rBodyToEcef[9],
                              const double vOwnEcef[3], std::vector<ms::radar::FalseEcho>& out) const override {
-            if (world.emissions_.empty() || !(frequencyHz > 0.0) || !(averagePowerW > 0.0) || !(dwellS > 0.0)) return;
+            if (world.deceptionJammers_.empty() || !(frequencyHz > 0.0) || !(averagePowerW > 0.0) || !(dwellS > 0.0)) return;
             constexpr double kPi = 3.14159265358979323846;
             constexpr double kLight = 299792458.0;
             constexpr double kKT0DbW = -203.9772348283416; // 10*log10(1.380649e-23 * 290)
@@ -1158,9 +1187,8 @@ void World::sense() {
             const double beamBody[3] = {cb * std::cos(beamAzimuthRad), cb * std::sin(beamAzimuthRad), -std::sin(beamElevationRad)};
             const double sy = beamBody[1], sz = beamBody[2];
             std::vector<ms::ea::DrfmGhost> ghosts;
-            for (const ms::Emission& e : world.emissions_) {
-                if (e.mode != ms::EmitterMode::Jammer || !e.state || e.entity == own ||
-                    e.deceptionMode == ms::EaDeceptionModeV1::Noise) continue;
+            for (const ms::Emission& e : world.deceptionJammers_) {
+                if (!e.state || e.entity == own) continue;
                 const double overlap = ms::ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, frequencyHz, bandwidthHz);
                 if (!(overlap > 0.0)) continue;
                 double los[3];
@@ -1257,7 +1285,7 @@ void World::sense() {
         }
         double iffJammingDegDb(std::uint32_t target, double frequencyHz, bool mode5,
                                double rxGainDbi, const sim::VehicleState& ownState) const override {
-            if (world.emissions_.empty()) return 0.0;
+            if (world.noiseJammers_.empty()) return 0.0;
             constexpr double kPi = 3.14159265358979323846;
             constexpr double kLight = 299792458.0;
             constexpr double kIffBwHz = 3.0e6;
@@ -1275,9 +1303,8 @@ void World::sense() {
                 victimId = target;
             }
             double totalJ0 = 0.0;
-            for (const ms::Emission& em : world.emissions_) {
-                if (em.mode != ms::EmitterMode::Jammer || !em.state || em.entity == victimId ||
-                    em.deceptionMode != ms::EaDeceptionModeV1::Noise) continue;
+            for (const ms::Emission& em : world.noiseJammers_) {
+                if (!em.state || em.entity == victimId) continue;
                 const double overlap = ms::ea::spectralOverlap(em.frequencyHz, em.bandwidthHz, frequencyHz, kIffBwHz);
                 if (!(overlap > 0.0)) continue;
                 double lossDb = 0.0;
@@ -1328,6 +1355,8 @@ void World::sense() {
     // what radiates, gathered before the workers start: a receiver reads this, never a radar another worker steps
     // (so what it hears is the scan the step before left - the same for any number of workers)
     emissions_.clear();
+    noiseJammers_.clear();
+    deceptionJammers_.clear();
     c2EmissionStates_.clear();
     for (std::size_t s = 0; s < entries_.size(); ++s)
         if (const Entry* e = entries_[s].get()) e->ms.emissions(states[s], simTime_, emissions_);
@@ -1381,6 +1410,12 @@ void World::sense() {
         emission.powerW=seeker.emitterPowerW; emission.peakGainDbi=seeker.emitterPeakGainDbi; emission.sidelobeDbi=seeker.emitterSidelobeDbi;
         emission.azimuthHalfWidthRad=emission.elevationHalfWidthRad=seeker.emitterHalfWidthRad;
         emissions_.push_back(emission);
+    }
+    // Pre-partition EA jammers once per tick so radar/IFF/DRFM queries are O(J) instead of O(N) per dwell.
+    for (const ms::Emission& em : emissions_) {
+        if (em.mode != ms::EmitterMode::Jammer || !em.state || !(em.powerW > 0.0)) continue;
+        if (em.deceptionMode == ms::EaDeceptionModeV1::Noise) noiseJammers_.push_back(em);
+        else deceptionJammers_.push_back(em);
     }
     // Collect active pyrotechnic flare decoys (optical/IR) and chaff dipole clouds (airborne AMTI radar)
     // once before parallel worker sensing using physically calibrated cartridge models.
@@ -1440,6 +1475,12 @@ void World::sense() {
             }
         }
     }
+    // Build a flat direct id->Entry* lookup table for lock-free O(1) Scene::pathLossDb lookups
+    // and prepare per-entity miss buffers merged deterministically after parallel sensing.
+    refreshFastEntryTable();
+    if (sensePathMisses_.size() < sensing_.size()) sensePathMisses_.resize(sensing_.size());
+    for (std::size_t k = 0; k < sensing_.size(); ++k) sensePathMisses_[k].clear();
+
     // each radar looks on its own (its stream, its detections), on the workers - a contiguous share of them each, in
     // order: the answers are the same for any number of workers
     pool_->forEach(sensing_.size(), [&](std::size_t k) {
@@ -1447,8 +1488,15 @@ void World::sense() {
         Entry& e = *entries_[s];
         Scene scene(*this, states);
         scene.own = e.info.id;
+        scene.ownEntry = &e;
+        scene.localMisses = &sensePathMisses_[k];
         e.ms.sense(simTime_, states[s], scene);
     });
+    for (std::size_t k = 0; k < sensing_.size(); ++k) {
+        for (const auto& kv : sensePathMisses_[k]) {
+            pathExcess_.put(kv.first, kv.second);
+        }
+    }
     // Couple operating aircraft PNT solutions (GNSS lock/denial + Schuler INS drift) into sensed state,
     // execute live mass-/CG-conserving aerial refueling transfers, sync CommRelay state to DMS, and
     // trigger due CargoDelivery ramp drops before flyReleases().
@@ -1540,7 +1588,6 @@ void World::sense() {
         }
     }
     syncCommRelays();
-    if (pathExcess_.size() > 65536) pathExcess_.clear(); // (pairs that ended: worked out again where still wanted)
 }
 
 ms::CommandResult World::cancelMission(std::uint32_t id, control::Caller caller, ms::ActivityId activity) {

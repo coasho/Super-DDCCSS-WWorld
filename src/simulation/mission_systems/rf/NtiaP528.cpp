@@ -76,7 +76,6 @@ double layerHeight(double s) { return (exp(s / 100.0) - 1.0) / (1e4 * (exp(0.01)
 std::mutex tablesMutex;
 std::map<double, std::shared_ptr<const LayerTable>> tables;
 std::atomic<bool> tabulate{true};
-thread_local const LayerTable* lastTable = nullptr;
 
 struct ReferenceAtmosphereGrid {
     std::size_t count = 0;
@@ -156,8 +155,36 @@ const ReferenceAtmosphereGrid& referenceGrid() {
     return grid;
 }
 
+template <typename T, std::size_t N = 8>
+struct ThreadFreqCache {
+    double keys[N] = {};
+    T* vals[N] = {};
+    std::size_t nextSlot = 0;
+
+    T* find(double f) const noexcept {
+        for (std::size_t i = 0; i < N; ++i) {
+            if (vals[i] && keys[i] == f) return vals[i];
+        }
+        return nullptr;
+    }
+    void put(double f, T* v) noexcept {
+        if (!v) return;
+        for (std::size_t i = 0; i < N; ++i) {
+            if (vals[i] && keys[i] == f) {
+                vals[i] = v;
+                return;
+            }
+        }
+        keys[nextSlot] = f;
+        vals[nextSlot] = v;
+        nextSlot = (nextSlot + 1u) % N;
+    }
+};
+
+thread_local ThreadFreqCache<const LayerTable, 8> tlsLayerCache;
+
 const LayerTable* tableFor(double fGhz) {
-    if (lastTable && lastTable->fGhz == fGhz) return lastTable;
+    if (const LayerTable* hit = tlsLayerCache.find(fGhz)) return hit;
     std::lock_guard<std::mutex> lock(tablesMutex);
     auto it = tables.find(fGhz);
     if (it == tables.end()) {
@@ -220,8 +247,9 @@ const LayerTable* tableFor(double fGhz) {
         }
         it = tables.emplace(fGhz, std::move(t)).first;
     }
-    lastTable = it->second.get();
-    return lastTable;
+    const LayerTable* out = it->second.get();
+    tlsLayerCache.put(fGhz, out);
+    return out;
 }
 } // namespace
 
@@ -247,10 +275,10 @@ struct GeometryTable {
 std::atomic<bool> tabulateGeometry{true};
 std::mutex geometryMutex;
 std::map<double, std::unique_ptr<GeometryTable>> geometryTables;
-thread_local GeometryTable* lastGeometry = nullptr;
+thread_local ThreadFreqCache<GeometryTable, 8> tlsGeometryCache;
 
 GeometryTable* geometryFor(double fMhz) {
-    if (lastGeometry && lastGeometry->fMhz == fMhz) return lastGeometry;
+    if (GeometryTable* hit = tlsGeometryCache.find(fMhz)) return hit;
     std::lock_guard<std::mutex> lock(geometryMutex);
     auto it = geometryTables.find(fMhz);
     if (it == geometryTables.end()) {
@@ -259,8 +287,9 @@ GeometryTable* geometryFor(double fMhz) {
         t->fMhz = fMhz;
         it = geometryTables.emplace(fMhz, std::move(t)).first;
     }
-    lastGeometry = it->second.get();
-    return lastGeometry;
+    GeometryTable* out = it->second.get();
+    tlsGeometryCache.put(fMhz, out);
+    return out;
 }
 
 const double* geometryNode(GeometryTable& t, int k) {

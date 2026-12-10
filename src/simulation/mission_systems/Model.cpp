@@ -19,13 +19,22 @@ namespace fsim::ms {
 
 double Emission::gainTowardsDbi(const double placeEcef[3]) const noexcept {
     if (!state) return sidelobeDbi;
-    double los[3], body[3], azimuth = 0.0, elevation = 0.0;
+    if (peakGainDbi == sidelobeDbi) return sidelobeDbi;
+    if (allRound && elevationCentreRad - elevationHalfWidthRad <= -0.5 * geom::kPi &&
+        elevationCentreRad + elevationHalfWidthRad >= 0.5 * geom::kPi) {
+        const double dx = placeEcef[0] - state->positionEcef[0];
+        const double dy = placeEcef[1] - state->positionEcef[1];
+        const double dz = placeEcef[2] - state->positionEcef[2];
+        return (dx * dx + dy * dy + dz * dz > 0.0) ? peakGainDbi : sidelobeDbi;
+    }
+    double los[3], body[3];
     if (!(geom::lineOfSight(*state, placeEcef, los) > 0.0)) return sidelobeDbi;
     geom::toBody(*state, los, body);
-    geom::angles(body, azimuth, elevation);
-    // in the volume its main beam goes through (every azimuth, for one that turns all round): its main beam's gain
-    const bool inAzimuth = allRound || std::fabs(std::remainder(azimuth - azimuthCentreRad, 2.0 * geom::kPi)) <= azimuthHalfWidthRad;
-    return inAzimuth && std::fabs(elevation - elevationCentreRad) <= elevationHalfWidthRad ? peakGainDbi : sidelobeDbi;
+    const double elevation = std::atan2(-body[2], std::hypot(body[0], body[1]));
+    if (std::fabs(elevation - elevationCentreRad) > elevationHalfWidthRad) return sidelobeDbi;
+    if (allRound) return peakGainDbi;
+    const double azimuth = std::atan2(body[1], body[0]);
+    return std::fabs(std::remainder(azimuth - azimuthCentreRad, 2.0 * geom::kPi)) <= azimuthHalfWidthRad ? peakGainDbi : sidelobeDbi;
 }
 
 std::unique_ptr<Model> makeModel(const Card& card, std::uint16_t count) {

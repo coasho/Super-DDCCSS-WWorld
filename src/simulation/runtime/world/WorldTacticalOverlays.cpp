@@ -130,10 +130,8 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
         const double freeSpace = 20.0 * std::log10(4.0 * kPi * std::max(rangeM, 1.0) * std::max(freqHz, 1.0) / kLight);
         const PathKey key{std::min(a, b), std::max(a, b), std::round(freqHz / 1e7) * 1e7};
         double excess = 0.0;
-        {
-            std::lock_guard<std::mutex> lock(pathExcessMutex_);
-            if (const auto it = pathExcess_.find(key); it != pathExcess_.end() && std::isfinite(it->second.excessDb))
-                excess = std::max(0.0, it->second.excessDb);
+        if (const PathExcess* cached = pathExcess_.find(key); cached && std::isfinite(cached->excessDb)) {
+            excess = std::max(0.0, cached->excessDb);
         }
         return freeSpace + excess;
     };

@@ -79,6 +79,7 @@
 #include <string_view>
 #include <cstring>
 #include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -1292,15 +1293,92 @@ private:
     struct PathExcess {
         double timeS = -1e300, excessDb = 0.0;
         bool terrainMasked = false;
+        bool hasLoss = true;
     };
-    mutable std::unordered_map<PathKey, PathExcess, PathKeyHash> pathExcess_;
-    mutable std::mutex pathExcessMutex_; ///< (the radars look in parallel)
+    // Flat open-addressed path-excess cache: completely lock-free during parallel World::sense() reads
+    // (worker misses buffer locally and merge deterministically after pool_->forEach).
+    class PathCacheTable {
+    public:
+        const PathExcess* find(const PathKey& key) const noexcept {
+            if (slots_.empty()) return nullptr;
+            const std::size_t mask = slots_.size() - 1u;
+            std::size_t idx = PathKeyHash{}(key) & mask;
+            while (slots_[idx].occupied) {
+                if (slots_[idx].key == key) return &slots_[idx].value;
+                idx = (idx + 1u) & mask;
+            }
+            return nullptr;
+        }
+        void put(const PathKey& key, const PathExcess& value) {
+            if (count_ >= 65536u) clear();
+            if (slots_.empty()) {
+                slots_.resize(16384u);
+            } else if ((count_ + 1u) * 2u >= slots_.size()) {
+                rehash(slots_.size() * 2u);
+            }
+            const std::size_t mask = slots_.size() - 1u;
+            std::size_t idx = PathKeyHash{}(key) & mask;
+            while (slots_[idx].occupied) {
+                if (slots_[idx].key == key) {
+                    slots_[idx].value = value;
+                    return;
+                }
+                idx = (idx + 1u) & mask;
+            }
+            slots_[idx].key = key;
+            slots_[idx].value = value;
+            slots_[idx].occupied = true;
+            ++count_;
+        }
+        void clear() noexcept {
+            for (auto& s : slots_) s.occupied = false;
+            count_ = 0;
+        }
+    private:
+        struct Slot {
+            PathKey key;
+            PathExcess value;
+            bool occupied = false;
+        };
+        void rehash(std::size_t newCap) {
+            std::vector<Slot> next(newCap);
+            const std::size_t mask = newCap - 1u;
+            for (const auto& s : slots_) {
+                if (!s.occupied) continue;
+                std::size_t idx = PathKeyHash{}(s.key) & mask;
+                while (next[idx].occupied) idx = (idx + 1u) & mask;
+                next[idx] = s;
+            }
+            slots_.swap(next);
+        }
+        std::vector<Slot> slots_;
+        std::size_t count_ = 0;
+    };
+    mutable PathCacheTable pathExcess_;
+    std::vector<const Entry*> senseIdToEntry_;
+    mutable std::vector<std::vector<std::pair<PathKey, PathExcess>>> sensePathMisses_;
+    void refreshFastEntryTable() {
+        std::uint32_t maxId = 0;
+        for (const auto& up : entries_) {
+            if (up && up->info.id < 65536u && up->info.id > maxId) maxId = up->info.id;
+        }
+        senseIdToEntry_.assign(static_cast<std::size_t>(maxId) + 1u, nullptr);
+        for (const auto& up : entries_) {
+            if (up && up->info.id < senseIdToEntry_.size()) senseIdToEntry_[up->info.id] = up.get();
+        }
+    }
+    const Entry* entryFast(std::uint32_t id) const noexcept {
+        if (id < senseIdToEntry_.size()) return senseIdToEntry_[id];
+        return entry(id);
+    }
     void gatherActiveEaEmissions(Span<const sim::VehicleState> states, std::vector<ms::Emission>& out) const;
     void gatherActiveDircmBeams(std::vector<ms::DircmBeam>& out) const;
     void applyPntCouplingToSensed(Entry& e, double nowS) const noexcept;
     void evaluateWeaponGnssJamming();
     std::vector<std::size_t> sensing_;   ///< the slots whose sensors look this step
     std::vector<ms::Emission> emissions_; ///< what radiates this step: every vehicle's radars, jammers and datalink carriers
+    std::vector<ms::Emission> noiseJammers_;     ///< pre-filtered Noise EA emissions for O(J) radar/IFF/weapon-link jamming
+    std::vector<ms::Emission> deceptionJammers_; ///< pre-filtered DRFM/deception EA emissions for O(J) false-echo queries
     std::vector<sim::VehicleState> c2EmissionStates_; ///< synthetic carrier states for C2 nodes emitting datalink traffic
     std::vector<ms::Decoy> activeFlares_; ///< active pyrotechnic flares visible to optical/IR sensors this step
     /// Active radar chaff dipole cloud exposed to airborne AMTI radars this step.

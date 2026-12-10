@@ -1140,6 +1140,7 @@ std::vector<std::uint64_t> World::publishNative(std::uint32_t entity, comm::Topi
 }
 
 void World::stepDms() {
+    refreshFastEntryTable();
     // what each system's Data Dissemination Plan has due: its MA core publishes it from the platform's own reports
     comm::DmsReason why;
     for (const Dms::Due& d : dms_.due(simTime_)) {
@@ -1150,9 +1151,31 @@ void World::stepDms() {
     // where each system is: a vehicle's true position, a C2 node's own (the delivery's physics, as a radar's echo)
     struct Where final : Dms::Locator {
         const World& world;
+        struct RxJamKey {
+            std::uint32_t to = 0;
+            double freqHz = 0.0;
+            double rxBwHz = 0.0;
+            double rxGainDbi = 0.0;
+            bool lineOfSight = false;
+            bool operator==(const RxJamKey& o) const noexcept {
+                return to == o.to && freqHz == o.freqHz && rxBwHz == o.rxBwHz &&
+                       rxGainDbi == o.rxGainDbi && lineOfSight == o.lineOfSight;
+            }
+        };
+        struct RxJamKeyHash {
+            std::size_t operator()(const RxJamKey& k) const noexcept {
+                std::uint64_t f = 0, b = 0;
+                std::memcpy(&f, &k.freqHz, sizeof f);
+                std::memcpy(&b, &k.rxBwHz, sizeof b);
+                std::uint64_t h = static_cast<std::uint64_t>(k.to) * 0x9E3779B97F4A7C15ull ^
+                                  f * 0xC2B2AE3D27D4EB4Full ^ (b >> 1) ^ (k.lineOfSight ? 1ull : 0ull);
+                return static_cast<std::size_t>(h ^ (h >> 29));
+            }
+        };
+        mutable std::unordered_map<RxJamKey, double, RxJamKeyHash> rxJamCache_;
         explicit Where(const World& w) : world(w) {}
         bool locate(std::uint32_t entity, double& lat, double& lon, double& h) const override {
-            if (const Entry* e = world.entry(entity)) {
+            if (const Entry* e = world.entryFast(entity)) {
                 const sim::VehicleState& s = world.pool_->states()[e->slot];
                 lat = s.latitudeRad, lon = s.longitudeRad, h = s.altitudeMslM;
                 return true;
@@ -1165,18 +1188,14 @@ void World::stepDms() {
         }
         bool jammed(std::uint32_t from, std::uint32_t to, const comm::NetSpec& spec,
                     double rangeM, double) const override {
-            const Entry* txE = world.entry(from);
-            const Entry* rxE = world.entry(to);
+            const Entry* txE = world.entryFast(from);
+            const Entry* rxE = world.entryFast(to);
             // Explicitly failed in-band CommTerminal on either endpoint breaks link closure.
             if ((txE && txE->ms.commLinkFailedForFrequency(spec.frequencyHz)) ||
                 (rxE && rxE->ms.commLinkFailedForFrequency(spec.frequencyHz))) {
                 return true;
             }
-            if (world.emissions_.empty()) return false;
-            double latB = 0.0, lonB = 0.0, hB = 0.0;
-            if (!locate(to, latB, lonB, hB)) return false;
-            double rxEcef[3];
-            ms::rf::geodeticToEcef(latB, lonB, hB, rxEcef);
+            if (world.noiseJammers_.empty()) return false;
             constexpr double kPi = 3.14159265358979323846;
             constexpr double kLight = 299792458.0;
             // Minimum post-despreading SIR for coded tactical QPSK/MSK packet decode (8 dB Eb/N0 threshold).
@@ -1198,33 +1217,59 @@ void World::stepDms() {
             // Baseline compatibility margin: 18 dB processing gain - 8 dB SIR = 10 dB J/S margin (matches prior NetSpec).
             const double processingGainDb = hasRxTerm ? rxParams.processingGainDb : 18.0;
 
-            const double sigLossDb = 20.0 * std::log10(4.0 * kPi * std::max(rangeM, 1.0) * std::max(spec.frequencyHz, 1.0) / kLight);
-            const double rxSignalW = txPowerW * std::pow(10.0, (txGainDbi + rxGainDbi - sigLossDb) / 10.0);
+            // Received jammer power at `to` depends solely on receiver geometry, frequency, bandwidth, and jammers,
+            // never on `from` — cache per step so N-to-N broadcasts evaluate each receiver once instead of N-1 times.
+            const RxJamKey rjk{to, spec.frequencyHz, rxBwHz, rxGainDbi, spec.lineOfSight};
             double jamPowerW = 0.0;
-            for (const ms::Emission& em : world.emissions_) {
-                if (em.mode != ms::EmitterMode::Jammer || !em.state || em.entity == to ||
-                    em.deceptionMode != ms::EaDeceptionModeV1::Noise) continue;
-                const double overlap = ms::ea::spectralOverlap(em.frequencyHz, em.bandwidthHz, spec.frequencyHz, rxBwHz);
-                if (overlap <= 0.0) continue;
-                const double dx = rxEcef[0] - em.state->positionEcef[0];
-                const double dy = rxEcef[1] - em.state->positionEcef[1];
-                const double dz = rxEcef[2] - em.state->positionEcef[2];
-                const double jamRangeM = std::max(1.0, std::sqrt(dx * dx + dy * dy + dz * dz));
-                double jamLossDb = 20.0 * std::log10(4.0 * kPi * jamRangeM * std::max(spec.frequencyHz, 1.0) / kLight);
-                if (spec.lineOfSight) {
-                    ms::rf::PathOptions po;
-                    po.frequencyHz = spec.frequencyHz;
-                    po.ground = world.ground_.get();
-                    const auto path = ms::rf::computePath(
-                        {em.state->latitudeRad, em.state->longitudeRad, em.state->altitudeMslM},
-                        {latB, lonB, hB}, po);
-                    if (std::isfinite(path.totalDb) && path.totalDb > jamLossDb) jamLossDb = path.totalDb;
+            if (const auto it = rxJamCache_.find(rjk); it != rxJamCache_.end()) {
+                jamPowerW = it->second;
+            } else {
+                double latB = 0.0, lonB = 0.0, hB = 0.0;
+                if (!locate(to, latB, lonB, hB)) return false;
+                double rxEcef[3];
+                if (rxE) {
+                    const sim::VehicleState& rs = world.pool_->states()[rxE->slot];
+                    rxEcef[0] = rs.positionEcef[0], rxEcef[1] = rs.positionEcef[1], rxEcef[2] = rs.positionEcef[2];
+                } else {
+                    ms::rf::geodeticToEcef(latB, lonB, hB, rxEcef);
                 }
-                const double jTxGainDbi = em.gainTowardsDbi(rxEcef);
-                const double j0WHz = ms::ea::receivedJammerDensityWHz(em.powerW, jTxGainDbi, rxGainDbi, jamLossDb, em.bandwidthHz, overlap);
-                jamPowerW += j0WHz * rxBwHz;
+                for (const ms::Emission& em : world.noiseJammers_) {
+                    if (!em.state || em.entity == to) continue;
+                    const double overlap = ms::ea::spectralOverlap(em.frequencyHz, em.bandwidthHz, spec.frequencyHz, rxBwHz);
+                    if (overlap <= 0.0) continue;
+                    const double dx = rxEcef[0] - em.state->positionEcef[0];
+                    const double dy = rxEcef[1] - em.state->positionEcef[1];
+                    const double dz = rxEcef[2] - em.state->positionEcef[2];
+                    const double jamRangeM = std::max(1.0, std::sqrt(dx * dx + dy * dy + dz * dz));
+                    const double fsplDb = 20.0 * std::log10(4.0 * kPi * jamRangeM * std::max(spec.frequencyHz, 1.0) / kLight);
+                    double jamLossDb = fsplDb;
+                    if (spec.lineOfSight) {
+                        const bool fwd = em.entity < to;
+                        const PathKey pkey{fwd ? em.entity : to, fwd ? to : em.entity, spec.frequencyHz};
+                        if (const PathExcess* cached = world.pathExcess_.find(pkey);
+                            cached && cached->hasLoss && world.simTime_ - cached->timeS < 1.0) {
+                            jamLossDb = fsplDb + cached->excessDb;
+                        } else {
+                            ms::rf::PathOptions po;
+                            po.frequencyHz = spec.frequencyHz;
+                            po.ground = world.ground_.get();
+                            const ms::rf::Terminal tA{em.state->latitudeRad, em.state->longitudeRad, em.state->altitudeMslM};
+                            const ms::rf::Terminal tB{latB, lonB, hB};
+                            const auto path = fwd ? ms::rf::computePath(tA, tB, po) : ms::rf::computePath(tB, tA, po);
+                            const double excess = std::isfinite(path.totalDb) ? std::max(0.0, path.totalDb - path.freeSpaceDb) : 0.0;
+                            world.pathExcess_.put(pkey, PathExcess{world.simTime_, excess, path.terrainMasked, true});
+                            jamLossDb = fsplDb + excess;
+                        }
+                    }
+                    const double jTxGainDbi = em.gainTowardsDbi(rxEcef);
+                    const double j0WHz = ms::ea::receivedJammerDensityWHz(em.powerW, jTxGainDbi, rxGainDbi, jamLossDb, em.bandwidthHz, overlap);
+                    jamPowerW += j0WHz * rxBwHz;
+                }
+                rxJamCache_.emplace(rjk, jamPowerW);
             }
             if (!(jamPowerW > 0.0)) return false;
+            const double sigLossDb = 20.0 * std::log10(4.0 * kPi * std::max(rangeM, 1.0) * std::max(spec.frequencyHz, 1.0) / kLight);
+            const double rxSignalW = txPowerW * std::pow(10.0, (txGainDbi + rxGainDbi - sigLossDb) / 10.0);
             const double effJamW = jamPowerW / std::pow(10.0, std::max(0.0, processingGainDb) / 10.0);
             const double sirEffDb = 10.0 * std::log10(std::max(rxSignalW, 1e-30) / std::max(effJamW, 1e-35));
             return sirEffDb < kRequiredSirDb;

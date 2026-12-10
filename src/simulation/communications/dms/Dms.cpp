@@ -428,25 +428,42 @@ bool Dms::closesHop(Net& n, const System& from, const System& to, double maxRang
                     const sim::GroundProvider* ground, Rng& rng, bool countStats) {
     const comm::NetSpec& spec = n.info.spec;
     ms::rf::Terminal a, b;
-    if (!where.locate(from.entity, a.latitudeRad, a.longitudeRad, a.heightM) || !where.locate(to.entity, b.latitudeRad, b.longitudeRad, b.heightM))
-        return false;
     double pa[3], pb[3];
-    ms::rf::geodeticToEcef(a.latitudeRad, a.longitudeRad, a.heightM, pa);
-    ms::rf::geodeticToEcef(b.latitudeRad, b.longitudeRad, b.heightM, pb);
-    const double range = std::hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
-    if (range > maxRangeM) {
+    const std::size_t fromIdx = static_cast<std::size_t>(&from - systems_.data());
+    const std::size_t toIdx = static_cast<std::size_t>(&to - systems_.data());
+    if (fromIdx < stepLocs_.size() && toIdx < stepLocs_.size()) {
+        const CachedLoc& la = stepLocs_[fromIdx];
+        const CachedLoc& lb = stepLocs_[toIdx];
+        if (!la.valid || !lb.valid) return false;
+        a.latitudeRad = la.lat, a.longitudeRad = la.lon, a.heightM = la.heightM;
+        b.latitudeRad = lb.lat, b.longitudeRad = lb.lon, b.heightM = lb.heightM;
+        pa[0] = la.ecef[0], pa[1] = la.ecef[1], pa[2] = la.ecef[2];
+        pb[0] = lb.ecef[0], pb[1] = lb.ecef[1], pb[2] = lb.ecef[2];
+    } else {
+        if (!where.locate(from.entity, a.latitudeRad, a.longitudeRad, a.heightM) ||
+            !where.locate(to.entity, b.latitudeRad, b.longitudeRad, b.heightM))
+            return false;
+        ms::rf::geodeticToEcef(a.latitudeRad, a.longitudeRad, a.heightM, pa);
+        ms::rf::geodeticToEcef(b.latitudeRad, b.longitudeRad, b.heightM, pb);
+    }
+    const double dx = pa[0] - pb[0], dy = pa[1] - pb[1], dz = pa[2] - pb[2];
+    const double rangeSq = dx * dx + dy * dy + dz * dz;
+    if (rangeSq > maxRangeM * maxRangeM) {
         if (countStats) ++n.stats.outOfRange;
         return false;
     }
+    const double range = std::sqrt(rangeSq);
     if (spec.lineOfSight) {
         // the radio path's (MS-2): the earth's curvature and the terrain; a pair's, worked out again each second
         const bool forward = from.entity < to.entity;
         const PathKey key{forward ? from.entity : to.entity, forward ? to.entity : from.entity, spec.frequencyHz};
+        if (sight_.size() > 65536u) sight_.clear();
         Sight& sight = sight_[key];
         if (now - sight.timeS >= kSightRefreshS) {
             ms::rf::PathOptions o;
             o.frequencyHz = spec.frequencyHz;
             o.ground = ground;
+            o.skipLossIfMasked = true;
             const auto p = forward ? ms::rf::computePath(a, b, o) : ms::rf::computePath(b, a, o);
             sight.timeS = now;
             sight.clear = !p.terrainMasked && p.mode == ms::rf::PathMode::LineOfSight;
@@ -674,8 +691,16 @@ void Dms::step(double now, const Locator& where, const sim::GroundProvider* grou
                                               [&](const auto& c) { return now - c.timeDelivered > s.plan.trackTimeoutS; }),
                                s.peerSensorCues.end());
     }
+    // Pre-resolve every active system's geodetic + ECEF coordinates once per step to avoid O(N^2) locate/geodeticToEcef calls.
+    stepLocs_.resize(systems_.size());
+    for (std::size_t i = 0; i < systems_.size(); ++i) {
+        CachedLoc& loc = stepLocs_[i];
+        loc.valid = systems_[i].present && where.locate(systems_[i].entity, loc.lat, loc.lon, loc.heightM);
+        if (loc.valid) ms::rf::geodeticToEcef(loc.lat, loc.lon, loc.heightM, loc.ecef);
+    }
     // route: each send's attempts due now - one transmission on each of its sender's nets that fits it, to each receiver
     // it may reach there
+    std::vector<std::size_t> receivers;
     for (auto& ptr : outgoing_) {
         Outgoing& m = *ptr;
         System& from = systems_[m.sender];
@@ -697,7 +722,7 @@ void Dms::step(double now, const Locator& where, const sim::GroundProvider* grou
             Net& n = nets_[from.nets[i] - 1];
             if (m.message.bytes.size() > n.info.spec.maxPayloadBytes) continue;
             // who may get it on this net
-            std::vector<std::size_t> receivers;
+            receivers.clear();
             for (const std::size_t r : n.members) {
                 const System& to = systems_[r];
                 if (r == m.sender || !to.present) continue;

@@ -284,20 +284,23 @@ public:
             if (e.mode == EmitterMode::Datalink && !comint_) continue;
             double los[3];
             if (!(geom::lineOfSight(own, e.state->positionEcef, los) > 0.0)) continue;
-            const double dbm = receivedDbm(e, own, scene.pathLossDb(e.entity, e.frequencyHz), antennaGainDbi_);
+            // Compute transmitter antenna gain toward ownship once (reused for both received power and main-beam lock test).
+            const double txGainDbi = e.gainTowardsDbi(own.positionEcef);
+            const double watts = e.peakPowerW > 0.0 ? e.peakPowerW : e.powerW;
+            const double dbm = 10.0 * std::log10(std::max(watts, 1e-12) * 1000.0) + txGainDbi -
+                               scene.pathLossDb(e.entity, e.frequencyHz) + antennaGainDbi_;
             if (!(dbm >= sensitivityDbm_)) continue;
             Held* h = held(e, now);
             if (!h) continue;
 
-            // SNR-dependent DF standard deviation: at sensitivity threshold equals
-            // bearingSigmaRad_, tightening with excess SNR down to bearingFloorRad_.
-            const double excessDb = std::max(0.0, dbm - sensitivityDbm_);
-            const double snrFactor = std::sqrt(std::pow(10.0, excessDb / 10.0));
-            const double sigmaEff = std::clamp(bearingSigmaRad_ / std::max(1.0, snrFactor),
-                                               bearingFloorRad_, bearingSigmaRad_);
-
             const bool newMeasurement = (now - h->measuredS >= measureS_);
             if (newMeasurement) { // a new measurement: a new error
+                // SNR-dependent DF standard deviation: at sensitivity threshold equals
+                // bearingSigmaRad_, tightening with excess SNR down to bearingFloorRad_.
+                const double excessDb = std::max(0.0, dbm - sensitivityDbm_);
+                const double snrFactor = std::sqrt(std::pow(10.0, excessDb / 10.0));
+                const double sigmaEff = std::clamp(bearingSigmaRad_ / std::max(1.0, snrFactor),
+                                                   bearingFloorRad_, bearingSigmaRad_);
                 h->measuredS = now;
                 h->sigmaEff = sigmaEff;
                 h->azimuthError = sigmaEff * rng.normal();
@@ -317,7 +320,7 @@ public:
 
             // What the emitter does, as its signal says: a beam that stays on the carrier is a lock (and, lighting it,
             // an illumination); one that passes as it scans, or a side lobe of one pointed elsewhere, is a search.
-            const bool mainBeam = e.gainTowardsDbi(own.positionEcef) > 0.5 * (e.peakGainDbi + e.sidelobeDbi);
+            const bool mainBeam = txGainDbi > 0.5 * (e.peakGainDbi + e.sidelobeDbi);
             switch (e.mode) {
             case EmitterMode::Lock:
             case EmitterMode::Illumination: c.mode = mainBeam ? e.mode : EmitterMode::Search; break;
@@ -426,12 +429,14 @@ private:
     };
 
     Held* held(const Emission& e, double now) {
-        for (Held& h : held_)
-            if (h.entity == e.entity && h.payload == e.payload && h.contact.mode == e.mode) return &h;
-        // Also match same entity+payload when radar transitions Search <-> Lock <-> Illumination.
-        for (Held& h : held_)
-            if (h.entity == e.entity && h.payload == e.payload &&
-                e.mode != EmitterMode::Datalink && h.contact.mode != EmitterMode::Datalink) return &h;
+        Held* fallback = nullptr;
+        const bool nonDatalink = (e.mode != EmitterMode::Datalink);
+        for (Held& h : held_) {
+            if (h.entity != e.entity || h.payload != e.payload) continue;
+            if (h.contact.mode == e.mode) return &h;
+            if (!fallback && nonDatalink && h.contact.mode != EmitterMode::Datalink) fallback = &h;
+        }
+        if (fallback) return fallback;
         if (held_.size() >= kContacts) return nullptr;
         Held h;
         h.entity = e.entity, h.payload = e.payload;
