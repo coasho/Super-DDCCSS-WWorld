@@ -786,6 +786,8 @@ bool RecordWriter::finishV1() {
     latestEnvironment_.reset();
     const bool written = std::ferror(file) == 0;
     const bool flushed = std::fflush(file) == 0;
+    const std::int64_t finalSize = tellFile64(file);
+    if (finalSize >= 0) bytes_ = static_cast<std::uint64_t>(finalSize);
     const bool closed = std::fclose(file) == 0;
     return ok && written && flushed && closed;
 }

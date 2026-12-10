@@ -118,6 +118,7 @@ private:
     std::vector<ipc::TacticalPropulsionExtWireV1> focusedProp_;
     std::optional<ipc::AvionicsRadarContextWireV1> focusedRadarCtx_;
     std::optional<ipc::AvionicsRangeDopplerWireV1> focusedRdMap_;
+    std::optional<ipc::AvionicsComponentStateWireV1> focusedCrew_;
     std::shared_ptr<const ipc::WeaponDiagnosticFrameV1> weaponDiag_;
     mutable bool seekerIronbow_ = false;
 

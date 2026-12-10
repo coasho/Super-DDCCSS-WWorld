@@ -1615,6 +1615,13 @@ class LiveSimulation:
         }
         return key
 
+    def add_effect(self, effect: str, **params: Any) -> None:
+        """Attach a native world-level environmental effect (e.g. ``wind_shear``, ``dryden_turbulence``)."""
+        w = self._active_world()
+        if w is None:
+            raise RuntimeError("world is not open")
+        w.add_effect(str(effect), **params)
+
     def carrier_state(self, carrier_key_or_id: str | int) -> Any:
         w = self._active_world()
         if w is None:

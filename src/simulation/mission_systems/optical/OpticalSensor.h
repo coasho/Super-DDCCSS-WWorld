@@ -34,6 +34,23 @@ double atmosphericTransmittance(double rangeM, double hSensorM, double hTargetM,
 double weatherOpticalTransmittance(double rangeM, double hSensorM, double hTargetM,
                                    const sim::EnvironmentState& env) noexcept;
 
+/// Astronomical unit direction vector toward the Sun in ECEF from Unix UTC seconds,
+/// matching the Viewer's sky ephemeris (Sky.cpp). Returns false when `utcEpochSeconds <= 0` or non-finite.
+bool sunDirectionEcef(double utcEpochSeconds, double outDir[3]) noexcept;
+
+/// Atmospheric + cloud-deck optical transmittance along the upward slant path from `sensorAltM`
+/// toward the Sun at local elevation sine `sunSinElevation` in passband [lowUm, highUm].
+double solarPathTransmittance(double sensorAltM, double sunSinElevation,
+                              double lowUm, double highUm,
+                              const sim::EnvironmentState& env) noexcept;
+
+/// Multiplicative NEI background glare factor (>= 1.0) when an optical/IR sensor looks near the Sun.
+/// Returns exact 1.0 when `env.epochUtcSeconds <= 0`, solar-blind UV (`highUm < 0.4`),
+/// nighttime (`sunSinEl <= -0.02`), or angular separation from the Sun >= 18 deg.
+double solarGlareNoiseFactor(const double losEcef[3], const double sensorUpEcef[3],
+                             double sensorAltM, double lowUm, double highUm,
+                             const sim::EnvironmentState& env, double simTimeS) noexcept;
+
 /// Physical contrast radiant intensity (W/sr) of an entity in passband [lowUm, highUm]
 /// toward `sensorPosEcef`, combining aerodynamic kinetic-heating skin contrast, aspect-
 /// dependent turbine nozzle/plume emission, and burning solid-rocket plumes.

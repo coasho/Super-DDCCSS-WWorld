@@ -373,7 +373,46 @@ FsrecProbeSummary probeFsrecSummary(const std::filesystem::path& fsrecPath) {
     char magic[5]{};
     std::uint8_t version = 0;
     ipc::RecordingHeader header{};
-    if (std::fread(magic, 1, 5, f) != 5 || std::memcmp(magic, ipc::kRecordingMagic, 5) != 0 ||
+    if (std::fread(magic, 1, 5, f) != 5) {
+        std::fclose(f);
+        return out;
+    }
+    if (std::memcmp(magic, ipc::kCompressedRecordingMagic, 5) == 0) {
+        // O(1) header + footer seek-index probe for chunked compressed FSZ1 recordings.
+        std::fclose(f);
+        ipc::IndexedRecordingReader reader;
+        if (!reader.open(fsrecPath)) return out;
+        out.valid = true;
+        out.durationS = std::max(0.0, reader.duration());
+        ipc::Recording::Frame firstFrame;
+        std::vector<std::pair<std::uint32_t, ipc::RecordedVehicle>> active;
+        if (reader.readFrameAt(reader.startTime(), firstFrame, &active)) {
+            out.entityCount = active.size();
+            for (const auto& [slot, row] : active) {
+                (void)slot;
+                if (!out.hasOrigin && std::isfinite(row.initialLatitudeDeg) && std::isfinite(row.initialLongitudeDeg) &&
+                    (std::abs(row.initialLatitudeDeg) > 1e-4 || std::abs(row.initialLongitudeDeg) > 1e-4)) {
+                    out.hasOrigin = true;
+                    out.originLatDeg = row.initialLatitudeDeg;
+                    out.originLonDeg = row.initialLongitudeDeg;
+                    break;
+                }
+            }
+            if (!out.hasOrigin) {
+                for (const auto& [slot, smp] : firstFrame.samples) {
+                    (void)slot;
+                    if (std::isfinite(smp.state.latitudeRad) && std::isfinite(smp.state.longitudeRad)) {
+                        out.hasOrigin = true;
+                        out.originLatDeg = smp.state.latitudeRad * (180.0 / 3.14159265358979323846);
+                        out.originLonDeg = smp.state.longitudeRad * (180.0 / 3.14159265358979323846);
+                        break;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+    if (std::memcmp(magic, ipc::kRecordingMagic, 5) != 0 ||
         std::fread(&version, 1, 1, f) != 1 || version < 1 || version > ipc::kRecordingVersion ||
         std::fread(&header, sizeof(header), 1, f) != 1) {
         std::fclose(f);
@@ -1773,7 +1812,9 @@ std::filesystem::path ScenarioLoader::findRecordingsDir(const std::filesystem::p
         exeDir / ".." / ".." / ".." / "recordings",
     };
     for (const auto& c : candidates) {
-        if (directoryHasExtension(c, ".fsrec")) return std::filesystem::weakly_canonical(c, ec);
+        if (directoryHasExtension(c, ".fsrec") || directoryHasExtension(c, ".fsz")) {
+            return std::filesystem::weakly_canonical(c, ec);
+        }
     }
     for (const auto& c : candidates) {
         if (!c.empty() && std::filesystem::is_directory(c, ec)) return std::filesystem::weakly_canonical(c, ec);
@@ -1905,7 +1946,9 @@ bool ScenarioLoader::resolveReplayEntry(const std::filesystem::path& fsrecPath, 
         out = ReplayEntry{};
         out.id = stem;
         out.titleZh = stem;
-        out.subtitleZh = "仿真录制回放文件 (.fsrec)";
+        out.subtitleZh = ipc::Recording::isCompressedFile(fsrecPath)
+                             ? "仿真压缩回放文件 (.fsz / FSZ1)"
+                             : "仿真录制回放文件 (.fsrec)";
         out.category = "general";
         out.defaultLocalSolarHour = 14.2;
         out.defaultWeather = "few";
@@ -1958,8 +2001,11 @@ std::vector<ReplayEntry> ScenarioLoader::discoverReplays(const std::filesystem::
 
     std::vector<std::filesystem::path> files;
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        if (entry.is_regular_file(ec) && entry.path().extension() == ".fsrec") {
-            files.push_back(entry.path());
+        if (entry.is_regular_file(ec)) {
+            const auto ext = toLowerAscii(entry.path().extension().string());
+            if (ext == ".fsrec" || ext == ".fsz") {
+                files.push_back(entry.path());
+            }
         }
     }
     std::sort(files.begin(), files.end());

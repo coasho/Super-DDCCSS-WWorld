@@ -1190,8 +1190,13 @@ bool isStrictlyInsideScenarioRuns(const std::filesystem::path& scenariosDir,
         errorOut = "cannot resolve child replay path";
         return false;
     }
-    if (resolved.parent_path() != runsDir || resolved.extension() != ".fsrec") {
-        errorOut = "orphan replay rejected: path must be strictly inside scenarios/" + scenarioId + "/runs/*.fsrec";
+    const auto extLower = [&]() {
+        std::string e = resolved.extension().string();
+        for (char& ch : e) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        return e;
+    }();
+    if (resolved.parent_path() != runsDir || (extLower != ".fsrec" && extLower != ".fsz")) {
+        errorOut = "orphan replay rejected: path must be strictly inside scenarios/" + scenarioId + "/runs/*.fsrec or *.fsz";
         return false;
     }
     const std::string stem = resolved.stem().string();
@@ -5411,8 +5416,7 @@ int main(int argc, char** argv) {
                         if (ec > 0) vi.throttle = thrSum / static_cast<double>(ec);
 
                         if (tp.rfind("surface:", 0) == 0) {
-                            vi.kind = (vi.airspeedMs > 0.5) ? audio::PropulsionAudioKind::SurfaceShip
-                                                            : audio::PropulsionAudioKind::Silent;
+                            vi.kind = audio::PropulsionAudioKind::Silent;
                         } else if (glyph == ui::MonitorGui::LabelGlyph::Missile) {
                             vi.kind = audio::PropulsionAudioKind::Rocket;
                             if (!wasA && !advInput.paused) {
@@ -5474,6 +5478,19 @@ int main(int argc, char** argv) {
                     }
                 }
 
+                // Populate focused crew physiological stress strictly from live AvionicsShowcaseFrameV1
+                if (ain.activeSession && frame.avionicsFrame && activeSlot >= 0) {
+                    for (const auto& c : frame.avionicsFrame->components) {
+                        if (static_cast<int>(c.slot) == activeSlot && (c.flags & ipc::kAvCompCrew) != 0u &&
+                            (c.flags & ipc::kAvCompDestroyed) == 0u) {
+                            ain.pilotGloc = (c.flags & ipc::kAvCompPilotGloc) != 0u;
+                            ain.pilotBlackout = (c.flags & ipc::kAvCompPilotBlackout) != 0u;
+                            ain.pilotBloodSupply01 = c.fuelFraction01;
+                            break;
+                        }
+                    }
+                }
+
                 soundEngine.updateFrame(ain);
                 const auto atel = soundEngine.telemetry();
                 controls->audioDeviceOpen.store(atel.deviceOpen, std::memory_order_relaxed);
@@ -5508,6 +5525,23 @@ int main(int argc, char** argv) {
                         ui::DebriefEventKind::UserBookmark, bLbl});
                 }
 
+                // Sync FSZ1 compression badge state once per active replay path (zero per-frame disk I/O)
+                {
+                    static std::string lastCheckedReplayPath;
+                    if (auto* replaySrc = dynamic_cast<app::ReplaySessionSource*>(session.get());
+                        replaySrc && !replaySrc->empty()) {
+                        if (lastCheckedReplayPath != replaySrc->replayPath()) {
+                            lastCheckedReplayPath = replaySrc->replayPath();
+                            controls->replayIsCompressed.store(
+                                ipc::Recording::isCompressedFile(lastCheckedReplayPath),
+                                std::memory_order_relaxed);
+                        }
+                    } else if (!lastCheckedReplayPath.empty()) {
+                        lastCheckedReplayPath.clear();
+                        controls->replayIsCompressed.store(false, std::memory_order_relaxed);
+                    }
+                }
+
                 // One-click Tacview ACMI 2.2 export from replay toolbar
                 if (controls->exportAcmiRequested.exchange(false, std::memory_order_relaxed)) {
                     if (auto* replaySrc = dynamic_cast<app::ReplaySessionSource*>(session.get());
@@ -5525,6 +5559,34 @@ int main(int argc, char** argv) {
                         }
                     } else {
                         gui->setReplayStatusToast("导出 ACMI 失败: 当前回放未加载有效录像", 5.0, true);
+                    }
+                }
+
+                // One-click FSZ1 chunked compression from replay toolbar (.fsrec -> .fsz)
+                if (controls->compressReplayRequested.exchange(false, std::memory_order_relaxed)) {
+                    if (auto* replaySrc = dynamic_cast<app::ReplaySessionSource*>(session.get());
+                        replaySrc && !replaySrc->empty()) {
+                        std::filesystem::path srcPath(replaySrc->replayPath());
+                        std::filesystem::path fszPath = srcPath;
+                        fszPath.replace_extension(".fsz");
+                        std::string cmpErr;
+                        if (replaySrc->recording().saveCompressed(fszPath, &cmpErr)) {
+                            std::error_code szEc;
+                            const auto rawSz = std::filesystem::file_size(srcPath, szEc);
+                            const auto fszSz = std::filesystem::file_size(fszPath, szEc);
+                            const double mb = static_cast<double>(fszSz) / (1024.0 * 1024.0);
+                            const double ratio = (fszSz > 0u && rawSz > 0u)
+                                ? (static_cast<double>(rawSz) / static_cast<double>(fszSz))
+                                : 1.0;
+                            char toastBuf[192];
+                            std::snprintf(toastBuf, sizeof toastBuf, "已压缩录像: %s (%.1f×, %.2f MB)",
+                                          fszPath.filename().string().c_str(), ratio, mb);
+                            gui->setReplayStatusToast(toastBuf, 6.0, false);
+                        } else {
+                            gui->setReplayStatusToast("压缩录像失败: " + cmpErr, 6.0, true);
+                        }
+                    } else {
+                        gui->setReplayStatusToast("压缩录像失败: 当前回放未加载有效录像", 5.0, true);
                     }
                 }
             }

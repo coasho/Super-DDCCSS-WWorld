@@ -217,7 +217,7 @@ const ms::components::ReceiverConfiguration* resolvedReceiver(const ms::componen
     return ms::components::parseReceiverConfiguration(*descriptor,normalized,scratch,error)?&scratch:nullptr;
 }
 ms::components::ThermalSceneFrameV1 thermalBackground(const ms::components::ReceiverScenePolicy& policy,
-    const sim::VehicleState& own,double time) {
+    const sim::VehicleState& own,double time,const sim::EnvironmentState& env) {
     ms::components::ThermalSceneFrameV1 frame;frame.timeS=time;
     frame.up={std::cos(own.latitudeRad)*std::cos(own.longitudeRad),std::cos(own.latitudeRad)*std::sin(own.longitudeRad),std::sin(own.latitudeRad)};
     const double radius=length(point(own.positionEcef));
@@ -225,6 +225,47 @@ ms::components::ThermalSceneFrameV1 thermalBackground(const ms::components::Rece
     frame.groundHorizonCosine=-std::sqrt(std::max(0.,1-ratio*ratio));
     frame.skyRadianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(policy.skyTemperatureK,1,policy.lowUm,policy.highUm);
     frame.groundRadianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(policy.groundTemperatureK,1,policy.lowUm,policy.highUm);
+
+    // Astronomical Solar Disc (5778 K Planck blackbody, 0.533 deg diameter) + optical dome veiling glare.
+    // Strictly inactive when env.epochUtcSeconds <= 0, nighttime, or attenuated by overhead clouds.
+    double sunDir[3] = {};
+    if (env.epochUtcSeconds > 0.0 && ms::optical::sunDirectionEcef(env.epochUtcSeconds + time, sunDir)) {
+        const double sunSinEl = sunDir[0] * frame.up.x + sunDir[1] * frame.up.y + sunDir[2] * frame.up.z;
+        const double tauSun = ms::optical::solarPathTransmittance(own.altitudeMslM, sunSinEl, policy.lowUm, policy.highUm, env);
+        if (tauSun > 1e-4) {
+            constexpr double kPi = 3.14159265358979323846;
+            // Equal-area square matching circular 0.533 deg solar disc (sqrt(pi)/2 * 0.533 deg).
+            constexpr double kSunSquareRad = (0.533 * kPi / 180.0) * 0.886226925452758;
+            const double sunRad = std::min(9.9e11,
+                ms::components::ThermalImageReceiverV1::bandRadiance(5778.0, 1.0, policy.lowUm, policy.highUm));
+            ms::components::ThermalRadiancePatchV1 disc;
+            disc.direction = {sunDir[0], sunDir[1], sunDir[2]};
+            disc.directionRate = {0.0, 0.0, 0.0};
+            disc.rangeM = 1.0e8;
+            disc.widthRad = disc.heightRad = kSunSquareRad;
+            disc.radianceWm2Sr = sunRad;
+            disc.transmission = tauSun;
+            disc.pathRadianceWm2Sr = frame.skyRadianceWm2Sr;
+            frame.patches.push_back(disc);
+            frame.refereeAttributionIndices.push_back(std::nullopt);
+
+            // Physical dome veiling glare (~1.2% of direct solar flux scattered across a 3.5 deg halo).
+            constexpr double kGlareWidthRad = 3.5 * kPi / 180.0;
+            const double glareRad = std::min(9.9e11, 0.012 * sunRad * tauSun * (kSunSquareRad * kSunSquareRad) / (kGlareWidthRad * kGlareWidthRad));
+            if (glareRad > 1e-3) {
+                ms::components::ThermalRadiancePatchV1 glare;
+                glare.direction = disc.direction;
+                glare.directionRate = {0.0, 0.0, 0.0};
+                glare.rangeM = 1.0e8;
+                glare.widthRad = glare.heightRad = kGlareWidthRad;
+                glare.radianceWm2Sr = glareRad;
+                glare.transmission = 1.0;
+                glare.pathRadianceWm2Sr = 0.0;
+                frame.patches.push_back(glare);
+                frame.refereeAttributionIndices.push_back(std::nullopt);
+            }
+        }
+    }
     return frame;
 }
 double atmosphericIrTransmission(double seaLevelExtinctionPerM, double rangeM, double h1M, double h2M,
@@ -1113,8 +1154,8 @@ void World::prepareEngagements() {
         ms::components::ThermalSceneFrameV1 secondThermalScene;
         if(thermalReceiver) {
             if(captureGroundScene) {
-                thermalScene=thermalBackground(*thermalScenePolicy,s,simTime_);
-                if(dualThermal)secondThermalScene=thermalBackground(*receiver->secondBandScene,s,simTime_);
+                thermalScene=thermalBackground(*thermalScenePolicy,s,simTime_,environment_);
+                if(dualThermal)secondThermalScene=thermalBackground(*receiver->secondBandScene,s,simTime_,environment_);
             } else {
                 thermalScene.timeS=simTime_;thermalScene.up=in.up;
                 if(dualThermal){secondThermalScene.timeS=simTime_;secondThermalScene.up=in.up;}
@@ -1303,9 +1344,13 @@ void World::prepareEngagements() {
                 const V targetForward{target.rotationBodyToEcef[0],target.rotationBodyToEcef[3],target.rotationBodyToEcef[6]};
                 const double aspect=finiteSensor?ms::components::EngineeringSeekerV3::sourceAspectCosineV3(r,targetForward):dot(r,tv)/(range*std::max(length(tv),seeker.aspectSpeedFloorMs));
                 const double weatherTau=ms::optical::weatherOpticalTransmittance(range,s.altitudeMslM,target.altitudeMslM,environment_);
-                acquire=e->seekerProvider->infraredRange(spec.acquireM,aspect,target.afterburner[0]>seeker.afterburnerThreshold)*std::sqrt(weatherTau);
+                const double losUnit[3]={r.x/range,r.y/range,r.z/range};
+                const double upUnit[3]={in.up.x,in.up.y,in.up.z};
+                const double sunGlare=ms::optical::solarGlareNoiseFactor(losUnit,upUnit,s.altitudeMslM,3.0,5.0,environment_,simTime_);
+                const double optEff=weatherTau/sunGlare;
+                acquire=e->seekerProvider->infraredRange(spec.acquireM,aspect,target.afterburner[0]>seeker.afterburnerThreshold)*std::sqrt(optEff);
                 if(finiteSensor&&spec.acquireM>0)signal*=std::pow(acquire/spec.acquireM,2);
-                else signal*=weatherTau;
+                else signal*=optEff;
             } else {
                 ms::RcsQuery query;
                 if(finiteSensor)query.frequencyHz=semi&&illuminator?illuminator->spec().frequencyHz:seeker.engineering.frequencyHz;
@@ -2807,8 +2852,8 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
     ms::components::ThermalSceneFrameV1 secondThermalScene;
     if(physicalThermal) {
         if(captureDue) {
-            thermalScene=thermalBackground(*thermalScenePolicy,own,simTime_);
-            if(dualThermal)secondThermalScene=thermalBackground(*receiver->secondBandScene,own,simTime_);
+            thermalScene=thermalBackground(*thermalScenePolicy,own,simTime_,environment_);
+            if(dualThermal)secondThermalScene=thermalBackground(*receiver->secondBandScene,own,simTime_,environment_);
         } else {
             thermalScene.timeS=simTime_;thermalScene.up=frame.up;
             if(dualThermal){secondThermalScene.timeS=simTime_;secondThermalScene.up=frame.up;}
@@ -2826,14 +2871,18 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
         const V targetForward{target.rotationBodyToEcef[0],target.rotationBodyToEcef[3],target.rotationBodyToEcef[6]};
         const auto aspect=finiteSensor?ms::components::EngineeringSeekerV3::sourceAspectCosineV3(relative,targetForward):dot(relative,tv)/(range*std::max(length(tv),config.aspectSpeedFloorMs));
         const double weatherTau=ms::optical::weatherOpticalTransmittance(range,own.altitudeMslM,target.altitudeMslM,environment_);
-        const auto reach=cached.provider->infraredRange(configured.acquireM,aspect,target.afterburner[0]>config.afterburnerThreshold)*std::sqrt(weatherTau);
+        const double losUnit[3]={ray.x,ray.y,ray.z};
+        const double ownUpUnit[3]={std::cos(own.latitudeRad)*std::cos(own.longitudeRad),std::cos(own.latitudeRad)*std::sin(own.longitudeRad),std::sin(own.latitudeRad)};
+        const double sunGlare=ms::optical::solarGlareNoiseFactor(losUnit,ownUpUnit,own.altitudeMslM,3.0,5.0,environment_,simTime_);
+        const double optEff=weatherTau/sunGlare;
+        const auto reach=cached.provider->infraredRange(configured.acquireM,aspect,target.afterburner[0]>config.afterburnerThreshold)*std::sqrt(optEff);
         if(!finiteSensor&&range>reach)continue;
         if(physicalThermal){if(!opticalClear(frame.position,point(target.positionEcef),ground_.get()))continue;}
         else {const auto path=radioPath(launcher.info.id,candidate->info.id,{});if(path&&path->terrainMasked)continue;}
         ms::components::SeekerSampleV2 sample;sample.direction=ray;sample.signal=config.aircraftSignal;
         if(finiteSensor){sample.scene=ms::components::SeekerSceneV3{};sample.scene->rangeM=range;
             if(configured.acquireM>0)sample.signal*=std::pow(reach/configured.acquireM,2);}
-        else sample.signal*=weatherTau;
+        else sample.signal*=optEff;
         const bool snapAvailable=candidate->slot<thermalSnapshots.size()&&thermalSnapshots[candidate->slot].hasCg;
         std::optional<ms::components::ImageExtentV2> cachedExtent;
         if(snapAvailable&&(configured.seeker=="imaging_infrared"||physicalThermal)) {

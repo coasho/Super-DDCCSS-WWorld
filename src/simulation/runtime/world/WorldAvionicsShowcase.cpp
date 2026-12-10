@@ -778,6 +778,16 @@ ipc::AvionicsShowcaseFrameV1 World::collectAvionicsShowcaseFrame() const {
                 if (e->damage->crewLost()) {
                     cw.flags |= ipc::kAvCompDestroyed;
                     cw.health01 = 0.0f;
+                    cw.fuelFraction01 = 0.0f;
+                } else if (e->pilot.manned()) {
+                    const auto ps = e->pilot.state();
+                    cw.fuelFraction01 = static_cast<float>(std::clamp(ps.bloodSupply, 0.0, 1.0));
+                    if (ps.gloc) cw.flags |= ipc::kAvCompPilotGloc;
+                    if (ps.blackout) cw.flags |= ipc::kAvCompPilotBlackout;
+                    if (ps.redout) cw.flags |= ipc::kAvCompPilotRedout;
+                    if (ps.greyout) cw.flags |= ipc::kAvCompPilotGreyout;
+                } else {
+                    cw.fuelFraction01 = 1.0f;
                 }
             } else {
                 cw.flags |= ipc::kAvCompControl;

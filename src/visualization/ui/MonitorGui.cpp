@@ -2890,6 +2890,15 @@ void MonitorGui::drawReplayBar() const {
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("一键导出 Tacview 2.2 标准复盘文件 (.txt.acmi) 到录像同目录");
 
+    // One-click FSZ1 chunked compression button (shown when viewing an uncompressed .fsrec file)
+    if (!controls_->replayIsCompressed.load(std::memory_order_relaxed)) {
+        ImGui::SameLine(0.0f, 4.0f * s);
+        if (ImGui::Button("压缩录像##rb_compress")) {
+            controls_->compressReplayRequested.store(true, std::memory_order_relaxed);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("将当前原始录像压缩为 FSZ1 分块格式 (.fsz)，可缩小 5-20 倍并支持快速跳转");
+    }
+
     // Optional Debrief Event List Popover button when recording has chronological events
     const bool hasEvents = !debriefEvents_.empty();
     if (hasEvents) {

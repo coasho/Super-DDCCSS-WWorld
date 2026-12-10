@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <ctime>
 #include <limits>
 #include <vector>
 
@@ -328,9 +329,10 @@ public:
             if (!(tau > 0.0)) return;
 
             const double irradiance = intensityWSr * tau / (rangeM * rangeM);
-            // Look-down against warm Earth background increases background-limited NEI.
+            // Look-down against warm Earth background and solar glare near the Sun increase effective NEI.
             const bool lookDown = geom::dot3(los, ownUp) < -0.02;
-            const double neiEff = neiWm2_ * (lookDown ? lookdownFactor_ : 1.0);
+            const double sunGlare = solarGlareNoiseFactor(los, ownUp, own.altitudeMslM, bandMinUm_, bandMaxUm_, env, now);
+            const double neiEff = neiWm2_ * (lookDown ? lookdownFactor_ : 1.0) * sunGlare;
             const double snr = irradiance / std::max(neiEff, 1e-24);
             if (!(snr >= 1.0)) return;
 
@@ -690,6 +692,93 @@ double weatherOpticalTransmittance(double rangeM, double hSensorM, double hTarge
     }
     if (alphaKm <= 0.0) return 1.0;
     return std::exp(-std::min(alphaKm * rKm, 80.0));
+}
+
+bool sunDirectionEcef(double utcEpochSeconds, double outDir[3]) noexcept {
+    if (!outDir || !std::isfinite(utcEpochSeconds) || !(utcEpochSeconds > 0.0)) return false;
+    const std::time_t t = static_cast<std::time_t>(utcEpochSeconds);
+    std::tm utc{};
+#ifdef _WIN32
+    if (gmtime_s(&utc, &t) != 0) return false;
+#else
+    if (!gmtime_r(&t, &utc)) return false;
+#endif
+    const int dayOfYear = utc.tm_yday + 1;
+    const double fracSec = utcEpochSeconds - std::floor(utcEpochSeconds);
+    const double utcHours = static_cast<double>(utc.tm_hour) +
+                            static_cast<double>(utc.tm_min) / 60.0 +
+                            (static_cast<double>(utc.tm_sec) + fracSec) / 3600.0;
+    const double decl = 23.44 * kDeg * std::sin(2.0 * kPi * (284.0 + static_cast<double>(dayOfYear)) / 365.0);
+    const double subsolarLon = (180.0 - 15.0 * utcHours) * kDeg;
+    outDir[0] = std::cos(decl) * std::cos(subsolarLon);
+    outDir[1] = std::cos(decl) * std::sin(subsolarLon);
+    outDir[2] = std::sin(decl);
+    return true;
+}
+
+double solarPathTransmittance(double sensorAltM, double sunSinElevation,
+                              double lowUm, double highUm,
+                              const sim::EnvironmentState& env) noexcept {
+    if (!std::isfinite(sunSinElevation) || sunSinElevation <= -0.02) return 0.0;
+    if (highUm < 0.4) return 0.0; // Stratospheric ozone blocks solar UV-C completely (solar-blind band).
+    const double sinEl = std::max(sunSinElevation, 0.03);
+    const double airmass = std::min(1.0 / sinEl, 25.0);
+    const double rho = geom::densityRatio(sensorAltM);
+    const double midUm = 0.5 * (lowUm + highUm);
+    const double kClear = (midUm <= 2.2) ? 0.14 : ((midUm <= 6.5) ? 0.18 : 0.22);
+    double tau = std::exp(-std::min(kClear * airmass * rho, 40.0));
+
+    // Cloud & precipitation attenuation ONLY for the cloud/rain slab lying ABOVE the sensor.
+    const double cover = std::clamp(std::isfinite(env.cloudCover) ? env.cloudCover : 0.0, 0.0, 1.0);
+    const double precip = std::clamp(std::isfinite(env.precipitation) ? env.precipitation : 0.0, 0.0, 1.0);
+    const double cloudBase = std::isfinite(env.cloudBaseM) ? env.cloudBaseM : 2000.0;
+    const double cloudTop = cloudBase + 1500.0;
+    if (cover > 0.0 && sensorAltM < cloudTop) {
+        const double verticalCloudM = cloudTop - std::max(sensorAltM, cloudBase);
+        const double slantCloudKm = (verticalCloudM * 1e-3) / std::max(sinEl, 0.08);
+        tau *= std::exp(-std::min(cover * 12.0 * slantCloudKm, 80.0));
+    }
+    if (precip > 0.0 && sensorAltM < cloudTop) {
+        const double verticalWetM = cloudTop - std::max(sensorAltM, -500.0);
+        const double slantWetKm = (verticalWetM * 1e-3) / std::max(sinEl, 0.08);
+        tau *= std::exp(-std::min(precip * 2.5 * slantWetKm, 80.0));
+    }
+    return std::clamp(tau, 0.0, 1.0);
+}
+
+double solarGlareNoiseFactor(const double losEcef[3], const double sensorUpEcef[3],
+                             double sensorAltM, double lowUm, double highUm,
+                             const sim::EnvironmentState& env, double simTimeS) noexcept {
+    if (!losEcef || !sensorUpEcef || highUm < 0.4) return 1.0;
+    if (!std::isfinite(env.epochUtcSeconds) || !(env.epochUtcSeconds > 0.0)) return 1.0;
+    double sunDir[3] = {};
+    const double utcNow = env.epochUtcSeconds + (std::isfinite(simTimeS) ? simTimeS : 0.0);
+    if (!sunDirectionEcef(utcNow, sunDir)) return 1.0;
+    const double sunSinEl = geom::dot3(sunDir, sensorUpEcef);
+    if (sunSinEl <= -0.02) return 1.0;
+
+    const double cosSep = std::clamp(geom::dot3(losEcef, sunDir), -1.0, 1.0);
+    constexpr double kMaxGlareRad = 18.0 * kDeg;
+    if (cosSep <= std::cos(kMaxGlareRad)) return 1.0;
+
+    const double tauSun = solarPathTransmittance(sensorAltM, sunSinEl, lowUm, highUm, env);
+    if (!(tauSun > 1e-6)) return 1.0;
+
+    const double sepRad = std::acos(cosSep);
+    const double midUm = 0.5 * (lowUm + highUm);
+    // Solar 5778 K blackbody radiance drops steeply into LWIR (8-12 um) relative to EO/MWIR.
+    const double bandWeight = (midUm <= 2.2) ? 1.5 : ((midUm <= 6.5) ? 1.0 : 0.14);
+
+    // Double-Gaussian optical PSF: direct solar disc (~0.6 deg blur) + lens/dome stray light (~2.8 deg) + Mie aureole (~6.5 deg).
+    const double xDisc = sepRad / (0.60 * kDeg);
+    const double xDome = sepRad / (2.80 * kDeg);
+    const double xAureole = sepRad / (6.50 * kDeg);
+    const double smoothEdge = std::clamp((kMaxGlareRad - sepRad) / (3.0 * kDeg), 0.0, 1.0);
+    const double glare = tauSun * bandWeight * smoothEdge *
+                         (14000.0 * std::exp(-0.5 * xDisc * xDisc) +
+                          180.0 * std::exp(-0.5 * xDome * xDome) +
+                          14.0 * std::exp(-0.5 * xAureole * xAureole));
+    return 1.0 + std::max(0.0, glare);
 }
 
 double atmosphericTransmittance(double rangeM, double hSensorM, double hTargetM,

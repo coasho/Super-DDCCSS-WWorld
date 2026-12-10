@@ -217,6 +217,54 @@ TEST_CASE("Product glyph seed includes every Phase 2 & Phase 3 Simplified Chines
     CHECK(containsAllUtf8Codepoints(seed, "物理声学音效主音量静音座舱告警音多普勒传播延迟活跃声道"));
     CHECK(containsAllUtf8Codepoints(seed, "野鼬鼠防空压制阵地咆哮者反辐射静默冷发射"));
     CHECK(containsAllUtf8Codepoints(seed, "一键导出标准复盘文件到录像同目录失败"));
+    CHECK(containsAllUtf8Codepoints(seed, "失能黑灰红视脑供血抗荷倍缩"));
+}
+
+TEST_CASE("SoundEngine applies physiological G-LOC auditory muffle strictly from simulation crew flags", "[phase3][audio][gloc]") {
+    audio::SoundEngine eng;
+    audio::AcousticFrameInput in{};
+    in.activeSession = true;
+    in.masterVolume = 0.8f;
+    in.eyeEcef[0] = 6378137.0;
+    in.rightEcef[1] = 1.0;
+
+    audio::AcousticVehicleInput jet{};
+    jet.slot = 0;
+    jet.posEcef[0] = 6378137.0;
+    jet.posEcef[1] = 40.0;
+    jet.throttle = 0.9;
+    jet.afterburner = 0.6;
+    jet.engineN2 = 98.0;
+    jet.engineCount = 1;
+    jet.isFocused = true;
+    jet.kind = audio::PropulsionAudioKind::Jet;
+    in.vehicles.push_back(jet);
+
+    // Clear normal state
+    in.pilotGloc = false;
+    in.pilotBlackout = false;
+    in.pilotBloodSupply01 = 1.0f;
+    eng.updateFrame(in);
+    CHECK_FALSE(eng.telemetry().pilotMuffleActive);
+    std::vector<float> normalBuf(2048 * 2, 0.0f);
+    eng.renderBlock(normalBuf.data(), 2048);
+
+    // Simulation reports pilot G-LOC -> physiological auditory muffle engages and attenuates broadband energy
+    in.pilotGloc = true;
+    in.pilotBlackout = true;
+    in.pilotBloodSupply01 = 0.05f;
+    eng.updateFrame(in);
+    CHECK(eng.telemetry().pilotMuffleActive);
+    std::vector<float> glocBuf(2048 * 2, 0.0f);
+    eng.renderBlock(glocBuf.data(), 2048);
+
+    auto rms = [](const std::vector<float>& b) {
+        double sum = 0.0;
+        for (float v : b) sum += static_cast<double>(v) * static_cast<double>(v);
+        return std::sqrt(sum / static_cast<double>(b.size()));
+    };
+    CHECK(rms(normalBuf) > 0.01);
+    CHECK(rms(glocBuf) < rms(normalBuf) * 0.75);
 }
 
 TEST_CASE("PacedDatabasePager enforces per-frame tile merge/byte/eviction budgets and drops stale LODs", "[phase3][pager]") {

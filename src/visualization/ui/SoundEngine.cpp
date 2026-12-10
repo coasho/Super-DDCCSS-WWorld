@@ -132,8 +132,15 @@ void SoundEngine::reset() {
     mawsGateTime_ = 0.0;
     telemetry_.activeVoices = 0;
     telemetry_.pendingDelayedEvents = 0;
+    pilotGloc_ = false;
+    pilotBlackout_ = false;
+    pilotBloodSupply01_ = 1.0f;
+    pilotMuffleL_ = 0.0f;
+    pilotMuffleR_ = 0.0f;
+    pilotTinnitusPhase_ = 0.0;
     telemetry_.rwrToneActive = false;
     telemetry_.mawsToneActive = false;
+    telemetry_.pilotMuffleActive = false;
 }
 
 void SoundEngine::pushTransientLocked(TransientKind kind, const double posEcef[3], double delayS,
@@ -246,6 +253,9 @@ void SoundEngine::updateFrame(const AcousticFrameInput& input) {
     activeSession_ = input.activeSession;
     rwrSttLock_ = input.rwrSttLock;
     mawsWarning_ = input.mawsWarning;
+    pilotGloc_ = input.pilotGloc;
+    pilotBlackout_ = input.pilotBlackout;
+    pilotBloodSupply01_ = std::clamp(std::isfinite(input.pilotBloodSupply01) ? input.pilotBloodSupply01 : 1.0f, 0.0f, 1.0f);
 
     const double dt = std::clamp(std::isfinite(input.realDtS) ? input.realDtS : 0.016, 0.0, 0.1);
     for (auto& mt : machTracks_) {
@@ -388,6 +398,7 @@ void SoundEngine::updateFrame(const AcousticFrameInput& input) {
     telemetry_.focusedDistanceM = focDist;
     telemetry_.rwrToneActive = activeSession_ && !paused_ && rwrEnabled_ && rwrSttLock_;
     telemetry_.mawsToneActive = activeSession_ && !paused_ && rwrEnabled_ && mawsWarning_;
+    telemetry_.pilotMuffleActive = activeSession_ && !paused_ && (pilotGloc_ || pilotBlackout_ || pilotBloodSupply01_ < 0.70f);
 }
 
 float SoundEngine::nextNoise() noexcept {
@@ -620,6 +631,28 @@ void SoundEngine::renderBlock(float* interleavedStereo, std::size_t frames) {
                     mixR += tone;
                 }
             }
+        }
+
+        // 4. Simulation-driven physiological auditory tunnel/muffle during severe G-induced hypoperfusion / G-LOC
+        if (pilotGloc_ || pilotBlackout_ || pilotBloodSupply01_ < 0.70f) {
+            const float stress = pilotGloc_ ? 1.0f
+                                            : std::clamp((0.70f - pilotBloodSupply01_) / 0.55f, 0.0f, 0.92f);
+            const float muffleAlpha = std::clamp(1.0f - 0.94f * stress, 0.045f, 1.0f);
+            pilotMuffleL_ += muffleAlpha * (mixL - pilotMuffleL_);
+            pilotMuffleR_ += muffleAlpha * (mixR - pilotMuffleR_);
+            const float atten = 1.0f - 0.55f * stress;
+            mixL = pilotMuffleL_ * atten;
+            mixR = pilotMuffleR_ * atten;
+            if (pilotGloc_ || pilotBlackout_) {
+                pilotTinnitusPhase_ += 3420.0 * kInvSampleRate;
+                if (pilotTinnitusPhase_ >= 1.0) pilotTinnitusPhase_ -= 1.0;
+                const float ring = static_cast<float>(std::sin(kTwoPi * pilotTinnitusPhase_)) * 0.0055f * stress;
+                mixL += ring;
+                mixR += ring;
+            }
+        } else {
+            pilotMuffleL_ = mixL;
+            pilotMuffleR_ = mixR;
         }
 
         // DC blocker + smooth soft clip + master gain

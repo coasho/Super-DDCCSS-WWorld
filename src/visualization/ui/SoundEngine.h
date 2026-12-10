@@ -64,6 +64,9 @@ struct AcousticFrameInput {
     bool activeSession = false;
     bool rwrSttLock = false;   ///< True strictly when focused vehicle is under live STT radar lock
     bool mawsWarning = false;  ///< True strictly when focused vehicle has active missile/MAWS warning
+    bool pilotGloc = false;    ///< True strictly when focused manned aircraft crew is in G-LOC
+    bool pilotBlackout = false;///< True strictly when focused manned aircraft crew is in blackout/greyout
+    float pilotBloodSupply01 = 1.0f; ///< Live cerebral perfusion [0..1] from simulation PilotPhysiology
     std::vector<AcousticVehicleInput> vehicles;
 };
 
@@ -76,6 +79,7 @@ struct AcousticTelemetry {
     float lastExplosionDelayS = 0.0f;
     bool rwrToneActive = false;
     bool mawsToneActive = false;
+    bool pilotMuffleActive = false;
 };
 
 /// ISA speed of sound c(h) in m/s at geometric altitude `altM`.
@@ -199,6 +203,11 @@ private:
     bool activeSession_ = false;
     bool rwrSttLock_ = false;
     bool mawsWarning_ = false;
+    bool pilotGloc_ = false;
+    bool pilotBlackout_ = false;
+    float pilotBloodSupply01_ = 1.0f;
+    float pilotMuffleL_ = 0.0f, pilotMuffleR_ = 0.0f;
+    double pilotTinnitusPhase_ = 0.0;
 
     std::array<ContinuousVoice, kMaxContinuousVoices> voices_{};
     std::array<TransientEvent, kMaxPendingTransients> transients_{};

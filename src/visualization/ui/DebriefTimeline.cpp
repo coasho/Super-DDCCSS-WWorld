@@ -277,6 +277,13 @@ std::vector<DebriefEvent> extractDebriefEvents(
                                5.0);
                 }
             }
+            for (const auto& c : af.components) {
+                if ((c.flags & ipc::kAvCompCrew) != 0u && (c.flags & ipc::kAvCompPilotGloc) != 0u) {
+                    pushUnique(af.simTime, c.slot, DebriefEventKind::ComponentKill,
+                               nameOf(c.slot) + " 飞行员 G-LOC 过载失能",
+                               8.0);
+                }
+            }
         }
     }
 
@@ -601,6 +608,15 @@ void LiveDebriefTracker::observeLiveFrame(double simTime,
                           static_cast<double>(k.fragmentsStriking));
             pushEvent(k.burstSimTimeS > 0.0 ? k.burstSimTimeS : simTime,
                       k.victimSlot, DebriefEventKind::Detonation, buf, 0.5);
+        }
+        for (const auto& c : avionics->components) {
+            if ((c.flags & ipc::kAvCompCrew) != 0u && (c.flags & ipc::kAvCompPilotGloc) != 0u) {
+                const std::string nm = (c.slot < names.size() && !names[c.slot].empty())
+                                           ? names[c.slot]
+                                           : ("v" + std::to_string(c.slot));
+                pushEvent(simTime, c.slot, DebriefEventKind::ComponentKill,
+                          nm + " 飞行员 G-LOC 过载失能", 8.0);
+            }
         }
     }
 }

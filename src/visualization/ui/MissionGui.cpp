@@ -147,6 +147,7 @@ void MissionGui::reset() {
 void MissionGui::cacheFocusedAvionics(const ipc::AvionicsShowcaseFrameV1* avionics, int slot) {
     focusedRadarCtx_.reset();
     focusedRdMap_.reset();
+    focusedCrew_.reset();
     if (!avionics || slot < 0) return;
     for (const auto& ctx : avionics->radarContexts) {
         if (static_cast<int>(ctx.slot) == slot) {
@@ -157,6 +158,12 @@ void MissionGui::cacheFocusedAvionics(const ipc::AvionicsShowcaseFrameV1* avioni
     for (const auto& rd : avionics->rdMaps) {
         if (static_cast<int>(rd.slot) == slot && rd.rows > 0 && rd.columns > 0) {
             focusedRdMap_ = rd;
+            break;
+        }
+    }
+    for (const auto& c : avionics->components) {
+        if (static_cast<int>(c.slot) == slot && (c.flags & ipc::kAvCompCrew) != 0u) {
+            focusedCrew_ = c;
             break;
         }
     }
@@ -2615,6 +2622,38 @@ void MissionGui::drawInlineAirframeGearBody(float fontScale) const {
                 11.5f / 35.0f, 15.5f / 35.0f, 25.0f / 35.0f, "迎角", aoaBuf, aoaCol);
     drawMiniArc(ImVec2(t0.x + rw * 0.73f, dialCy), gRad, static_cast<float>((gVal + 3.0) / 12.0),
                 3.5f / 12.0f, 6.0f / 12.0f, 10.5f / 12.0f, "过载", gBuf, gCol);
+
+    // Live simulation-driven Pilot Physiology status badge (G-LOC / Blackout / Redout / Greyout + cerebral perfusion %)
+    if (focusedCrew_ && (focusedCrew_->flags & ipc::kAvCompDestroyed) == 0u) {
+        const std::uint32_t cf = focusedCrew_->flags;
+        const bool isGloc = (cf & ipc::kAvCompPilotGloc) != 0u;
+        const bool isBlackout = (cf & ipc::kAvCompPilotBlackout) != 0u;
+        const bool isRedout = (cf & ipc::kAvCompPilotRedout) != 0u;
+        const bool isGreyout = (cf & ipc::kAvCompPilotGreyout) != 0u;
+        const float bloodPct = std::clamp(focusedCrew_->fuelFraction01 * 100.0f, 0.0f, 100.0f);
+        if (isGloc || isBlackout || isRedout || isGreyout || bloodPct < 96.0f) {
+            const char* stateLbl = isGloc ? "G-LOC 失能"
+                                 : isBlackout ? "黑视"
+                                 : isRedout ? "红视"
+                                 : isGreyout ? "灰视"
+                                             : "抗荷";
+            const ImU32 badgeBg = isGloc ? colour(185, 28, 28, 235)
+                                : (isBlackout || isRedout) ? colour(153, 27, 27, 215)
+                                : isGreyout ? colour(161, 98, 7, 210)
+                                            : colour(30, 58, 95, 190);
+            const ImU32 badgeFg = (isGloc || isBlackout || isRedout) ? colour(255, 240, 240, 255)
+                                                                     : colour(254, 240, 138, 255);
+            char physBuf[48];
+            std::snprintf(physBuf, sizeof physBuf, "%s · 脑供血 %.0f%%", stateLbl, static_cast<double>(bloodPct));
+            const ImVec2 psz = ImGui::CalcTextSize(physBuf);
+            const float bx0 = t0.x + 6.0f * k;
+            const float bx1 = t1.x - 6.0f * k;
+            const float by0 = t0.y + 2.0f * k;
+            const float by1 = by0 + psz.y + 4.0f * k;
+            dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), badgeBg, 4.0f * k);
+            dl->AddText(ImVec2(0.5f * (bx0 + bx1) - psz.x * 0.5f, by0 + 2.0f * k), badgeFg, physBuf);
+        }
+    }
 
     // Turn-and-Slip Ball Inclinometer (betaRad)
     const float slipY = std::min(t1.y - 34.0f * k, dialCy + gRad + txtH + 4.0f * k);

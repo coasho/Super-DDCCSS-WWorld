@@ -312,7 +312,14 @@ World::World(const WorldOptions& options)
         rh.dt = options_.dt;
         rh.frameSkip = options_.frameSkip;
         copyName(rh.name, ipc::kNameLength, options_.name);
-        if(invalidated)weaponDiagnosticCaptureBindingReadyV1_=recorder_.open(options_.recordPath, rh);
+        if (invalidated) {
+            std::string ext = options_.recordPath.extension().string();
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const bool useFsz1 = (ext == ".fsz");
+            weaponDiagnosticCaptureBindingReadyV1_ = useFsz1
+                ? recorder_.openCompressed(options_.recordPath, rh)
+                : recorder_.open(options_.recordPath, rh);
+        }
         else LOG_ERROR("session")<<"recording refused: cannot invalidate previous diagnostic capture: "<<bindingError;
     }
     debrisRng_ = Rng::forVehicle(options_.seed, 0x44454252ull, 0);
@@ -331,8 +338,8 @@ World::~World() {
     debrisRecorder_.close();
     if(weaponLinkAccess_){std::lock_guard<std::mutex> lock(weaponLinkAccess_->mutex);weaponLinkAccess_->world=nullptr;}
     ipc::WeaponDiagnosticCaptureCompletionV1 completion;
-    completion.recordingBytes=recorder_.bytesWritten();
     completion.recordingClosedSuccessfully=recorder_.finishV1();
+    completion.recordingBytes=recorder_.bytesWritten();
     if(weaponDiagnosticsRecorderV1_) {
         const bool diagnosticsClosed=weaponDiagnosticsRecorderV1_->finishCaptureV1(completion);
         weaponDiagnosticsRecorderV1_.reset();

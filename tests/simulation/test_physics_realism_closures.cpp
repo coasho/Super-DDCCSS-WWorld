@@ -584,3 +584,55 @@ TEST_CASE("Altitude-layered WindShearProfile and MIL-F-8785C DrydenTurbulence co
     // Strong westerly jet stream tailwind boosts groundspeed noticeably above 250 m/s TAS!
     CHECK(std::hypot(s1.velocityNedMs[0], s1.velocityNedMs[1]) > 275.0);
 }
+
+TEST_CASE("Astronomical solar glare blinds MWIR optical/IR sensors into the Sun while sparing UV and clouds",
+          "[physics][optical][solar_glare]") {
+    // UTC 2026-06-21 12:00:00Z (summer solstice noon over Greenwich -> subsolar lat ~ +23.44 deg, lon = 0 deg)
+    constexpr double kNoonUtc = 1782043200.0;
+    double sunDir[3] = {};
+    REQUIRE(ms::optical::sunDirectionEcef(kNoonUtc, sunDir));
+    const double normSun = std::sqrt(sunDir[0] * sunDir[0] + sunDir[1] * sunDir[1] + sunDir[2] * sunDir[2]);
+    CHECK(normSun == Catch::Approx(1.0).margin(1e-9));
+    CHECK(sunDir[0] > 0.85); // noon over lon=0
+    CHECK(sunDir[2] > 0.35); // northern summer declination (+23.44 deg)
+
+    sim::EnvironmentState env{};
+    env.epochUtcSeconds = kNoonUtc;
+    env.cloudCover = 0.0;
+    env.cloudBaseM = 2000.0;
+
+    // Sensor positioned directly below subsolar point (high solar elevation)
+    const double upDay[3] = {sunDir[0], sunDir[1], sunDir[2]};
+    const double upNight[3] = {-sunDir[0], -sunDir[1], -sunDir[2]};
+
+    // 1. Default epoch == 0 -> exact 1.0 (zero regression on legacy tests)
+    sim::EnvironmentState envZero = env;
+    envZero.epochUtcSeconds = 0.0;
+    CHECK(ms::optical::solarGlareNoiseFactor(sunDir, upDay, 5000.0, 3.0, 5.0, envZero, 0.0) == 1.0);
+
+    // 2. Solar-blind UV (0.25-0.28 um) -> exact 1.0 even staring straight at Sun
+    CHECK(ms::optical::solarGlareNoiseFactor(sunDir, upDay, 5000.0, 0.25, 0.28, env, 0.0) == 1.0);
+
+    // 3. Nighttime (Sun below horizon) -> exact 1.0
+    CHECK(ms::optical::solarGlareNoiseFactor(sunDir, upNight, 5000.0, 3.0, 5.0, env, 0.0) == 1.0);
+
+    // 4. Off-axis >= 20 deg -> exact 1.0
+    const double losOff[3] = {0.0, 1.0, 0.0}; // ~90 deg off Sun
+    CHECK(ms::optical::solarGlareNoiseFactor(losOff, upDay, 5000.0, 3.0, 5.0, env, 0.0) == 1.0);
+
+    // 5. Looking straight into the daytime Sun in MWIR (3-5 um) -> massive glare (> 5000x NEI)
+    const double mwirDirect = ms::optical::solarGlareNoiseFactor(sunDir, upDay, 5000.0, 3.0, 5.0, env, 0.0);
+    const double lwirDirect = ms::optical::solarGlareNoiseFactor(sunDir, upDay, 5000.0, 8.0, 12.0, env, 0.0);
+    CHECK(mwirDirect > 5000.0);
+    CHECK(lwirDirect > 500.0);
+    CHECK(mwirDirect > lwirDirect * 4.0); // Planck 5778 K peaks far stronger in MWIR than LWIR
+
+    // 6. Overcast clouds shield sensors BELOW cloud deck while sensors ABOVE cloud top still suffer full solar glare
+    sim::EnvironmentState overcast = env;
+    overcast.cloudCover = 1.0;
+    overcast.cloudBaseM = 2000.0; // cloud top at 3500 m
+    const double belowClouds = ms::optical::solarGlareNoiseFactor(sunDir, upDay, 1200.0, 3.0, 5.0, overcast, 0.0);
+    const double aboveClouds = ms::optical::solarGlareNoiseFactor(sunDir, upDay, 5000.0, 3.0, 5.0, overcast, 0.0);
+    CHECK(belowClouds < 2.0);
+    CHECK(aboveClouds == Catch::Approx(mwirDirect).margin(1e-6));
+}

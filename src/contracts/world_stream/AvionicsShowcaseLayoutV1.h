@@ -78,9 +78,13 @@ inline constexpr std::uint32_t kAvCompTank      = 1u << 0;
 inline constexpr std::uint32_t kAvCompEngine    = 1u << 1;
 inline constexpr std::uint32_t kAvCompCrew      = 1u << 2;
 inline constexpr std::uint32_t kAvCompControl   = 1u << 3;
-inline constexpr std::uint32_t kAvCompBurning   = 1u << 4;
-inline constexpr std::uint32_t kAvCompLeaking   = 1u << 5;
-inline constexpr std::uint32_t kAvCompDestroyed = 1u << 6;
+inline constexpr std::uint32_t kAvCompBurning       = 1u << 4;
+inline constexpr std::uint32_t kAvCompLeaking       = 1u << 5;
+inline constexpr std::uint32_t kAvCompDestroyed     = 1u << 6;
+inline constexpr std::uint32_t kAvCompPilotGreyout  = 1u << 7;  ///< Crew physiological greyout (reduced peripheral vision)
+inline constexpr std::uint32_t kAvCompPilotBlackout = 1u << 8;  ///< Crew physiological blackout (severe cerebral hypoperfusion)
+inline constexpr std::uint32_t kAvCompPilotRedout   = 1u << 9;  ///< Crew physiological negative-G redout
+inline constexpr std::uint32_t kAvCompPilotGloc     = 1u << 10; ///< Crew G-LOC unconsciousness (limp-stick unload active)
 
 // AvionicsFragRayV1::hitFlag
 inline constexpr std::uint32_t kAvFragHitSkin      = 1u << 0;
