@@ -49,22 +49,36 @@ public:
             return;
         }
         active_ = true;
-        const double centerHz = 0.5 * (bandMinHz_ + bandMaxHz_);
-        const double bandBwHz = std::max(1.0e6, bandMaxHz_ - bandMinHz_);
+        // Textbook FHSS / spread-spectrum RF jamming link budget (Torrieri / Poisel):
+        // Compute exact in-band received jammer power P_J_in = P_rx * (overlapHz / B_J) across the terminal's
+        // operating RF band, evaluate instantaneous jammer PSD across max(effChannelBwHz, overlapHz) so narrowband
+        // spot jammers are never diluted across multi-GHz multi-band front-end spans (e.g. 969 MHz - 15 GHz CNI),
+        // then apply spread-spectrum processingGainDb_ once.
+        const double effChannelBwHz = std::max(1.0e3, channelBwHz_);
+        double totalJamPowerW = 0.0;
         double totalJ0 = 0.0;
         for (const Emission& e : scene.emissions()) {
             if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
                 e.state->crashed || e.state->diverged ||
                 e.deceptionMode != EaDeceptionModeV1::Noise) continue;
-            const double overlap = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, centerHz, bandBwHz);
-            if (overlap <= 0.0) continue;
+            const double jBwHz = std::max(1.0, e.bandwidthHz);
+            const double jLo = e.frequencyHz - 0.5 * jBwHz;
+            const double jHi = e.frequencyHz + 0.5 * jBwHz;
+            const double ovLo = std::max(jLo, bandMinHz_);
+            const double ovHi = std::min(jHi, bandMaxHz_);
+            const double ovHz = ovHi - ovLo;
+            if (!(ovHz > 0.0)) continue;
             const double txGain = e.gainTowardsDbi(own.positionEcef);
-            const double lossDb = scene.pathLossDb(e.entity, std::clamp(e.frequencyHz, bandMinHz_, bandMaxHz_));
-            totalJ0 += ea::receivedJammerDensityWHz(e.powerW, txGain, rxGainDbi_, lossDb, e.bandwidthHz, overlap);
+            const double evalFreqHz = 0.5 * (ovLo + ovHi);
+            const double lossDb = scene.pathLossDb(e.entity, evalFreqHz);
+            const double rxTotalW = e.powerW * std::pow(10.0, (txGain + rxGainDbi_ - lossDb) / 10.0);
+            const double rxInBandW = rxTotalW * std::clamp(ovHz / jBwHz, 0.0, 1.0);
+            if (!(rxInBandW > 0.0) || !std::isfinite(rxInBandW)) continue;
+            totalJamPowerW += rxInBandW;
+            totalJ0 += rxInBandW / std::max(effChannelBwHz, ovHz);
         }
         const double n0 = kBoltzmannT0 * std::pow(10.0, 5.0 / 10.0);
-        const double jamPowerW = totalJ0 * bandBwHz;
-        jamPowerDbm_ = (jamPowerW > 0.0) ? (10.0 * std::log10(jamPowerW * 1000.0)) : -std::numeric_limits<double>::infinity();
+        jamPowerDbm_ = (totalJamPowerW > 0.0) ? (10.0 * std::log10(totalJamPowerW * 1000.0)) : -std::numeric_limits<double>::infinity();
         const double rawJToNDb = (totalJ0 > 0.0) ? (10.0 * std::log10(totalJ0 / n0)) : -std::numeric_limits<double>::infinity();
         effJToNDb_ = std::isfinite(rawJToNDb) ? (rawJToNDb - processingGainDb_) : -std::numeric_limits<double>::infinity();
         jammed_ = std::isfinite(effJToNDb_) && (effJToNDb_ > jamThresholdJToNDb_);

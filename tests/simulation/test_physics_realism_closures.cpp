@@ -16,10 +16,13 @@
 #include "simulation/mission_systems/ea/Jammer.h"
 #include "simulation/mission_systems/esm/ComintReceiver.h"
 #include "simulation/mission_systems/esm/Receiver.h"
+#include "simulation/mission_systems/gun/Gun.h"
 #include "simulation/mission_systems/optical/OpticalSensor.h"
 #include "simulation/mission_systems/radar/Detection.h"
 #include "simulation/mission_systems/radar/Radar.h"
 #include "simulation/mission_systems/refuel/AerialRefuel.h"
+#include "simulation/mission_systems/rf/Antenna.h"
+#include "simulation/mission_systems/rf/Ntia.h"
 #include "simulation/mission_systems/rf/Rain.h"
 #include "simulation/mission_systems/sar/SarRadar.h"
 #include "simulation/mission_systems/smti/SmtiRadar.h"
@@ -27,6 +30,7 @@
 #include "simulation/mission_systems/weather/WeatherRadar.h"
 #include "simulation/runtime/world/DebrisField.h"
 #include "simulation/runtime/world/World.h"
+#include "simulation/runtime/world/WorldDamageInternal.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -3384,4 +3388,408 @@ TEST_CASE("Pass 9: High-altitude parachute sqrt(rho_0/rho) equilibrium descent r
     const double hotLow3k = measureParachuteDescentMs(3000.0, 318.15, 96000.0);
     const double coldHigh3k = measureParachuteDescentMs(3000.0, 258.15, 104000.0);
     CHECK(hotLow3k > coldHigh3k + 0.45);
+}
+
+TEST_CASE("Pass 10: rf::Pattern gainDbi matches 10*log10(gain) bit-tightly and caches O(1) beamwidth/firstSidelobe",
+          "[physics][pass10][rf][antenna]") {
+    using namespace fsim::ms::rf;
+
+    ApertureSpec circ{};
+    circ.shape = ApertureShape::Circular;
+    circ.taper = Taper::Parabolic;
+    circ.widthM = 0.72;
+    circ.pedestal = 0.25;
+    circ.efficiency = 0.85;
+    circ.floorDbi = -12.0;
+    circ.backDbi = -24.0;
+    circ.electronic = true;
+    circ.scanExponent = 1.5;
+
+    ApertureSpec rect{};
+    rect.shape = ApertureShape::Rectangular;
+    rect.taper = Taper::Taylor;
+    rect.widthM = 0.90;
+    rect.heightM = 0.45;
+    rect.taylorSidelobeDb = 30.0;
+    rect.taylorNbar = 5;
+    rect.efficiency = 0.82;
+    rect.floorDbi = -10.0;
+    rect.backDbi = -22.0;
+    rect.electronic = false;
+
+    const Pattern pCirc1(circ, 10.0e9);
+    const Pattern pCirc2(circ, 10.0e9); // Hits Pattern cache
+    const Pattern pRect1(rect, 9.5e9);
+    const Pattern pRect2(rect, 9.5e9);
+
+    CHECK(pCirc1.beamwidthRad(false) == pCirc2.beamwidthRad(false));
+    CHECK(pCirc1.beamwidthRad(true) == pCirc1.beamwidthRad(false));
+    CHECK(pCirc1.firstSidelobeDb(false) == pCirc2.firstSidelobeDb(false));
+    CHECK(pCirc1.firstSidelobeDb(true) == pCirc1.firstSidelobeDb(false));
+    CHECK(pRect1.beamwidthRad(false) == pRect2.beamwidthRad(false));
+    CHECK(pRect1.beamwidthRad(true) == pRect2.beamwidthRad(true));
+    CHECK(pRect1.beamwidthRad(true) > pRect1.beamwidthRad(false) * 1.8); // 2:1 aspect aperture -> ~2x vertical HPBW
+    CHECK(pRect1.firstSidelobeDb(false) == Catch::Approx(-30.0).margin(1.0));
+    CHECK(pRect1.firstSidelobeDb(false) == pRect2.firstSidelobeDb(false));
+
+    const double dirs[][3] = {
+        {1.0, 0.0, 0.0},
+        {0.998, 0.05, 0.03},
+        {0.85, 0.45, -0.25},
+        {0.2, 0.9, 0.3},
+        {-0.5, 0.2, 0.1},
+    };
+    for (const auto& d : dirs) {
+        const double gC = pCirc1.gain(d, 0.2, -0.1);
+        const double dbC = pCirc1.gainDbi(d, 0.2, -0.1);
+        CHECK(dbC == Catch::Approx(10.0 * std::log10(gC)).margin(1e-12));
+
+        const double gR = pRect1.gain(d, 0.0, 0.0);
+        const double dbR = pRect1.gainDbi(d, 0.0, 0.0);
+        CHECK(dbR == Catch::Approx(10.0 * std::log10(gR)).margin(1e-12));
+    }
+}
+
+TEST_CASE("Pass 10: Optical atmosphericTransmittance uses analytical logarithmic-mean slant density and live non-standard atmosphere",
+          "[physics][pass10][optical]") {
+    using namespace fsim::ms::optical;
+
+    sim::EnvironmentState env{};
+    env.visibilityM = 50000.0;
+    env.humidity = 0.25;
+    env.cloudCover = 0.0;
+    env.precipitation = 0.0;
+    env.temperatureSeaLevelK = 288.15;
+    env.pressureSeaLevelPa = 101325.0;
+
+    // 1. Exact horizontal Beer-Lambert scaling preserved (no cancellation at h1 == h2)
+    const double tau10 = atmosphericTransmittance(10000.0, 8000.0, 8000.0, 3.0, 5.0, env);
+    const double tau20 = atmosphericTransmittance(20000.0, 8000.0, 8000.0, 3.0, 5.0, env);
+    CHECK(tau20 == Catch::Approx(tau10 * tau10).margin(1e-12));
+    // Symmetry: sensor-to-target equals target-to-sensor
+    const double tauDown = atmosphericTransmittance(60000.0, 18000.0, 0.0, 3.0, 5.0, env);
+    const double tauUp = atmosphericTransmittance(60000.0, 0.0, 18000.0, 3.0, 5.0, env);
+    CHECK(tauDown == Catch::Approx(tauUp).margin(1e-12));
+
+    // 2. Steep slant path (18 km -> 0 km over 60 km): analytical exponential log-mean density
+    //    ratio (~0.37) produces strictly higher transmittance than naive arithmetic mean (~0.55).
+    const double s0 = 1.0;
+    const double s18 = 0.09928; // ICAO 18 km density ratio (~0.1216 / 1.225)
+    const double arithMean = 0.5 * (s0 + s18);
+    const double logMean = (s0 - s18) / std::log(s0 / s18);
+    const double tauLevelSea = atmosphericTransmittance(60000.0, 0.0, 0.0, 3.0, 5.0, env);
+    const double alpha0Km = -std::log(tauLevelSea) / 60.0;
+    const double tauNaiveArith = std::exp(-alpha0Km * arithMean * 60.0);
+    const double tauAnalyticLog = std::exp(-alpha0Km * logMean * 60.0);
+    CHECK(tauDown > tauNaiveArith * 1.8); // Eliminates ~2x transmittance under-prediction
+    CHECK(tauDown == Catch::Approx(tauAnalyticLog).epsilon(0.01));
+
+    // 3. Non-standard hot/low-pressure air has lower molecular density -> higher clear-air transmittance
+    sim::EnvironmentState hotLow = env;
+    hotLow.temperatureSeaLevelK = 318.15;
+    hotLow.pressureSeaLevelPa = 95000.0;
+    sim::EnvironmentState coldHigh = env;
+    coldHigh.temperatureSeaLevelK = 258.15;
+    coldHigh.pressureSeaLevelPa = 104500.0;
+    const double tauHot = atmosphericTransmittance(25000.0, 2000.0, 2000.0, 3.0, 5.0, hotLow);
+    const double tauCold = atmosphericTransmittance(25000.0, 2000.0, 2000.0, 3.0, 5.0, coldHigh);
+    CHECK(tauHot > tauCold * 1.10);
+}
+
+TEST_CASE("Pass 10: CommTerminal evaluates spot-jammer PSD against channel/overlap bandwidth instead of multi-GHz front-end span",
+          "[physics][pass10][comm][ew]") {
+    session::World w(makeOpts("pass10-comm-spot-jam", 1001));
+
+    session::VehicleSpec f35Spec;
+    f35Spec.type = "jsbsim:f35a";
+    f35Spec.name = "blue-f35";
+    f35Spec.initial.latitudeDeg = 35.0;
+    f35Spec.initial.longitudeDeg = -117.0;
+    f35Spec.initial.altitudeMslM = 7000.0;
+    f35Spec.initial.headingDeg = 90.0;
+    f35Spec.initial.airspeedTrueMs = 220.0;
+    const std::uint32_t f35Id = w.createVehicle(f35Spec);
+    REQUIRE(f35Id != 0u);
+    holdLevel(w, f35Id, 90.0, 220.0);
+
+    // EA-18G Growler 10 km east, heading west directly at F-35A
+    session::VehicleSpec eaSpec;
+    eaSpec.type = "jsbsim:ea18g";
+    eaSpec.name = "red-growler";
+    eaSpec.initial.latitudeDeg = 35.0;
+    eaSpec.initial.longitudeDeg = -117.0 + (10000.0 / (6371000.0 * std::cos(35.0 * units::kDegreesToRadians))) * units::kRadiansToDegrees;
+    eaSpec.initial.altitudeMslM = 7000.0;
+    eaSpec.initial.headingDeg = 270.0;
+    eaSpec.initial.airspeedTrueMs = 220.0;
+    const std::uint32_t eaId = w.createVehicle(eaSpec);
+    REQUIRE(eaId != 0u);
+    holdLevel(w, eaId, 270.0, 220.0);
+
+    const int cniIdx = findPayload(w, f35Id, ms::Family::CommTerminal);
+    const int jamIdx = findPayload(w, eaId, ms::Family::ElectronicAttack);
+    REQUIRE(cniIdx >= 0);
+    REQUIRE(jamIdx >= 0);
+    setOperate(w, f35Id, static_cast<std::uint16_t>(cniIdx), ms::PayloadState::Operate);
+    setOperate(w, eaId, static_cast<std::uint16_t>(jamIdx), ms::PayloadState::Operate);
+    for (int i = 0; i < 60; ++i) w.step();
+
+    auto readRep = [&](std::uint32_t vid, int pidx, const char* key) {
+        std::vector<ms::PayloadValue> vals;
+        if (const auto* h = w.missionSystems(vid)) vals = h->report(static_cast<std::uint16_t>(pidx));
+        for (const auto& kv : vals) {
+            if (kv.name && std::string(kv.name) == key) return kv.value;
+        }
+        return std::numeric_limits<double>::quiet_NaN();
+    };
+
+    // Unjammed baseline
+    CHECK(readRep(f35Id, cniIdx, "jammed") == 0.0);
+    CHECK(readRep(f35Id, cniIdx, "link_available") == 1.0);
+
+    // Focused 10 MHz spot noise jammer at 1.0 GHz (inside AN/ASQ-242 969 MHz - 15 GHz front-end):
+    // Previously diluted across 14.03 GHz (-31.5 dB phantom loss!) making AN/ASQ-242 unjammable.
+    ms::PayloadTask spotJam;
+    spotJam.payload = static_cast<std::uint16_t>(jamIdx);
+    spotJam.kind = ms::TaskKind::Jam;
+    spotJam.frequencyHz = 1.0e9;
+    spotJam.bandwidthHz = 10.0e6;
+    spotJam.azimuthCentreRad = 0.0;
+    spotJam.elevationCentreRad = 0.0;
+    spotJam.azimuthHalfWidthRad = 25.0 * units::kDegreesToRadians;
+    spotJam.elevationHalfWidthRad = 20.0 * units::kDegreesToRadians;
+    REQUIRE(w.submit(eaId, spotJam).status == control::CommandStatus::Accepted);
+    for (int i = 0; i < 30; ++i) w.step();
+
+    CHECK(readRep(f35Id, cniIdx, "jammed") == 1.0);
+    CHECK(readRep(f35Id, cniIdx, "link_available") == 0.0);
+    CHECK(readRep(f35Id, cniIdx, "j_to_n") > 25.0);
+}
+
+TEST_CASE("Pass 10: SAR radar includes two-way ITU-R P.676 atmospheric gas attenuation in Ku/X-band NESZ",
+          "[physics][pass10][sar][rf]") {
+    using namespace fsim::ms;
+
+    // Ku-band SAR (16.7 GHz, e.g. AN/APY-8 Lynx class) imaging a low-altitude target at 80 km slant range.
+    Card kuCard;
+    kuCard.id = "pass10-ku-sar";
+    kuCard.family = Family::Sar;
+    auto setParam = [](Card& card, const char* k, double v, const char* unit) {
+        Parameter p{};
+        p.value = v;
+        p.unit = unit;
+        card.parameters[k] = std::move(p);
+    };
+    setParam(kuCard, "frequency_hz", 16.7e9, "Hz");
+    setParam(kuCard, "bandwidth_hz", 300.0e6, "Hz");
+    setParam(kuCard, "power_w", 500.0, "W");
+    setParam(kuCard, "peak_power_w", 5000.0, "W");
+    setParam(kuCard, "peak_gain_dbi", 36.0, "dBi");
+    setParam(kuCard, "noise_figure_db", 4.0, "dB");
+    setParam(kuCard, "system_loss_db", 5.0, "dB");
+    setParam(kuCard, "finest_resolution_m", 0.3, "m");
+    setParam(kuCard, "range_min_m", 5000.0, "m");
+    setParam(kuCard, "range_max_m", 150000.0, "m");
+
+    auto model = sar::makeSarRadar(kuCard, 1);
+    REQUIRE(model != nullptr);
+
+    // Minimal dry-air flat-Earth Scene stub for direct SAR physics verification
+    struct StubScene final : Scene {
+        sim::EnvironmentState env{};
+        std::vector<Emission> ems{};
+        double pathLossDb(std::uint32_t, double) const override { return 140.0; }
+        bool masked(std::uint32_t, double) const override { return false; }
+        double sigma(std::uint32_t, double, double, double&) const override { return 10.0; }
+        std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+        const std::vector<Emission>& emissions() const override { return ems; }
+        Role role(std::uint32_t) const override { return Role::Aircraft; }
+        double surfaceHeightM(double, double) const override { return 0.0; }
+        const sim::EnvironmentState& environment() const override { return env; }
+    } scene;
+
+    // Ownship flying east at 3000 m MSL, 150 m/s; target 75 km south of track (broadside 90 deg)
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+    sim::VehicleState own{};
+    own.latitudeRad = 35.0 * kDeg;
+    own.longitudeRad = -117.0 * kDeg;
+    own.altitudeMslM = 3000.0;
+    own.airspeedTrueMs = 150.0;
+    own.velocityBodyMs[0] = 150.0;
+    own.velocityNedMs[1] = 150.0;
+    own.eulerRad[2] = 0.5 * kPi; // East
+    // Compute exact ECEF position and body->ECEF rotation for level eastbound flight
+    const double sl = std::sin(own.latitudeRad), cl = std::cos(own.latitudeRad);
+    const double so = std::sin(own.longitudeRad), co = std::cos(own.longitudeRad);
+    constexpr double kA = 6378137.0, kE2 = 0.00669437999014;
+    const double N = kA / std::sqrt(1.0 - kE2 * sl * sl);
+    own.positionEcef[0] = (N + own.altitudeMslM) * cl * co;
+    own.positionEcef[1] = (N + own.altitudeMslM) * cl * so;
+    own.positionEcef[2] = (N * (1.0 - kE2) + own.altitudeMslM) * sl;
+    // Body +x = East, Body +y = South (-North), Body +z = Down (-Up)
+    const double east[3] = {-so, co, 0.0};
+    const double south[3] = {sl * co, sl * so, -cl};
+    const double down[3] = {-cl * co, -cl * so, -sl};
+    for (int r = 0; r < 3; ++r) {
+        own.rotationBodyToEcef[3 * r + 0] = east[r];
+        own.rotationBodyToEcef[3 * r + 1] = south[r];
+        own.rotationBodyToEcef[3 * r + 2] = down[r];
+    }
+
+    const double tgtLatRad = (35.0 - 75000.0 / 6371000.0 / kDeg) * kDeg;
+    PayloadTask imgTask{};
+    imgTask.kind = TaskKind::Image;
+    imgTask.latitudeRad = tgtLatRad;
+    imgTask.longitudeRad = own.longitudeRad;
+    imgTask.resolutionM = 1.0;
+    REQUIRE(model->begin(imgTask, 0.0) == Reason::None);
+
+    Rng rng(1010);
+    model->step(0.1, own, scene, rng);
+
+    std::vector<PayloadValue> rep;
+    model->report(rep);
+    double actualNesz = std::numeric_limits<double>::quiet_NaN();
+    for (const auto& kv : rep) {
+        if (kv.name && std::string(kv.name) == "nesz") actualNesz = kv.value;
+    }
+    REQUIRE(std::isfinite(actualNesz));
+
+    // Compare against lossless neszDb (0 dB gas/rain/jam) at exact same geometry:
+    const double slT = std::sin(tgtLatRad), clT = std::cos(tgtLatRad);
+    const double NT = kA / std::sqrt(1.0 - kE2 * slT * slT);
+    const double tgtEcef[3] = {NT * clT * co, NT * clT * so, NT * (1.0 - kE2) * slT};
+    double los[3];
+    const double slantM = geom::lineOfSight(own, tgtEcef, los);
+    constexpr double kEffR = (4.0 / 3.0) * 6371000.0;
+    const double rOwn = kEffR + own.altitudeMslM;
+    const double rawSinG = (rOwn * rOwn - slantM * slantM - kEffR * kEffR) / (2.0 * kEffR * slantM);
+    const double incRad = std::acos(std::clamp(rawSinG, 0.05, 0.99));
+    const double losslessNesz = sar::neszDb(slantM, 150.0, incRad, 500.0, 36.0, 16.7e9, 1.0, 4.0, 5.0, 0.0);
+
+    // At 16.7 GHz over 75 km two-way (~150 km round-trip) below 3 km, ITU-R P.676 gas loss is ~4-8 dB!
+    const double gasDeltaDb = actualNesz - losslessNesz;
+    CHECK(gasDeltaDb > 3.0);
+    CHECK(gasDeltaDb < 12.0);
+    CHECK(ntia::p676Specific(16.7, 1.5) > ntia::p676Specific(9.6, 1.5) * 2.0);
+}
+
+TEST_CASE("Pass 10: GunModel immediately halts firing and sheds no rounds when ownship crashes or diverges",
+          "[physics][pass10][gun]") {
+    using namespace fsim::ms;
+
+    Card gunCard;
+    gunCard.id = "pass10-m61a1";
+    gunCard.family = Family::Gun;
+    auto setParam = [](Card& card, const char* k, double v, const char* unit) {
+        Parameter p{};
+        p.value = v;
+        p.unit = unit;
+        card.parameters[k] = std::move(p);
+    };
+    setParam(gunCard, "calibre_m", 0.020, "m");
+    setParam(gunCard, "rate_of_fire_rpm", 6000.0, "rpm");
+    setParam(gunCard, "muzzle_velocity_ms", 1050.0, "m/s");
+    setParam(gunCard, "projectile_kg", 0.100, "kg");
+    setParam(gunCard, "shed_mass_kg", 0.250, "kg");
+    setParam(gunCard, "capacity", 500.0, "rounds");
+
+    auto model = gun::makeGun(gunCard, 1);
+    REQUIRE(model != nullptr);
+
+    struct EmptyScene final : Scene {
+        sim::EnvironmentState env{};
+        std::vector<Emission> ems{};
+        double pathLossDb(std::uint32_t, double) const override { return 100.0; }
+        bool masked(std::uint32_t, double) const override { return false; }
+        double sigma(std::uint32_t, double, double, double&) const override { return 1.0; }
+        std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+        const std::vector<Emission>& emissions() const override { return ems; }
+        Role role(std::uint32_t) const override { return Role::Aircraft; }
+        const sim::EnvironmentState& environment() const override { return env; }
+    } scene;
+
+    sim::VehicleState own{};
+    Rng rng(1011);
+
+    PayloadTask fire{};
+    fire.kind = TaskKind::Fire;
+    fire.rounds = 0; // continuous burst
+    REQUIRE(model->begin(fire, 0.0) == Reason::None);
+
+    // Alive aircraft fires normally
+    model->step(0.05, own, scene, rng);
+    GunBurst burst{};
+    REQUIRE(model->takeBurst(burst));
+    CHECK(burst.rounds >= 5);
+    CHECK(model->takeShedKg() > 0.0);
+
+    // Ownship crashes -> gun MUST halt immediately with PayloadFailed and emit zero additional rounds!
+    own.crashed = true;
+    model->step(0.10, own, scene, rng);
+    CHECK(model->finished() == Reason::PayloadFailed);
+    CHECK(!model->takeBurst(burst));
+    CHECK(model->takeShedKg() == 0.0);
+
+    std::vector<PayloadValue> rep;
+    model->report(rep);
+    double remAfterCrash = -1.0, firingAfterCrash = -1.0;
+    for (const auto& kv : rep) {
+        if (kv.name && std::string(kv.name) == "rounds_remaining") remAfterCrash = kv.value;
+        if (kv.name && std::string(kv.name) == "firing") firingAfterCrash = kv.value;
+    }
+    CHECK(firingAfterCrash == 0.0);
+    // Subsequent ticks while crashed cannot drain any further ammunition
+    model->step(0.20, own, scene, rng);
+    CHECK(!model->takeBurst(burst));
+    rep.clear();
+    model->report(rep);
+    double remLater = -1.0;
+    for (const auto& kv : rep) {
+        if (kv.name && std::string(kv.name) == "rounds_remaining") remLater = kv.value;
+    }
+    CHECK(remLater == remAfterCrash);
+}
+
+TEST_CASE("Pass 10: Shared ICAO ISA troposphere+stratosphere helper matches Doc 7488 at 18 km and handles non-standard days",
+          "[physics][pass10][atmosphere]") {
+    sim::EnvironmentState isaEnv{};
+    isaEnv.temperatureSeaLevelK = 288.15;
+    isaEnv.pressureSeaLevelPa = 101325.0;
+
+    double t0 = 0, p0 = 0, rho0 = 0;
+    session::damage_detail::isaAtmosphereAtAltitude(0.0, isaEnv, t0, p0, rho0);
+    CHECK(t0 == Catch::Approx(288.15).margin(1e-6));
+    CHECK(p0 == Catch::Approx(101325.0).margin(1e-3));
+    CHECK(rho0 == Catch::Approx(1.225).margin(1e-4));
+
+    // Stratosphere at 18 km: ICAO Doc 7488 P = 7565.2 Pa, T = 216.65 K, rho = 0.12165 kg/m^3
+    // (Previously WorldDamage::applyDebrisSecondary froze pressure at ~22,632 Pa above 11 km — 3x error!)
+    double t18 = 0, p18 = 0, rho18 = 0;
+    session::damage_detail::isaAtmosphereAtAltitude(18000.0, isaEnv, t18, p18, rho18);
+    CHECK(t18 == Catch::Approx(216.65).margin(1e-6));
+    CHECK(p18 == Catch::Approx(7565.2).epsilon(0.01));
+    CHECK(rho18 == Catch::Approx(0.12165).epsilon(0.01));
+
+    // Non-standard hot/low-pressure vs cold/high-pressure density separation at 4000 m
+    sim::EnvironmentState hotEnv = isaEnv;
+    hotEnv.temperatureSeaLevelK = 318.15;
+    hotEnv.pressureSeaLevelPa = 96000.0;
+    sim::EnvironmentState coldEnv = isaEnv;
+    coldEnv.temperatureSeaLevelK = 258.15;
+    coldEnv.pressureSeaLevelPa = 104000.0;
+    double th = 0, ph = 0, rhoh = 0, tc = 0, pc = 0, rhoc = 0;
+    session::damage_detail::isaAtmosphereAtAltitude(4000.0, hotEnv, th, ph, rhoh);
+    session::damage_detail::isaAtmosphereAtAltitude(4000.0, coldEnv, tc, pc, rhoc);
+    CHECK(rhoh < rhoc * 0.85);
+
+    // Non-finite guard falls back cleanly to standard ISA
+    sim::EnvironmentState badEnv{};
+    badEnv.temperatureSeaLevelK = std::numeric_limits<double>::quiet_NaN();
+    badEnv.pressureSeaLevelPa = std::numeric_limits<double>::infinity();
+    double tb = 0, pb = 0, rhob = 0;
+    session::damage_detail::isaAtmosphereAtAltitude(std::numeric_limits<double>::quiet_NaN(), badEnv, tb, pb, rhob);
+    CHECK(tb == Catch::Approx(288.15).margin(1e-6));
+    CHECK(pb == Catch::Approx(101325.0).margin(1e-3));
+    CHECK(rhob == Catch::Approx(1.225).margin(1e-4));
 }

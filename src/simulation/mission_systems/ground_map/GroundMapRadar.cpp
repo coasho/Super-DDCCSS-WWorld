@@ -1,6 +1,7 @@
 #include "simulation/mission_systems/ground_map/GroundMapRadar.h"
 #include "simulation/mission_systems/ea/Jammer.h"
 #include "simulation/mission_systems/radar/Radar.h"
+#include "simulation/mission_systems/rf/Ntia.h"
 #include "simulation/mission_systems/rf/Rain.h"
 
 #include <algorithm>
@@ -17,6 +18,21 @@ constexpr double kDeg = kPi / 180.0;
 constexpr double kLight = 299792458.0;
 constexpr double kBoltzmannT0 = 1.380649e-23 * 290.0;
 constexpr double kEffEarthRadiusM = (4.0 / 3.0) * 6371000.0; // Standard 4/3-Earth RF refractivity (Doviak & Zrnic / Barton)
+
+/// Two-way ITU-R P.676 atmospheric O2 + H2O gaseous attenuation along a slant path via 2-point Gauss-Legendre quadrature.
+double twoWayGasAttenuationDb(double frequencyHz, double slantRangeM, double h1M, double h2M) noexcept {
+    if (!(frequencyHz > 0.0) || !(slantRangeM > 0.0)) return 0.0;
+    const double fGhz = std::clamp(frequencyHz * 1e-9, 0.1, 100.0);
+    const double loKm = std::max(0.0, std::min(h1M, h2M)) * 1e-3;
+    const double hiKm = std::max(0.0, std::max(h1M, h2M)) * 1e-3;
+    const double midKm = 0.5 * (loKm + hiKm);
+    const double halfKm = 0.5 * (hiKm - loKm);
+    constexpr double kInvSqrt3 = 0.57735026918962576451;
+    const double g1 = ntia::p676Specific(fGhz, midKm - kInvSqrt3 * halfKm);
+    const double g2 = ntia::p676Specific(fGhz, midKm + kInvSqrt3 * halfKm);
+    const double avgDbKm = 0.5 * (std::max(0.0, g1) + std::max(0.0, g2));
+    return 2.0 * avgDbKm * (slantRangeM * 1e-3);
+}
 
 void ecefToGeodetic(const double p[3], double& latRad, double& lonRad, double& heightM) noexcept {
     constexpr double a = 6378137.0;
@@ -198,8 +214,8 @@ public:
                 const double gamma = isSea ? gammaSea : gammaLand;
                 const double sigma0 = gamma * sinPsi;
 
-                // Two-way ITU-R P.838-3 X-band rain attenuation along portion of slant path below rainHeightM
-                double rainLossLin = 1.0;
+                // Two-way ITU-R P.676 gaseous absorption + ITU-R P.838-3 rain attenuation along slant path
+                double twoWayRainDb = 0.0;
                 if (rainRateMmH > 0.0) {
                     const double hLow = std::min(own.altitudeMslM, terrH);
                     const double hHigh = std::max(own.altitudeMslM, terrH);
@@ -212,17 +228,18 @@ public:
                     if (rainFrac > 0.0) {
                         const double gammaDbKm =
                             rf::rainSpecificDbPerKm(frequencyHz_ * 1e-9, rainRateMmH, std::fabs(rayElevRad), 0.25 * kPi);
-                        const double twoWayRainDb = 2.0 * gammaDbKm * (slantRangeM * 1e-3 * rainFrac);
-                        rainLossLin = std::pow(10.0, twoWayRainDb / 10.0);
+                        twoWayRainDb = 2.0 * gammaDbKm * (slantRangeM * 1e-3 * rainFrac);
                     }
                 }
+                const double twoWayGasDb = twoWayGasAttenuationDb(frequencyHz_, slantRangeM, own.altitudeMslM, terrH);
+                const double atmLossLin = std::pow(10.0, (twoWayRainDb + twoWayGasDb) / 10.0);
 
                 // Monostatic area-clutter radar equation (Skolnik / Barton):
                 // A_cell = R * theta_az * dR / cos(psi); sigma_cell = sigma0 * A_cell
                 const double cellAreaM2 = slantRangeM * beamwidthRad_ * rangeResM_ / cosPsi;
                 const double sigmaCellM2 = sigma0 * cellAreaM2;
                 const double prW = (powerW_ * gLin * gLin * lambda * lambda * sigmaCellM2) /
-                                   (std::pow(4.0 * kPi, 3) * std::pow(slantRangeM, 4) * lossSysLin * rainLossLin);
+                                   (std::pow(4.0 * kPi, 3) * std::pow(slantRangeM, 4) * lossSysLin * atmLossLin);
                 const double snrLin = (prW * dwellS_) / std::max(effNoiseEnergyJ, 1e-35);
                 if (snrLin < snrMinLin) continue;
 

@@ -71,6 +71,51 @@ double cloudLayerTransmittance(double cover01, double slabPathKm, double sinElAb
     return std::clamp(pClear + pCloud * tauThroughCloud, 0.0, 1.0);
 }
 
+// Exact ICAO Doc 7488 density ratio sigma(h) = rho(h, T0, P0) / 1.225 anchored to live EnvironmentState,
+// matching geom::densityRatio closely at ISA standard (288.15 K, 101325 Pa) while respecting hot/cold/pressure days.
+double envDensityRatio(double altitudeM, const sim::EnvironmentState& env) noexcept {
+    constexpr double kG0 = 9.80665;
+    constexpr double kR = 287.05287;
+    constexpr double kLapse = 0.0065;
+    constexpr double kTropM = 11000.0;
+    constexpr double kExp = kG0 / (kR * kLapse);
+    const double t0 = (std::isfinite(env.temperatureSeaLevelK) && env.temperatureSeaLevelK > 180.0 && env.temperatureSeaLevelK < 340.0)
+                          ? env.temperatureSeaLevelK
+                          : 288.15;
+    const double p0 = (std::isfinite(env.pressureSeaLevelPa) && env.pressureSeaLevelPa > 50000.0 && env.pressureSeaLevelPa < 120000.0)
+                          ? env.pressureSeaLevelPa
+                          : 101325.0;
+    const double h = std::clamp(std::isfinite(altitudeM) ? altitudeM : 0.0, -500.0, 45000.0);
+    const double tTrop = std::max(180.0, t0 - kLapse * kTropM);
+    double tempK = tTrop;
+    double pressPa = p0;
+    if (h <= kTropM) {
+        tempK = std::max(180.0, t0 - kLapse * h);
+        pressPa = p0 * std::pow(tempK / t0, kExp);
+    } else {
+        const double pTrop = p0 * std::pow(tTrop / t0, kExp);
+        pressPa = pTrop * std::exp(-kG0 * (h - kTropM) / (kR * tTrop));
+    }
+    return std::max(1e-5, (pressPa / (kR * tempK)) / 1.225);
+}
+
+// Analytical path-averaged density ratio along a slant path through an exponentially stratified atmosphere
+// (MODTRAN / Beer-Lambert stratified optical depth): logarithmic mean (s2 - s1) / ln(s2 / s1), with
+// cancellation-free Taylor limit 0.5*(s1+s2)*(1 - delta^2/12) as s1 -> s2 (exact identity for horizontal paths).
+double slantDensityRatio(double h1M, double h2M, const sim::EnvironmentState& env) noexcept {
+    const double s1 = envDensityRatio(h1M, env);
+    if (std::fabs(h2M - h1M) < 1e-3) return s1;
+    const double s2 = envDensityRatio(h2M, env);
+    const double sum = s1 + s2;
+    if (!(sum > 0.0)) return 0.0;
+    const double diff = s2 - s1;
+    const double delta = diff / sum;
+    if (std::fabs(delta) < 1e-3) {
+        return 0.5 * sum * (1.0 - (delta * delta) / 12.0);
+    }
+    return diff / std::log(s2 / s1);
+}
+
 // Marshall-Palmer nonlinear rain extinction (km^-1): beta_rain = 0.25 * R^0.63,
 // where normalized precipitation in [0, 1] maps to rain rate R in [0, 35] mm/h.
 double rainExtinctionKm(double precip01) noexcept {
@@ -876,7 +921,7 @@ double solarPathTransmittance(double sensorAltM, double sunSinElevation,
     if (highUm < 0.4) return 0.0; // Stratospheric ozone blocks solar UV-C completely (solar-blind band).
     const double sinEl = std::max(sunSinElevation, 0.03);
     const double airmass = std::min(1.0 / sinEl, 25.0);
-    const double rho = geom::densityRatio(sensorAltM);
+    const double rho = envDensityRatio(sensorAltM, env);
     const double midUm = 0.5 * (lowUm + highUm);
     const double kClear = (midUm <= 2.2) ? 0.14 : ((midUm <= 6.5) ? 0.18 : 0.22);
     double tau = std::exp(-std::min(kClear * airmass * rho, 40.0));
@@ -927,7 +972,7 @@ double atmosphericTransmittance(double rangeM, double hSensorM, double hTargetM,
     const double midUm = 0.5 * (lowUm + highUm);
     const double humidity = std::clamp(std::isfinite(env.humidity) ? env.humidity : 0.0, 0.0, 1.0);
     const double visKm = std::max(0.2, (std::isfinite(env.visibilityM) && env.visibilityM > 0.0) ? env.visibilityM * 1e-3 : 50.0);
-    const double rhoFactor = 0.5 * (geom::densityRatio(hSensorM) + geom::densityRatio(hTargetM));
+    const double rhoFactor = slantDensityRatio(hSensorM, hTargetM, env);
 
     // Kruse (1962) / Koschmieder visibility aerosol extinction at wavelength midUm (km^-1)
     const double q = (visKm > 50.0) ? 1.6 : ((visKm > 6.0) ? 1.3 : 0.585 * std::cbrt(visKm));

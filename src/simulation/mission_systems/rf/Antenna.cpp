@@ -102,6 +102,7 @@ Pattern::Pattern(const ApertureSpec& spec, double frequencyHz) : spec_(spec), wa
         ApertureSpec spec;
         double frequencyHz = 0.0;
         double peakDbi = 0.0, peak = 1.0, floor = 0.1, back = 0.01, taperEfficiency = 1.0;
+        double beamwidthH = kPi, beamwidthV = kPi, firstSidelobeH = -240.0, firstSidelobeV = -240.0;
         Table horizontal, vertical;
     };
     static std::mutex cacheMutex;
@@ -115,6 +116,10 @@ Pattern::Pattern(const ApertureSpec& spec, double frequencyHz) : spec_(spec), wa
                 floor_ = entry.floor;
                 back_ = entry.back;
                 taperEfficiency_ = entry.taperEfficiency;
+                beamwidthH_ = entry.beamwidthH;
+                beamwidthV_ = entry.beamwidthV;
+                firstSidelobeH_ = entry.firstSidelobeH;
+                firstSidelobeV_ = entry.firstSidelobeV;
                 horizontal_ = entry.horizontal;
                 vertical_ = entry.vertical;
                 return;
@@ -208,6 +213,27 @@ Pattern::Pattern(const ApertureSpec& spec, double frequencyHz) : spec_(spec), wa
                    : 10.0 * std::log10(4.0 * kPi * areaM2 * taperEfficiency_ * std::clamp(spec.efficiency, 1e-6, 1.0) /
                                        (wavelengthM_ * wavelengthM_));
     peak_ = std::pow(10.0, peakDbi_ / 10.0), floor_ = std::pow(10.0, spec.floorDbi / 10.0), back_ = std::pow(10.0, spec.backDbi / 10.0);
+    auto calcBeamwidth = [](const Table& t) noexcept {
+        const double half = 1.0 / std::sqrt(2.0);
+        for (std::size_t i = 1; i < t.field.size(); ++i)
+            if (t.field[i] < half) {
+                const double u0 = static_cast<double>(i - 1) * t.du;
+                const double u = u0 + t.du * (t.field[i - 1] - half) / (t.field[i - 1] - t.field[i]);
+                return 2.0 * std::asin(std::min(1.0, u / t.extentWavelengths));
+            }
+        return kPi;
+    };
+    auto calcFirstSidelobe = [](const Table& t) noexcept {
+        if (t.field.size() < 2) return -240.0;
+        std::size_t i = 1;
+        while (i + 1 < t.field.size() && t.field[i + 1] <= t.field[i]) ++i; // down the main lobe to its first null
+        while (i + 1 < t.field.size() && t.field[i + 1] >= t.field[i]) ++i; // up to the first side lobe
+        return 20.0 * std::log10(std::max(1e-12, t.field[i]));
+    };
+    beamwidthH_ = calcBeamwidth(horizontal_);
+    beamwidthV_ = (spec.shape == ApertureShape::Circular) ? beamwidthH_ : calcBeamwidth(vertical_);
+    firstSidelobeH_ = calcFirstSidelobe(horizontal_);
+    firstSidelobeV_ = (spec.shape == ApertureShape::Circular) ? firstSidelobeH_ : calcFirstSidelobe(vertical_);
     {
         std::lock_guard<std::mutex> lock(cacheMutex);
         bool exists = false;
@@ -215,7 +241,8 @@ Pattern::Pattern(const ApertureSpec& spec, double frequencyHz) : spec_(spec), wa
             if (patternCacheKeyEqual(entry.spec, entry.frequencyHz, spec, frequencyHz)) { exists = true; break; }
         }
         if (!exists && cache.size() < 256) {
-            cache.push_back(CachedPattern{spec, frequencyHz, peakDbi_, peak_, floor_, back_, taperEfficiency_, horizontal_, vertical_});
+            cache.push_back(CachedPattern{spec, frequencyHz, peakDbi_, peak_, floor_, back_, taperEfficiency_,
+                                          beamwidthH_, beamwidthV_, firstSidelobeH_, firstSidelobeV_, horizontal_, vertical_});
         }
     }
 }
@@ -259,30 +286,18 @@ double Pattern::gainDbi(const double d[3], double steerY, double steerZ) const n
         const double fv = vertical_.at(vertical_.extentWavelengths * (cz - steerZ));
         f2 = fh * fh * fv * fv;
     }
-    double g = std::pow(10.0, peakDbi_ / 10.0) * f2;
+    double g = peak_ * f2;
     if (spec_.electronic) g *= std::pow(cx, spec_.scanExponent);
-    g += std::pow(10.0, spec_.floorDbi / 10.0);
+    g += floor_;
     return 10.0 * std::log10(g);
 }
 
 double Pattern::beamwidthRad(bool vertical) const noexcept {
-    const Table& t = vertical ? vertical_ : horizontal_;
-    const double half = 1.0 / std::sqrt(2.0);
-    for (std::size_t i = 1; i < t.field.size(); ++i)
-        if (t.field[i] < half) {
-            const double u0 = static_cast<double>(i - 1) * t.du;
-            const double u = u0 + t.du * (t.field[i - 1] - half) / (t.field[i - 1] - t.field[i]);
-            return 2.0 * std::asin(std::min(1.0, u / t.extentWavelengths));
-        }
-    return kPi;
+    return vertical ? beamwidthV_ : beamwidthH_;
 }
 
 double Pattern::firstSidelobeDb(bool vertical) const noexcept {
-    const Table& t = vertical ? vertical_ : horizontal_;
-    std::size_t i = 1;
-    while (i + 1 < t.field.size() && t.field[i + 1] <= t.field[i]) ++i; // down the main lobe to its first null
-    while (i + 1 < t.field.size() && t.field[i + 1] >= t.field[i]) ++i; // up to the first side lobe
-    return 20.0 * std::log10(std::max(1e-12, t.field[i]));
+    return vertical ? firstSidelobeV_ : firstSidelobeH_;
 }
 
 } // namespace fsim::ms::rf

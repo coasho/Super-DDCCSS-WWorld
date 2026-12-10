@@ -470,7 +470,9 @@ void World::stepVehicleCollisions(double dt) {
             else e->refuelProbePos01 += std::copysign(stepMax, delta);
         }
         if (e->refuelProbePos01 > 0.01 && !st.onGround && st.airspeedTrueMs > 30.0) {
-            const double rho = 1.225 * ms::geom::densityRatio(std::max(st.altitudeMslM, 0.0));
+            double ambK = 288.15, ambPa = 101325.0, rho = 1.225;
+            isaAtmosphereAtAltitude(st.altitudeMslM, environment_, ambK, ambPa, rho);
+            (void)ambK; (void)ambPa;
             const double qBar = 0.5 * rho * st.airspeedTrueMs * st.airspeedTrueMs;
             // Protruding nose refueling probe ~0.085 m^2 drag area; flush dorsal UARRSI slipway door ~0.025 m^2
             const double cdS = (hw->kind == ms::refuel::ReceptacleKind::ProbeAndDrogue) ? 0.085 : 0.025;
@@ -624,7 +626,9 @@ void World::stepVehicleCollisions(double dt) {
                         const auto* recHw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
                         const double b = (recHw && recHw->wingspanM > 4.0) ? recHw->wingspanM : 11.0;
                         const double wingAreaM2 = std::clamp(b * b / 4.2, 12.0, 220.0);
-                        const double rho = 1.225 * ms::geom::densityRatio(std::max(rSt.altitudeMslM, 0.0));
+                        double ambK = 288.15, ambPa = 101325.0, rho = 1.225;
+                        isaAtmosphereAtAltitude(rSt.altitudeMslM, environment_, ambK, ambPa, rho);
+                        (void)ambK; (void)ambPa;
                         const double qBar = 0.5 * rho * rSt.airspeedTrueMs * rSt.airspeedTrueMs;
                         const double deltaAlphaTip = std::clamp(netRollGrad * (0.5 * b) / rSt.airspeedTrueMs, -0.09, 0.09);
                         const double rollMomentNm = 0.25 * qBar * wingAreaM2 * b * 1.45 * deltaAlphaTip;
@@ -743,8 +747,10 @@ void World::stepVehicleCollisions(double dt) {
                         ph.holeAreaM2 = imp.isBoomStrike ? 0.04 : 0.015;
                         ph.impulsePas = std::clamp(imp.closingSpeedMs * 650.0, 400.0, 4500.0);
                         dImp.panels.push_back(ph);
-                        const double impactEnergyJ = std::clamp(0.5 * 140.0 * imp.closingSpeedMs * imp.closingSpeedMs, 180.0, 4500.0);
-                        (void)recE.damage->apply(dImp, impactEnergyJ, recE.damageRng);
+                        double ambK = 288.15, ambPa = 101325.0, ambRho = 1.225;
+                        isaAtmosphereAtAltitude(rSt.altitudeMslM, environment_, ambK, ambPa, ambRho);
+                        (void)ambK; (void)ambRho;
+                        (void)recE.damage->apply(dImp, ambPa, recE.damageRng);
                     }
                     if (recE.destruction.tier < ms::damage::DestructionTier::Damaged) {
                         recE.destruction.tier = ms::damage::DestructionTier::Damaged;
@@ -924,7 +930,9 @@ void World::stepVehicleCollisions(double dt) {
 
             auto& model = pool_->vehicle(s);
             const double massKg = std::max(model.energy().massKg, 20.0);
-            const double rho = 1.225 * ms::geom::densityRatio(std::max(st1.altitudeMslM, 0.0));
+            double ambK = 288.15, ambPa = 101325.0, rho = 1.225;
+            isaAtmosphereAtAltitude(st1.altitudeMslM, environment_, ambK, ambPa, rho);
+            (void)ambK; (void)ambPa;
             const double kDrag = (0.5 * rho * cdsM2) / massKg; // 1/m
 
             const V3 v0Ned{st0.velocityNedMs[0], st0.velocityNedMs[1], st0.velocityNedMs[2]};

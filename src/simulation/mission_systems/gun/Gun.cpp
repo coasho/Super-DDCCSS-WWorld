@@ -62,7 +62,17 @@ public:
         return std::numeric_limits<double>::quiet_NaN();
     }
 
-    void step(double now, const sim::VehicleState& /*own*/, const Scene& /*scene*/, Rng& /*rng*/) override {
+    void step(double now, const sim::VehicleState& own, const Scene& /*scene*/, Rng& /*rng*/) override {
+        if (own.crashed || own.diverged) {
+            if (firing_) {
+                firing_ = false;
+                burstTarget_ = 0;
+                roundAccumulator_ = 0.0;
+                finishedReason_ = Reason::PayloadFailed;
+            }
+            lastStepS_ = now;
+            return;
+        }
         if (!firing_) {
             lastStepS_ = now;
             return;

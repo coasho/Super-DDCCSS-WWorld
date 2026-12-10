@@ -69,6 +69,8 @@ private:
     double peakDbi_ = 0.0;
     double peak_ = 1.0, floor_ = 0.1, back_ = 0.01; ///< linear, cached
     double taperEfficiency_ = 1.0;
+    double beamwidthH_ = 3.14159265358979323846, beamwidthV_ = 3.14159265358979323846; ///< cached broadside HPBW (rad)
+    double firstSidelobeH_ = -240.0, firstSidelobeV_ = -240.0;                         ///< cached first sidelobe (dB)
     Table horizontal_, vertical_;     ///< a circle's single radial table is `horizontal_`
 };
 

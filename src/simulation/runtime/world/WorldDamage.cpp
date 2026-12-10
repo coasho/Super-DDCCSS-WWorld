@@ -1146,8 +1146,9 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
             debrisField_.activeCount() == 0) return;
         double bLat = 0.0, bLon = 0.0, bAltM = 0.0;
         ms::damage::geodetic(b.at, bLat, bLon, bAltM);
-        const double ambK = std::max(216.65, environment_.temperatureSeaLevelK - 0.0065 * std::max(bAltM, 0.0));
-        const double ambPa = environment_.pressureSeaLevelPa * std::pow(ambK / environment_.temperatureSeaLevelK, 5.25588);
+        double ambK = 288.15, ambPa = 101325.0, ambRho = 1.225;
+        isaAtmosphereAtAltitude(bAltM, environment_, ambK, ambPa, ambRho);
+        (void)ambRho;
         DebrisSecondaryDetonationInput sec;
         sec.positionEcef[0] = b.at.x; sec.positionEcef[1] = b.at.y; sec.positionEcef[2] = b.at.z;
         sec.tntKg = warhead->tntKg;

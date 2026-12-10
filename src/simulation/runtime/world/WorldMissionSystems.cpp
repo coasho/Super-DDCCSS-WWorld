@@ -1991,6 +1991,7 @@ void World::stepGunProjectiles(double dt) {
         if (bursts.empty()) continue;
 
         const sim::VehicleState& st = states[s];
+        if (st.crashed || st.diverged) continue;
         double carrierVel[3];
         ms::geom::velocityEcef(st, carrierVel);
         constexpr double kMuzzleOffsetM = 2.5;

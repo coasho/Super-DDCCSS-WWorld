@@ -1,5 +1,6 @@
 #include "simulation/mission_systems/sar/SarRadar.h"
 #include "simulation/mission_systems/ea/Jammer.h"
+#include "simulation/mission_systems/rf/Ntia.h"
 #include "simulation/mission_systems/rf/Rain.h"
 
 #include <algorithm>
@@ -17,6 +18,21 @@ constexpr double kLight = 299792458.0;
 constexpr double kBoltzmannT0 = 1.380649e-23 * 290.0;
 constexpr double kEarthA = 6378137.0;
 constexpr double kEarthE2 = 0.00669437999014;
+
+/// Two-way ITU-R P.676 atmospheric O2 + H2O gaseous attenuation along a slant path via 2-point Gauss-Legendre quadrature.
+double twoWayGasAttenuationDb(double frequencyHz, double slantRangeM, double h1M, double h2M) noexcept {
+    if (!(frequencyHz > 0.0) || !(slantRangeM > 0.0)) return 0.0;
+    const double fGhz = std::clamp(frequencyHz * 1e-9, 0.1, 100.0);
+    const double loKm = std::max(0.0, std::min(h1M, h2M)) * 1e-3;
+    const double hiKm = std::max(0.0, std::max(h1M, h2M)) * 1e-3;
+    const double midKm = 0.5 * (loKm + hiKm);
+    const double halfKm = 0.5 * (hiKm - loKm);
+    constexpr double kInvSqrt3 = 0.57735026918962576451;
+    const double g1 = ntia::p676Specific(fGhz, midKm - kInvSqrt3 * halfKm);
+    const double g2 = ntia::p676Specific(fGhz, midKm + kInvSqrt3 * halfKm);
+    const double avgDbKm = 0.5 * (std::max(0.0, g1) + std::max(0.0, g2));
+    return 2.0 * avgDbKm * (slantRangeM * 1e-3);
+}
 
 void geodeticToEcef(double latRad, double lonRad, double heightM, double out[3]) noexcept {
     const double sl = std::sin(latRad), cl = std::cos(latRad);
@@ -219,8 +235,12 @@ public:
             }
         }
 
+        // Two-way ITU-R P.676 atmospheric O2/H2O gaseous absorption along the slant path
+        const double gasTwoWayDb = twoWayGasAttenuationDb(frequencyHz_, slantRangeM, own.altitudeMslM, targetH);
+
         lastNeszDb_ = neszDb(slantRangeM, speedMs, incidenceRad, avgPowerW_, antennaGainDbi_,
-                             frequencyHz_, resolutionM_, noiseFigureDb_, systemLossDb_, lastJamDegDb_ + rainTwoWayDb);
+                             frequencyHz_, resolutionM_, noiseFigureDb_, systemLossDb_,
+                             lastJamDegDb_ + rainTwoWayDb + gasTwoWayDb);
         accumIntS_ += dt;
 
         if (accumIntS_ + 1e-9 >= requiredIntS_) {
