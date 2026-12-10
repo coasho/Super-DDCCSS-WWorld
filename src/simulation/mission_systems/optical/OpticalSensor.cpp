@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <ctime>
+#include <cstdint>
 #include <limits>
 #include <vector>
 
@@ -45,6 +45,61 @@ double cloudSlabFraction(double h1, double h2, double cloudBaseM, double cloudTo
     const double ovHi = std::min(hi, cloudTopM);
     if (!(ovHi > ovLo)) return 0.0;
     return std::clamp((ovHi - ovLo) / (hi - lo), 0.0, 1.0);
+}
+
+// Mie liquid-water stratus/cumulus cloud extinction coefficient (km^-1 at LWC~0.25 g/m^3, r_e~9 um):
+//   - UV/Vis/1.064 um NIR: geometric optics Q_ext ~ 2.0 -> ~28 km^-1 (blocks laser designators strongly)
+//   - 3-5 um MWIR: Mie + water absorption transition -> ~16 km^-1
+//   - 8-12 um LWIR: longer wavelength r_e/lambda ~ 1 -> ~9.5 km^-1 (better haze/thin-cloud penetration)
+double cloudExtinctionKm(double midUm) noexcept {
+    if (midUm <= 2.2) return 28.0;
+    if (midUm <= 6.5) return 16.0;
+    return 9.5;
+}
+
+// Lund & Shanklin (1973) slant-path Cloud-Free Line-of-Sight (CFLOS) + Mie liquid-water cloud transmittance.
+// Discrete cloud gaps persist for FEW/SCT/BKN cover (< 0.85) and close completely into a continuous
+// stratus deck at OVC (>= 0.85), where pure Mie Beer-Lambert extinction exp(-beta(lambda) * L_slab) governs.
+double cloudLayerTransmittance(double cover01, double slabPathKm, double sinElAbs, double midUm) noexcept {
+    if (!(cover01 > 0.0) || !(slabPathKm > 0.0)) return 1.0;
+    const double c = std::clamp(cover01, 0.0, 1.0);
+    const double cGap = std::clamp(c / 0.85, 0.0, 1.0);
+    const double slantExp = std::clamp(1.0 / std::max(sinElAbs, 0.25), 1.0, 3.5);
+    const double pClear = std::pow(1.0 - cGap, slantExp);
+    const double pCloud = 1.0 - pClear;
+    const double tauThroughCloud = std::exp(-std::min(cloudExtinctionKm(midUm) * slabPathKm, 80.0));
+    return std::clamp(pClear + pCloud * tauThroughCloud, 0.0, 1.0);
+}
+
+// Marshall-Palmer nonlinear rain extinction (km^-1): beta_rain = 0.25 * R^0.63,
+// where normalized precipitation in [0, 1] maps to rain rate R in [0, 35] mm/h.
+double rainExtinctionKm(double precip01) noexcept {
+    if (!(precip01 > 0.0)) return 0.0;
+    const double rainRateMmH = 35.0 * std::clamp(precip01, 0.0, 1.0);
+    return 0.25 * std::pow(rainRateMmH, 0.63);
+}
+
+// Shared fast solar glare evaluation from precomputed sun direction and upward path transmittance.
+double solarGlareFromPrecomputed(const double losEcef[3], const double sunDir[3], double tauSun,
+                                 double lowUm, double highUm) noexcept {
+    if (!(tauSun > 1e-6)) return 1.0;
+    const double cosSep = std::clamp(geom::dot3(losEcef, sunDir), -1.0, 1.0);
+    constexpr double kMaxGlareRad = 18.0 * kDeg;
+    if (cosSep <= std::cos(kMaxGlareRad)) return 1.0;
+    const double sepRad = std::acos(cosSep);
+    const double midUm = 0.5 * (lowUm + highUm);
+    // Solar 5778 K blackbody radiance drops steeply into LWIR (8-12 um) relative to EO/NIR/MWIR.
+    const double bandWeight = (midUm <= 2.2) ? 1.5 : ((midUm <= 6.5) ? 1.0 : 0.14);
+    // Multi-component optical PSF: solar disc (~0.6 deg) + dome stray light (~2.8 deg) + Mie aureole (~6.5 deg).
+    const double xDisc = sepRad / (0.60 * kDeg);
+    const double xDome = sepRad / (2.80 * kDeg);
+    const double xAureole = sepRad / (6.50 * kDeg);
+    const double smoothEdge = std::clamp((kMaxGlareRad - sepRad) / (3.0 * kDeg), 0.0, 1.0);
+    const double glare = tauSun * bandWeight * smoothEdge *
+                         (14000.0 * std::exp(-0.5 * xDisc * xDisc) +
+                          180.0 * std::exp(-0.5 * xDome * xDome) +
+                          14.0 * std::exp(-0.5 * xAureole * xAureole));
+    return 1.0 + std::max(0.0, glare);
 }
 
 // Generic MWIR IRST fallback used only when a synthetic card omits parameters;
@@ -230,6 +285,9 @@ public:
             cueActive_ = false;
             laserActive_ = false;
             laserRanged_ = false;
+            hasLaserSpot_ = false;
+            activeSpot_ = LaserSpot{};
+            lastLaserRangeM_ = std::numeric_limits<double>::quiet_NaN();
             finished_ = Reason::ContactLost;
         }
     }
@@ -243,11 +301,18 @@ public:
             cueActive_ = false;
             laserActive_ = false;
             laserRanged_ = false;
+            hasLaserSpot_ = false;
+            activeSpot_ = LaserSpot{};
+            lastLaserRangeM_ = std::numeric_limits<double>::quiet_NaN();
             finished_ = Reason::GoalReached;
         }
 
         const bool activeLook = continuous_ || mode_ == Mode::Search || mode_ == Mode::Track;
         if (!activeLook) {
+            laserActive_ = false;
+            laserRanged_ = false;
+            hasLaserSpot_ = false;
+            activeSpot_ = LaserSpot{};
             held_.erase(std::remove_if(held_.begin(), held_.end(),
                                        [&](const Held& h) { return now - h.contact.timeS > memoryS_; }),
                         held_.end());
@@ -263,8 +328,22 @@ public:
         geom::velocityEcef(own, ownVelEcef);
         const std::uint32_t ownId = scene.ownEntity();
 
+        // Hoist astronomical Sun ephemeris & upward solar path transmittance once per sensor step.
+        double sunDirStep[3] = {};
+        double tauSunStep = 0.0;
+        if (!uvOnly_ && std::isfinite(env.epochUtcSeconds) && env.epochUtcSeconds > 0.0) {
+            const double utcNow = env.epochUtcSeconds + (std::isfinite(now) ? now : 0.0);
+            if (sunDirectionEcef(utcNow, sunDirStep)) {
+                const double sunSinEl = geom::dot3(sunDirStep, ownUp);
+                if (sunSinEl > -0.02) {
+                    tauSunStep = solarPathTransmittance(own.altitudeMslM, sunSinEl, bandMinUm_, bandMaxUm_, env);
+                }
+            }
+        }
+
         laserRanged_ = false;
         hasLaserSpot_ = false;
+        activeSpot_ = LaserSpot{};
         laserActive_ = (mode_ == Mode::Track && laserCapable_);
         bool trackedSeenThisStep = false;
 
@@ -331,7 +410,9 @@ public:
             const double irradiance = intensityWSr * tau / (rangeM * rangeM);
             // Look-down against warm Earth background and solar glare near the Sun increase effective NEI.
             const bool lookDown = geom::dot3(los, ownUp) < -0.02;
-            const double sunGlare = solarGlareNoiseFactor(los, ownUp, own.altitudeMslM, bandMinUm_, bandMaxUm_, env, now);
+            const double sunGlare = (tauSunStep > 1e-6)
+                                        ? solarGlareFromPrecomputed(los, sunDirStep, tauSunStep, bandMinUm_, bandMaxUm_)
+                                        : 1.0;
             const double neiEff = neiWm2_ * (lookDown ? lookdownFactor_ : 1.0) * sunGlare;
             const double snr = irradiance / std::max(neiEff, 1e-24);
             if (!(snr >= 1.0)) return;
@@ -673,41 +754,57 @@ double kineticSkinTemperatureK(double ambientK, double mach, double recoveryFact
 }
 
 double weatherOpticalTransmittance(double rangeM, double hSensorM, double hTargetM,
-                                   const sim::EnvironmentState& env) noexcept {
+                                   const sim::EnvironmentState& env,
+                                   double lowUm, double highUm) noexcept {
     if (!std::isfinite(rangeM) || !(rangeM > 0.0)) return 1.0;
     const double cover = std::clamp(std::isfinite(env.cloudCover) ? env.cloudCover : 0.0, 0.0, 1.0);
     const double precip = std::clamp(std::isfinite(env.precipitation) ? env.precipitation : 0.0, 0.0, 1.0);
     if (cover <= 0.0 && precip <= 0.0) return 1.0;
 
     const double rKm = rangeM * 1e-3;
+    const double midUm = (std::isfinite(lowUm) && std::isfinite(highUm) && highUm >= lowUm && lowUm > 0.0)
+                             ? 0.5 * (lowUm + highUm)
+                             : 4.0;
     const double cloudBase = std::isfinite(env.cloudBaseM) ? env.cloudBaseM : 2000.0;
-    double alphaKm = 0.0;
+    const double sinElAbs = std::clamp(std::abs(hTargetM - hSensorM) / std::max(rangeM, 1.0), 0.0, 1.0);
+    double tau = 1.0;
     if (cover > 0.0) {
         const double frac = cloudSlabFraction(hSensorM, hTargetM, cloudBase, cloudBase + 1500.0);
-        alphaKm += cover * frac * 12.0;
+        tau *= cloudLayerTransmittance(cover, frac * rKm, sinElAbs, midUm);
     }
     if (precip > 0.0) {
         const double wetFrac = cloudSlabFraction(hSensorM, hTargetM, -500.0, cloudBase + 1500.0);
-        alphaKm += precip * wetFrac * 2.5;
+        tau *= std::exp(-std::min(wetFrac * rainExtinctionKm(precip) * rKm, 80.0));
     }
-    if (alphaKm <= 0.0) return 1.0;
-    return std::exp(-std::min(alphaKm * rKm, 80.0));
+    return std::clamp(tau, 0.0, 1.0);
 }
 
 bool sunDirectionEcef(double utcEpochSeconds, double outDir[3]) noexcept {
     if (!outDir || !std::isfinite(utcEpochSeconds) || !(utcEpochSeconds > 0.0)) return false;
-    const std::time_t t = static_cast<std::time_t>(utcEpochSeconds);
-    std::tm utc{};
-#ifdef _WIN32
-    if (gmtime_s(&utc, &t) != 0) return false;
-#else
-    if (!gmtime_r(&t, &utc)) return false;
-#endif
-    const int dayOfYear = utc.tm_yday + 1;
-    const double fracSec = utcEpochSeconds - std::floor(utcEpochSeconds);
-    const double utcHours = static_cast<double>(utc.tm_hour) +
-                            static_cast<double>(utc.tm_min) / 60.0 +
-                            (static_cast<double>(utc.tm_sec) + fracSec) / 3600.0;
+    // Lock-free O(1) Howard Hinnant Gregorian civil-from-days calendar decomposition (exact match to gmtime).
+    const double secFloor = std::floor(utcEpochSeconds);
+    const std::int64_t totalSec = static_cast<std::int64_t>(secFloor);
+    std::int64_t days = totalSec / 86400;
+    std::int64_t secOfDay = totalSec % 86400;
+    if (secOfDay < 0) {
+        secOfDay += 86400;
+        --days;
+    }
+    const std::int64_t z = days + 719468;
+    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const std::int64_t doe = z - era * 146097;
+    const std::int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const std::int64_t y = yoe + era * 400;
+    const std::int64_t doyMar = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const std::int64_t mp = (5 * doyMar + 2) / 153;
+    const std::int64_t m = mp + (mp < 10 ? 3 : -9);
+    const std::int64_t civilYear = y + (m <= 2 ? 1 : 0);
+    const bool isLeap = (civilYear % 4 == 0 && (civilYear % 100 != 0 || civilYear % 400 == 0));
+    const int dayOfYear = (doyMar < 306)
+                              ? static_cast<int>(doyMar + (isLeap ? 61 : 60))
+                              : static_cast<int>(doyMar - 305);
+    const double fracSec = utcEpochSeconds - secFloor;
+    const double utcHours = (static_cast<double>(secOfDay) + fracSec) / 3600.0;
     const double decl = 23.44 * kDeg * std::sin(2.0 * kPi * (284.0 + static_cast<double>(dayOfYear)) / 365.0);
     const double subsolarLon = (180.0 - 15.0 * utcHours) * kDeg;
     outDir[0] = std::cos(decl) * std::cos(subsolarLon);
@@ -736,12 +833,12 @@ double solarPathTransmittance(double sensorAltM, double sunSinElevation,
     if (cover > 0.0 && sensorAltM < cloudTop) {
         const double verticalCloudM = cloudTop - std::max(sensorAltM, cloudBase);
         const double slantCloudKm = (verticalCloudM * 1e-3) / std::max(sinEl, 0.08);
-        tau *= std::exp(-std::min(cover * 12.0 * slantCloudKm, 80.0));
+        tau *= cloudLayerTransmittance(cover, slantCloudKm, sinEl, midUm);
     }
     if (precip > 0.0 && sensorAltM < cloudTop) {
         const double verticalWetM = cloudTop - std::max(sensorAltM, -500.0);
         const double slantWetKm = (verticalWetM * 1e-3) / std::max(sinEl, 0.08);
-        tau *= std::exp(-std::min(precip * 2.5 * slantWetKm, 80.0));
+        tau *= std::exp(-std::min(rainExtinctionKm(precip) * slantWetKm, 80.0));
     }
     return std::clamp(tau, 0.0, 1.0);
 }
@@ -762,23 +859,7 @@ double solarGlareNoiseFactor(const double losEcef[3], const double sensorUpEcef[
     if (cosSep <= std::cos(kMaxGlareRad)) return 1.0;
 
     const double tauSun = solarPathTransmittance(sensorAltM, sunSinEl, lowUm, highUm, env);
-    if (!(tauSun > 1e-6)) return 1.0;
-
-    const double sepRad = std::acos(cosSep);
-    const double midUm = 0.5 * (lowUm + highUm);
-    // Solar 5778 K blackbody radiance drops steeply into LWIR (8-12 um) relative to EO/MWIR.
-    const double bandWeight = (midUm <= 2.2) ? 1.5 : ((midUm <= 6.5) ? 1.0 : 0.14);
-
-    // Double-Gaussian optical PSF: direct solar disc (~0.6 deg blur) + lens/dome stray light (~2.8 deg) + Mie aureole (~6.5 deg).
-    const double xDisc = sepRad / (0.60 * kDeg);
-    const double xDome = sepRad / (2.80 * kDeg);
-    const double xAureole = sepRad / (6.50 * kDeg);
-    const double smoothEdge = std::clamp((kMaxGlareRad - sepRad) / (3.0 * kDeg), 0.0, 1.0);
-    const double glare = tauSun * bandWeight * smoothEdge *
-                         (14000.0 * std::exp(-0.5 * xDisc * xDisc) +
-                          180.0 * std::exp(-0.5 * xDome * xDome) +
-                          14.0 * std::exp(-0.5 * xAureole * xAureole));
-    return 1.0 + std::max(0.0, glare);
+    return solarGlareFromPrecomputed(losEcef, sunDir, tauSun, lowUm, highUm);
 }
 
 double atmosphericTransmittance(double rangeM, double hSensorM, double hTargetM,
@@ -811,26 +892,25 @@ double atmosphericTransmittance(double rangeM, double hSensorM, double hTargetM,
         alphaClearKm = (0.070 + 0.130 * humidity + 0.12 * alphaVisKm) * rhoFactor;
     }
 
-    // Cloud-layer optical extinction (cloudBaseM to cloudBaseM + 1500 m)
-    double alphaCloudKm = 0.0;
+    double tau = std::exp(-std::min(alphaClearKm * rKm, 80.0));
+
+    // Lund & Shanklin CFLOS + Mie wavelength-dependent cloud transmittance & Marshall-Palmer rain extinction.
     const double cover = std::clamp(std::isfinite(env.cloudCover) ? env.cloudCover : 0.0, 0.0, 1.0);
     if (cover > 0.0) {
         const double cloudBase = std::isfinite(env.cloudBaseM) ? env.cloudBaseM : 2000.0;
         const double frac = cloudSlabFraction(hSensorM, hTargetM, cloudBase, cloudBase + 1500.0);
-        alphaCloudKm = cover * frac * 12.0; // Dense liquid-water cloud extinction (~12 km^-1 at overcast)
+        const double sinElAbs = std::clamp(std::abs(hTargetM - hSensorM) / std::max(rangeM, 1.0), 0.0, 1.0);
+        tau *= cloudLayerTransmittance(cover, frac * rKm, sinElAbs, midUm);
     }
 
-    // Precipitation extinction below cloud top
-    double alphaPrecipKm = 0.0;
     const double precip = std::clamp(std::isfinite(env.precipitation) ? env.precipitation : 0.0, 0.0, 1.0);
     if (precip > 0.0) {
         const double wetTop = (std::isfinite(env.cloudBaseM) ? env.cloudBaseM : 2000.0) + 1500.0;
         const double wetFrac = cloudSlabFraction(hSensorM, hTargetM, -500.0, wetTop);
-        alphaPrecipKm = precip * wetFrac * 2.5;
+        tau *= std::exp(-std::min(wetFrac * rainExtinctionKm(precip) * rKm, 80.0));
     }
 
-    const double tau = (alphaClearKm + alphaCloudKm + alphaPrecipKm) * rKm;
-    return std::exp(-std::min(tau, 80.0));
+    return std::clamp(tau, 0.0, 1.0);
 }
 
 double targetRadiantIntensityWSr(const sim::VehicleState& target, Role role, bool weaponBurning,

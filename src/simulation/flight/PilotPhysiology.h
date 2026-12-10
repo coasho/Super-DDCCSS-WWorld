@@ -1,8 +1,9 @@
 #pragma once
 
 // Physiological pilot G-tolerance, anti-G straining maneuver (AGSM) fatigue,
-// greyout / blackout / redout, and G-induced Loss of Consciousness (G-LOC) model
-// aligned with Stoll (1956), Burton (1988), and Whinnery centrifuge human-tolerance curves.
+// push-pull baroreceptor effect (Banks 1994/1995), greyout / blackout / redout,
+// and G-induced Loss of Consciousness (G-LOC) absolute + relative incapacitation
+// aligned with Stoll (1956), Burton (1988), and Whinnery USAF centrifuge curves.
 
 #include <cstdint>
 
@@ -19,8 +20,9 @@ struct PilotPhysiologySpec {
     double staminaRecoveryPerS = 0.075; ///< AGSM recovery rate when |Gz| <= 2.5 G (1/s)
     double perfusionReserveS = 5.5;     ///< Cerebral oxygen reserve time constant at excess +Gz (s)
     double recoveryPerfusionPerS = 0.38;///< Retinal/cerebral reperfusion rate once Gz drops below tolerance (1/s)
-    double glocIncapacitationS = 11.5;  ///< Mean absolute unconsciousness window after G relaxes (s)
-    double glocRecoveryRampS = 4.0;     ///< Post-GLOC relative incapacitation / confusion recovery ramp (s)
+    double glocIncapacitationS = 12.5;  ///< Mean absolute unconsciousness window after G relaxes (Whinnery: ~12-14 s)
+    double glocRecoveryRampS = 12.0;    ///< Post-GLOC relative incapacitation / cognitive confusion window (Whinnery: ~12-15 s)
+    double pushPullMaxPenaltyG = 1.8;   ///< Max +Gz tolerance drop after preceding 0 G / -Gz push (Banks 1994/1995: 1-2 G)
 };
 
 /// Live physiological telemetry of the pilot.
@@ -61,6 +63,7 @@ private:
     double prevLoadFactorG_ = 1.0;
     double recoveryRampRemainingS_ = 0.0;
     double negReserve_ = 1.0;
+    double pushPullDebtG_ = 0.0;
     double glocDurationJitterS_ = 0.0;
 };
 

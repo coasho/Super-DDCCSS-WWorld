@@ -2455,9 +2455,16 @@ class LiveSimulation:
             if end_state == "in_flight":
                 bucket["in_flight"] += 1
             is_hit = False
+            holding_id = int(getattr(w, "holding", 0))
+            miss_m = float(getattr(w, "miss_m", float("nan")))
             if int(getattr(w, "id", 0)) in damaged_weapons:
                 is_hit = True
-            elif end_state in ("detonated", "hit", "proximity_detonation") and int(getattr(w, "holding", 0)) < 0x70000000:
+            elif (
+                end_state in ("detonated", "hit", "proximity_detonation")
+                and 0 < holding_id < 0x70000000
+                and math.isfinite(miss_m)
+                and miss_m <= 50.0
+            ):
                 is_hit = True
             if is_hit:
                 hits += 1

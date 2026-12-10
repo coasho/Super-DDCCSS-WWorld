@@ -113,6 +113,7 @@ class TestAcmiExport(unittest.TestCase):
         self.assertEqual(ep.red_total, 1)
         self.assertGreaterEqual(ep.weapons_released, 1, msg="F-16C should release GBU-12 once F-35A EOTS lases target")
         self.assertGreaterEqual(ep.weapon_hits, 1, msg="GBU-12 should genuinely guide onto F-35A Buddy Laser spot and hit")
+        self.assertEqual(ep.red_alive, 0, msg="red-patriot-1 must actually be destroyed by Buddy-Lased GBU-12, not missed")
 
 
 if __name__ == "__main__":

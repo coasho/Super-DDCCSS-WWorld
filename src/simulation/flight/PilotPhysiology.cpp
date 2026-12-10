@@ -11,15 +11,16 @@ void PilotPhysiology::configure(bool manned, bool hasGSuit, std::uint64_t seed) 
         spec_.gSuitBonusG = 0.0;
         spec_.agsmMaxBonusG = 0.8;
     }
-    // Small deterministic individual physiological variance (+/- 1.2 s around 11.5 s Whinnery mean)
+    // Small deterministic individual physiological variance (+/- 1.5 s around 12.5 s Whinnery mean)
     const double u = static_cast<double>(seed % 1000ull) / 999.0; // [0, 1]
-    glocDurationJitterS_ = (u * 2.0 - 1.0) * 1.2;
+    glocDurationJitterS_ = (u * 2.0 - 1.0) * 1.5;
     state_ = PilotPhysiologyState{};
     state_.manned = manned;
     state_.effectiveToleranceG = spec_.restingToleranceG + spec_.gSuitBonusG + spec_.agsmMaxBonusG;
     prevLoadFactorG_ = 1.0;
     recoveryRampRemainingS_ = 0.0;
     negReserve_ = 1.0;
+    pushPullDebtG_ = 0.0;
 }
 
 void PilotPhysiology::reset() noexcept {
@@ -30,6 +31,7 @@ void PilotPhysiology::reset() noexcept {
     prevLoadFactorG_ = 1.0;
     recoveryRampRemainingS_ = 0.0;
     negReserve_ = 1.0;
+    pushPullDebtG_ = 0.0;
 }
 
 bool PilotPhysiology::step(double loadFactorG, double dtS) noexcept {
@@ -49,28 +51,49 @@ bool PilotPhysiology::step(double loadFactorG, double dtS) noexcept {
         state_.stamina = std::clamp(state_.stamina + spec_.staminaRecoveryPerS * dtS, 0.0, 1.0);
     }
 
-    // 2. Rapid G-onset baroreflex lag penalty (gradual onset lets heart-rate/vasoconstriction compensate)
+    // 2. Rapid G-onset baroreflex lag + Banks (1994/1995) Push-Pull carotid baroreceptor vasodilation effect.
+    // Preceding 0 G / -Gz exposure (< +0.5 G) triggers peripheral vasodilation and bradycardia that lowers
+    // subsequent +Gz tolerance by up to ~1.8 G for ~6-10 s upon immediate pull-up.
+    if (nz < 0.5) {
+        const double targetDebt = std::min(spec_.pushPullMaxPenaltyG, (0.5 - nz) * 0.72);
+        const double alphaBuild = 1.0 - std::exp(-dtS / 1.8);
+        if (targetDebt > pushPullDebtG_) {
+            pushPullDebtG_ += (targetDebt - pushPullDebtG_) * alphaBuild;
+        }
+    } else {
+        pushPullDebtG_ *= std::exp(-dtS / 6.5);
+        if (pushPullDebtG_ < 1e-4) pushPullDebtG_ = 0.0;
+    }
+
     const double rapidOnsetPenalty =
         (onsetRateGS > 3.0) ? std::min(0.8, (onsetRateGS - 3.0) * spec_.onsetRatePenaltyGain) : 0.0;
 
-    // Effective instantaneous +Gz tolerance: resting + G-suit + stamina-scaled AGSM - rapid-onset lag
-    const double effTol =
-        spec_.restingToleranceG + spec_.gSuitBonusG + spec_.agsmMaxBonusG * state_.stamina - rapidOnsetPenalty;
+    // Effective instantaneous +Gz tolerance: resting + G-suit + stamina-scaled AGSM - rapid-onset lag - push-pull debt
+    const double effTol = std::max(
+        1.5,
+        spec_.restingToleranceG + spec_.gSuitBonusG + spec_.agsmMaxBonusG * state_.stamina
+            - rapidOnsetPenalty - pushPullDebtG_);
     state_.effectiveToleranceG = effTol;
 
-    // 3. Active G-LOC incapacitation countdown (consciousness only begins recovering once G relaxes < 3.0 G)
+    // 3. Active G-LOC incapacitation countdown (consciousness recovers once G relaxes into (-1.0, +3.0) G)
     if (state_.gloc) {
-        if (nz < 3.0) {
+        const bool gRelaxed = (nz < 3.0 && nz > -1.0);
+        if (gRelaxed) {
             state_.incapacitationRemainingS = std::max(0.0, state_.incapacitationRemainingS - dtS);
             state_.bloodSupply = std::clamp(state_.bloodSupply + 0.12 * dtS, 0.0, 0.45);
-        } else {
-            // Still pulling heavy G while unconscious prevents cerebral reperfusion.
+            negReserve_ = std::clamp(negReserve_ + 0.15 * dtS, 0.0, 0.65);
+        } else if (nz >= 3.0) {
+            // Still pulling heavy +G while unconscious prevents cerebral reperfusion.
             state_.bloodSupply = 0.0;
+        } else {
+            // Still pushing severe -Gz maintains cerebral venous congestion.
+            negReserve_ = 0.0;
         }
-        if (state_.incapacitationRemainingS <= 0.0 && nz < 3.0) {
+        if (state_.incapacitationRemainingS <= 0.0 && gRelaxed) {
             state_.gloc = false;
             recoveryRampRemainingS_ = spec_.glocRecoveryRampS;
             state_.bloodSupply = std::max(state_.bloodSupply, 0.40);
+            negReserve_ = std::max(negReserve_, 0.60);
         }
     } else {
         // 4. Positive +Gz retinal/cerebral perfusion reserve (Stoll 1956 / Burton centrifuge excess-G curve)

@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -276,6 +277,81 @@ TEST_CASE("GBU-12 LGB requires live OpticalSensor laser spot: supports buddy las
         runLgbScenario(true, 1688.0, 0.95, desig, prf, trk, det, hull);
         CHECK_FALSE(trk);
     }
+
+    // 1E: Zero ghost laser spot when a timed Track task expires to Idle!
+    {
+        session::World w(makeOpts("lgb-no-ghost-spot"));
+        session::VehicleSpec samSpec;
+        samSpec.type = "surface:sam_patriot";
+        samSpec.name = "red-patriot-1";
+        samSpec.initial.latitudeDeg = 36.0;
+        samSpec.initial.longitudeDeg = 122.0;
+        const std::uint32_t samId = w.createVehicle(samSpec);
+        REQUIRE(samId != 0u);
+
+        session::VehicleSpec f35Spec;
+        f35Spec.type = "jsbsim:f35a";
+        f35Spec.name = "blue-buddy-f35";
+        f35Spec.initial.latitudeDeg = 36.065;
+        f35Spec.initial.longitudeDeg = 122.012;
+        f35Spec.initial.altitudeMslM = 4200.0;
+        f35Spec.initial.headingDeg = 188.0;
+        f35Spec.initial.airspeedTrueMs = 210.0;
+        const std::uint32_t buddyId = w.createVehicle(f35Spec);
+        REQUIRE(buddyId != 0u);
+        holdLevel(w, buddyId, 188.0, 210.0);
+
+        const int eotsIdx = findLaserOpticalPayload(w, buddyId);
+        REQUIRE(eotsIdx >= 0);
+        setOperate(w, buddyId, static_cast<std::uint16_t>(eotsIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 200; ++k) {
+            w.step();
+            const auto* host = w.missionSystems(buddyId);
+            if (host && host->payloads()[static_cast<std::size_t>(eotsIdx)].state == ms::PayloadState::Operate) break;
+        }
+        ms::PayloadTask searchTask;
+        searchTask.payload = static_cast<std::uint16_t>(eotsIdx);
+        searchTask.kind = ms::TaskKind::Search;
+        searchTask.azimuthCentreRad = 0.0;
+        searchTask.elevationCentreRad = -25.0 * units::kDegreesToRadians;
+        searchTask.azimuthHalfWidthRad = 60.0 * units::kDegreesToRadians;
+        searchTask.elevationHalfWidthRad = 55.0 * units::kDegreesToRadians;
+        w.submit(buddyId, searchTask);
+
+        std::uint64_t samContactId = 0;
+        for (int k = 0; k < 45; ++k) {
+            w.step();
+            for (const auto& c : w.missionSystems(buddyId)->contacts(static_cast<std::uint16_t>(eotsIdx))) {
+                if (c.truth == samId) { samContactId = c.id; break; }
+            }
+            if (samContactId != 0) break;
+        }
+        REQUIRE(samContactId != 0u);
+
+        // Timed 0.5 s track -> must designate while active, then IMMEDIATELY clear laser spot once expired to Idle!
+        ms::PayloadTask trackTask;
+        trackTask.payload = static_cast<std::uint16_t>(eotsIdx);
+        trackTask.kind = ms::TaskKind::Track;
+        trackTask.contact = samContactId;
+        trackTask.durationS = 0.5;
+        REQUIRE(w.submit(buddyId, trackTask).status == control::CommandStatus::Accepted);
+
+        bool sawSpotWhileActive = false;
+        for (int k = 0; k < 8; ++k) {
+            w.step();
+            if (reportValue(w.payloadReport(buddyId, static_cast<std::uint16_t>(eotsIdx)), "laser_designating") > 0.5) {
+                sawSpotWhileActive = true;
+            }
+        }
+        CHECK(sawSpotWhileActive);
+
+        // Advance past the 0.5 s duration so Track expires to Idle.
+        for (int k = 0; k < 25; ++k) w.step();
+        CHECK(reportValue(w.payloadReport(buddyId, static_cast<std::uint16_t>(eotsIdx)), "laser_designating") == Catch::Approx(0.0));
+        std::vector<ms::LaserSpot> spots;
+        w.missionSystems(buddyId)->laserSpots(spots);
+        CHECK(spots.empty());
+    }
 }
 
 TEST_CASE("Cloud-layer and precipitation optical extinction attenuates infrared missile seekers",
@@ -293,6 +369,29 @@ TEST_CASE("Cloud-layer and precipitation optical extinction attenuates infrared 
     const double aboveCloud = ms::optical::weatherOpticalTransmittance(6000.0, 5000.0, 5000.0, overcastEnv);
     CHECK(acrossCloud < 0.005); // dense liquid-water cloud strongly blocks MWIR
     CHECK(aboveCloud == Catch::Approx(1.0));
+
+    // Mie wavelength dependence: 1.064 um NIR laser attenuates stronger than 3-5 um MWIR, which attenuates stronger than 8-12 um LWIR.
+    // Lund & Shanklin CFLOS: fair-weather FEW clouds (cover=0.2) preserve usable gaps (>0.45), whereas OVC (0.95) blocks (<0.005).
+    sim::EnvironmentState fewCloud{};
+    fewCloud.cloudCover = 0.20;
+    fewCloud.cloudBaseM = 2000.0;
+    CHECK(ms::optical::weatherOpticalTransmittance(8000.0, 4800.0, 0.0, fewCloud, 1.05, 1.08) > 0.45);
+    sim::EnvironmentState thinCloud{};
+    thinCloud.cloudCover = 0.90;
+    thinCloud.cloudBaseM = 2000.0;
+    const double tauNir = ms::optical::weatherOpticalTransmittance(300.0, 2200.0, 2350.0, thinCloud, 1.05, 1.08);
+    const double tauMwir = ms::optical::weatherOpticalTransmittance(300.0, 2200.0, 2350.0, thinCloud, 3.0, 5.0);
+    const double tauLwir = ms::optical::weatherOpticalTransmittance(300.0, 2200.0, 2350.0, thinCloud, 8.0, 12.0);
+    CHECK(tauNir < tauMwir);
+    CHECK(tauMwir < tauLwir);
+
+    // Marshall-Palmer nonlinear rain extinction: beta(R) ~ 0.25 * R^0.63 (half rain rate gives > 0.5x extinction).
+    sim::EnvironmentState halfRain{}, fullRain{};
+    halfRain.precipitation = 0.5;
+    fullRain.precipitation = 1.0;
+    const double betaHalf = -std::log(ms::optical::weatherOpticalTransmittance(1000.0, 500.0, 500.0, halfRain));
+    const double betaFull = -std::log(ms::optical::weatherOpticalTransmittance(1000.0, 500.0, 500.0, fullRain));
+    CHECK((betaHalf / betaFull) == Catch::Approx(std::pow(0.5, 0.63)).margin(0.01));
 
     // Live World end-to-end on-rail AIM-9X IR seeker tone test across cloud deck vs clear sky.
     auto checkOnRailTone = [](double cloudCover) -> std::uint32_t {
@@ -383,21 +482,57 @@ TEST_CASE("Physiological pilot G-LOC model reproduces Stoll tolerance curve, rec
     CHECK(pilot.state().controlAuthority == Catch::Approx(0.0));
     CHECK(pilot.state().glocEvents == 1u);
 
-    // Unloading to 1.0 G keeps pilot incapacitated for ~10-13 s, then smoothly recovers authority
+    // Unloading to 1.0 G keeps pilot unconscious for ~12.5 s (Whinnery absolute incapacitation),
+    // then enters ~12 s relative incapacitation / cognitive confusion ramp before full control recovery (~24-26 s total).
     for (int i = 0; i < 600; ++i) pilot.step(1.0, 1.0 / 120.0); // 5 s at 1 G -> still unconscious
     CHECK(pilot.state().gloc);
     CHECK(pilot.state().controlAuthority == Catch::Approx(0.0));
-    for (int i = 0; i < 1800; ++i) pilot.step(1.0, 1.0 / 120.0); // +15 s -> awake and recovered
+    for (int i = 0; i < 1320; ++i) pilot.step(1.0, 1.0 / 120.0); // +11 s (total 16 s) -> awake, in relative incapacitation
+    CHECK_FALSE(pilot.state().gloc);
+    CHECK(pilot.state().controlAuthority > 0.10);
+    CHECK(pilot.state().controlAuthority < 0.85);
+    for (int i = 0; i < 1440; ++i) pilot.step(1.0, 1.0 / 120.0); // +12 s (total 28 s) -> fully recovered
     CHECK_FALSE(pilot.state().gloc);
     CHECK(pilot.state().controlAuthority > 0.95);
 
-    // Sustained negative -4.2 G push triggers redout
+    // Banks (1994/1995) Push-Pull Effect: 3 s push at -1.5 G immediately before a +7.5 G pull lowers tolerance
+    // by >= 1.0 G and drives cerebral blood supply sharply lower than starting from level +1.0 G flight.
+    {
+        sim::PilotPhysiology freshPilot, pushPullPilot;
+        freshPilot.configure(true, true, 777);
+        pushPullPilot.configure(true, true, 777);
+        for (int i = 0; i < 360; ++i) {
+            freshPilot.step(1.0, 1.0 / 120.0);
+            pushPullPilot.step(-1.5, 1.0 / 120.0);
+        }
+        const double tolDiffAtPullStart = freshPilot.state().effectiveToleranceG - pushPullPilot.state().effectiveToleranceG;
+        CHECK(tolDiffAtPullStart >= 0.95);
+        for (int i = 0; i < 480; ++i) { // 4 s at +7.5 G
+            freshPilot.step(7.5, 1.0 / 120.0);
+            pushPullPilot.step(7.5, 1.0 / 120.0);
+        }
+        CHECK(pushPullPilot.state().bloodSupply < freshPilot.state().bloodSupply - 0.15);
+    }
+
+    // Sustained negative -4.2 G push triggers redout; extreme -6.5 G triggers negative-G G-LOC and MUST recover cleanly at +1 G (no re-GLOC loop).
     bool sawRedout = false;
     for (int i = 0; i < 400; ++i) {
         pilot.step(-4.2, 1.0 / 120.0);
         if (pilot.state().redout) sawRedout = true;
     }
     CHECK(sawRedout);
+    {
+        sim::PilotPhysiology negPilot;
+        negPilot.configure(true, true, 555);
+        for (int i = 0; i < 600 && !negPilot.state().gloc; ++i) negPilot.step(-6.5, 1.0 / 120.0);
+        REQUIRE(negPilot.state().gloc);
+        const std::uint32_t eventsBefore = negPilot.state().glocEvents;
+        for (int i = 0; i < 3600; ++i) negPilot.step(1.0, 1.0 / 120.0); // 30 s at 1 G
+        CHECK_FALSE(negPilot.state().gloc);
+        CHECK_FALSE(negPilot.state().redout);
+        CHECK(negPilot.state().glocEvents == eventsBefore); // never re-triggered G-LOC upon waking!
+        CHECK(negPilot.state().controlAuthority > 0.95);
+    }
 
     // 2. Live World integration: manned F-16C vs unmanned RQ-4B + live G-LOC stick release
     session::World w(makeOpts("pilot-gloc-live"));
@@ -544,18 +679,42 @@ TEST_CASE("Altitude-layered WindShearProfile and MIL-F-8785C DrydenTurbulence co
         cov1 /= static_cast<double>(xs.size() - 1);
         return std::pair<double, double>{std::sqrt(var), cov1 / std::max(var, 1e-12)};
     };
-    const double expectedSigma = 0.18 * 15.4; // 2.772 m/s moderate high-alt isotropic sigma
+    // Exact MIL-F-8785C Figure 7 (p. 49) Moderate (W20=30 kt=15.433 m/s -> POE idx 4) at 1500 m (4921 ft):
+    // Table interpolates between 3750 ft (10.6 ft/s) and 7500 ft (10.1 ft/s) -> ~10.44 ft/s = 3.18 m/s.
+    const double expectedSigma = 3.18;
     const auto [sigU, rhoU] = stats(uSamples);
     const auto [sigV, rhoV] = stats(vSamples);
     const auto [sigW, rhoW] = stats(wSamples);
 
-    CHECK(sigU == Catch::Approx(expectedSigma).margin(0.35));
-    CHECK(sigV == Catch::Approx(expectedSigma).margin(0.35));
-    CHECK(sigW == Catch::Approx(expectedSigma).margin(0.35));
+    CHECK(sigU == Catch::Approx(expectedSigma).margin(0.38));
+    CHECK(sigV == Catch::Approx(expectedSigma).margin(0.38));
+    CHECK(sigW == Catch::Approx(expectedSigma).margin(0.38));
     // Colored continuous Dryden spectrum must exhibit strong positive temporal correlation at 120 Hz
     CHECK(rhoU > 0.98);
     CHECK(rhoV > 0.98);
     CHECK(rhoW > 0.98);
+
+    // Verify MIL-F-8785C Fig. 7 high-altitude intensity decays from 1500 m (4921 ft) to 12000 m (39370 ft) for Moderate POE 4.
+    {
+        auto drydenHigh = effects::createBuiltinEffect("dryden_turbulence", {{"wind_20ft_ms", 15.433}, {"scale_multiplier", 1.0}});
+        REQUIRE(drydenHigh != nullptr);
+        sim::VehicleState highAlt = cruise;
+        highAlt.altitudeMslM = 12000.0;
+        highAlt.altitudeAglM = 12000.0;
+        effects::SensedState sHigh{highAlt};
+        Rng rngHigh(987654);
+        std::vector<double> uHigh;
+        uHigh.reserve(kN);
+        for (int i = 0; i < kN; ++i) {
+            effects::EffectContext ctx(1, highAlt, sHigh, dummy, env, rngHigh, 1.0 / 120.0, i / 120.0);
+            drydenHigh->apply(ctx);
+            uHigh.push_back(ctx.windNed()[0]);
+        }
+        const auto [sigHighU, rhoHighU] = stats(uHigh);
+        CHECK(sigHighU < sigU * 0.60); // Fig. 7 POE 4 @ 39.4k ft (~1.42 m/s) << @ 4.9k ft (~3.18 m/s)
+        CHECK(sigHighU == Catch::Approx(1.42).margin(0.28));
+        CHECK(rhoHighU > 0.98);
+    }
 
     // 3. Bit-exact determinism through live World::addEffect(...)
     auto runLiveWindWorld = [&]() {
@@ -635,4 +794,29 @@ TEST_CASE("Astronomical solar glare blinds MWIR optical/IR sensors into the Sun 
     const double aboveClouds = ms::optical::solarGlareNoiseFactor(sunDir, upDay, 5000.0, 3.0, 5.0, overcast, 0.0);
     CHECK(belowClouds < 2.0);
     CHECK(aboveClouds == Catch::Approx(mwirDirect).margin(1e-6));
+
+    // 7. Exact lock-free Gregorian calendar parity against CRT gmtime across 2024..2028 (leap + non-leap years)
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+    constexpr double kStart2024 = 1704067200.0; // 2024-01-01 00:00:00Z (leap year)
+    for (int d = 0; d < 1500; ++d) {
+        const double epoch = kStart2024 + static_cast<double>(d) * 86400.0 + 45123.5;
+        double fastDir[3] = {};
+        REQUIRE(ms::optical::sunDirectionEcef(epoch, fastDir));
+        const std::time_t tt = static_cast<std::time_t>(epoch);
+        std::tm utc{};
+#ifdef _WIN32
+        REQUIRE(gmtime_s(&utc, &tt) == 0);
+#else
+        REQUIRE(gmtime_r(&tt, &utc) != nullptr);
+#endif
+        const int doy = utc.tm_yday + 1;
+        const double hrs = utc.tm_hour + utc.tm_min / 60.0 + (utc.tm_sec + (epoch - std::floor(epoch))) / 3600.0;
+        const double decl = 23.44 * kDeg * std::sin(2.0 * kPi * (284.0 + doy) / 365.0);
+        const double lon = (180.0 - 15.0 * hrs) * kDeg;
+        const double refDir[3] = {std::cos(decl) * std::cos(lon), std::cos(decl) * std::sin(lon), std::sin(decl)};
+        REQUIRE(std::abs(fastDir[0] - refDir[0]) < 1e-12);
+        REQUIRE(std::abs(fastDir[1] - refDir[1]) < 1e-12);
+        REQUIRE(std::abs(fastDir[2] - refDir[2]) < 1e-12);
+    }
 }

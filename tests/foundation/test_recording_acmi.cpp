@@ -243,8 +243,8 @@ TEST_CASE("FSZ1 chunked compression preserves exact FSREC v8 parity and achieves
     CHECK(acmi.find("#55.000\n") != std::string::npos);
     CHECK(acmi.find("\n-20000012F\n") != std::string::npos); // gen 2 << 32 | 303 (0x12F)
     CHECK(acmi.find("\n-1000000CA\n") != std::string::npos); // gen 1 << 32 | 202 (0xCA)
-    // Engagement events
-    CHECK(acmi.find("0,Event=Hit|1000000CA|aim-120d (14 frags)\n") != std::string::npos);
+    // Engagement events (strictly Tacview ACMI 2.2 standard types: Message, Destroyed)
+    CHECK(acmi.find("0,Event=Message|1000000CA|20000012F|Hit by aim-120d (14 frags)\n") != std::string::npos);
     CHECK(acmi.find("0,Event=Destroyed|1000000CA|Crew lost: cockpit\n") != std::string::npos);
 
     std::filesystem::remove_all(dir, ec);

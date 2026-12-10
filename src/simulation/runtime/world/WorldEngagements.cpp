@@ -217,7 +217,7 @@ const ms::components::ReceiverConfiguration* resolvedReceiver(const ms::componen
     return ms::components::parseReceiverConfiguration(*descriptor,normalized,scratch,error)?&scratch:nullptr;
 }
 ms::components::ThermalSceneFrameV1 thermalBackground(const ms::components::ReceiverScenePolicy& policy,
-    const sim::VehicleState& own,double time,const sim::EnvironmentState& env) {
+    const sim::VehicleState& own,double time,const sim::EnvironmentState& env,const V* boresight=nullptr) {
     ms::components::ThermalSceneFrameV1 frame;frame.timeS=time;
     frame.up={std::cos(own.latitudeRad)*std::cos(own.longitudeRad),std::cos(own.latitudeRad)*std::sin(own.longitudeRad),std::sin(own.latitudeRad)};
     const double radius=length(point(own.positionEcef));
@@ -227,11 +227,15 @@ ms::components::ThermalSceneFrameV1 thermalBackground(const ms::components::Rece
     frame.groundRadianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(policy.groundTemperatureK,1,policy.lowUm,policy.highUm);
 
     // Astronomical Solar Disc (5778 K Planck blackbody, 0.533 deg diameter) + optical dome veiling glare.
-    // Strictly inactive when env.epochUtcSeconds <= 0, nighttime, or attenuated by overhead clouds.
+    // Strictly inactive when env.epochUtcSeconds <= 0, nighttime, attenuated by overhead clouds, or >98 deg behind seeker boresight.
     double sunDir[3] = {};
     if (env.epochUtcSeconds > 0.0 && ms::optical::sunDirectionEcef(env.epochUtcSeconds + time, sunDir)) {
+        const bool inForwardHemisphere = !boresight ||
+            (sunDir[0] * boresight->x + sunDir[1] * boresight->y + sunDir[2] * boresight->z > -0.15);
         const double sunSinEl = sunDir[0] * frame.up.x + sunDir[1] * frame.up.y + sunDir[2] * frame.up.z;
-        const double tauSun = ms::optical::solarPathTransmittance(own.altitudeMslM, sunSinEl, policy.lowUm, policy.highUm, env);
+        const double tauSun = inForwardHemisphere
+            ? ms::optical::solarPathTransmittance(own.altitudeMslM, sunSinEl, policy.lowUm, policy.highUm, env)
+            : 0.0;
         if (tauSun > 1e-4) {
             constexpr double kPi = 3.14159265358979323846;
             // Equal-area square matching circular 0.533 deg solar disc (sqrt(pi)/2 * 0.533 deg).
@@ -269,7 +273,7 @@ ms::components::ThermalSceneFrameV1 thermalBackground(const ms::components::Rece
     return frame;
 }
 double atmosphericIrTransmission(double seaLevelExtinctionPerM, double rangeM, double h1M, double h2M,
-                                 const sim::EnvironmentState& env) {
+                                 const sim::EnvironmentState& env, double lowUm = 3.0, double highUm = 5.0) {
     if (!(rangeM > 0.0)) return 1.0;
     double clearTau = 1.0;
     if (seaLevelExtinctionPerM > 0.0) {
@@ -285,7 +289,7 @@ double atmosphericIrTransmission(double seaLevelExtinctionPerM, double rangeM, d
         const double kEff = seaLevelExtinctionPerM * (0.75 * meanExp(2200.0) + 0.25 * meanExp(7200.0));
         clearTau = std::exp(-kEff * rangeM);
     }
-    const double weatherTau = ms::optical::weatherOpticalTransmittance(rangeM, h1M, h2M, env);
+    const double weatherTau = ms::optical::weatherOpticalTransmittance(rangeM, h1M, h2M, env, lowUm, highUm);
     return clearTau * weatherTau;
 }
 void appendThermalFlare(ms::components::ThermalSceneFrameV1& frame,const ms::components::ReceiverScenePolicy& policy,
@@ -298,8 +302,8 @@ void appendThermalFlare(ms::components::ThermalSceneFrameV1& frame,const ms::com
     const double temperature=ms::countermeasure::flareTemperatureK(decoy,age,policy.groundTemperatureK);
     flare.radianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(temperature,policy.flareEmissivity,policy.lowUm,policy.highUm);
     const double decoyAltM=terminal(V{decoy.position.x,decoy.position.y,decoy.position.z}).heightM;
-    const double weatherTau=ms::optical::weatherOpticalTransmittance(range,ownAltM,decoyAltM,env);
-    flare.transmission=atmosphericIrTransmission(policy.extinctionPerM,range,ownAltM,decoyAltM,env);
+    const double weatherTau=ms::optical::weatherOpticalTransmittance(range,ownAltM,decoyAltM,env,policy.lowUm,policy.highUm);
+    flare.transmission=atmosphericIrTransmission(policy.extinctionPerM,range,ownAltM,decoyAltM,env,policy.lowUm,policy.highUm);
     if (weatherTau < 0.999) {
         const double bgRad = (ms::components::measured::dot(direction, frame.up) < frame.groundHorizonCosine)
                                  ? frame.groundRadianceWm2Sr
@@ -469,8 +473,8 @@ void appendThermalAircraftFromSnapshot(ms::components::ThermalSceneFrameV1& fram
     body.directionRate=directionRate(relative,delta(velocity(target),velocity(own)));
     body.widthRad=extent.widthRad;body.heightRad=extent.heightRad;body.rangeM=range;
     body.radianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(skin,policy.bodyEmissivity,policy.lowUm,policy.highUm);
-    const double bodyWeatherTau=ms::optical::weatherOpticalTransmittance(range,own.altitudeMslM,target.altitudeMslM,env);
-    body.transmission=atmosphericIrTransmission(policy.extinctionPerM,range,own.altitudeMslM,target.altitudeMslM,env);
+    const double bodyWeatherTau=ms::optical::weatherOpticalTransmittance(range,own.altitudeMslM,target.altitudeMslM,env,policy.lowUm,policy.highUm);
+    body.transmission=atmosphericIrTransmission(policy.extinctionPerM,range,own.altitudeMslM,target.altitudeMslM,env,policy.lowUm,policy.highUm);
     if (bodyWeatherTau < 0.999) {
         const double bgRad = (dot(body.direction, frame.up) < frame.groundHorizonCosine)
                                  ? frame.groundRadianceWm2Sr
@@ -495,8 +499,8 @@ void appendThermalAircraftFromSnapshot(ms::components::ThermalSceneFrameV1& fram
         hot.widthRad=2*std::atan2(radius*visibility,hot.rangeM);hot.heightRad=2*std::atan2(radius,hot.rangeM);
         hot.radianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(
             temperatures.engineGasTemperatureK[static_cast<std::size_t>(c.engine)],policy.exhaustEmissivity,policy.lowUm,policy.highUm);
-        const double hotWeatherTau=ms::optical::weatherOpticalTransmittance(hot.rangeM,own.altitudeMslM,target.altitudeMslM,env);
-        hot.transmission=atmosphericIrTransmission(policy.extinctionPerM,hot.rangeM,own.altitudeMslM,target.altitudeMslM,env);
+        const double hotWeatherTau=ms::optical::weatherOpticalTransmittance(hot.rangeM,own.altitudeMslM,target.altitudeMslM,env,policy.lowUm,policy.highUm);
+        hot.transmission=atmosphericIrTransmission(policy.extinctionPerM,hot.rangeM,own.altitudeMslM,target.altitudeMslM,env,policy.lowUm,policy.highUm);
         if (hotWeatherTau < 0.999) {
             const double bgRad = (dot(hot.direction, frame.up) < frame.groundHorizonCosine)
                                      ? frame.groundRadianceWm2Sr
@@ -1154,8 +1158,9 @@ void World::prepareEngagements() {
         ms::components::ThermalSceneFrameV1 secondThermalScene;
         if(thermalReceiver) {
             if(captureGroundScene) {
-                thermalScene=thermalBackground(*thermalScenePolicy,s,simTime_,environment_);
-                if(dualThermal)secondThermalScene=thermalBackground(*receiver->secondBandScene,s,simTime_,environment_);
+                const V* bs = in.boresight ? &*in.boresight : nullptr;
+                thermalScene=thermalBackground(*thermalScenePolicy,s,simTime_,environment_,bs);
+                if(dualThermal)secondThermalScene=thermalBackground(*receiver->secondBandScene,s,simTime_,environment_,bs);
             } else {
                 thermalScene.timeS=simTime_;thermalScene.up=in.up;
                 if(dualThermal){secondThermalScene.timeS=simTime_;secondThermalScene.up=in.up;}
@@ -1313,16 +1318,21 @@ void World::prepareEngagements() {
                 if (!(spot.attenuatedPowerW > 1e-3)) continue;
                 const V spotPos = point(spot.spotEcef);
                 const V spotVel = point(spot.spotVelEcef);
-                const double bombRange = length(delta(spotPos, physicalPosition));
+                const V spotRel = delta(spotPos, physicalPosition);
+                const double bombRange = length(spotRel);
                 if (bombRange < seeker.minimumRangeM || bombRange > spec.acquireM) continue;
                 if (!opticalClear(physicalPosition, spotPos, ground_.get())) continue;
                 const double tau2 = ms::optical::atmosphericTransmittance(
                     bombRange, s.altitudeMslM, spot.spotAltMslM,
                     spot.wavelengthUm, spot.wavelengthUm + 0.02, environment_);
+                const double losUnit[3] = {spotRel.x / bombRange, spotRel.y / bombRange, spotRel.z / bombRange};
+                const double upUnit[3] = {in.up.x, in.up.y, in.up.z};
+                const double sunGlare = ms::optical::solarGlareNoiseFactor(
+                    losUnit, upUnit, s.altitudeMslM, spot.wavelengthUm, spot.wavelengthUm + 0.02, environment_, simTime_);
                 const double prW = (spot.attenuatedPowerW * kTargetDiffuseReflectance *
                                     kLgbRxAreaM2 * kSeekerOpticalEta * tau2) /
                                    (3.14159265358979323846 * bombRange * bombRange);
-                const double snr = prW / kLgbNepW;
+                const double snr = prW / (kLgbNepW * sunGlare);
                 if (snr < kLgbMinSnr) continue;
                 const std::uint32_t obsId = spot.target ? spot.target : spot.entity;
                 in.visible.push_back({obsId ? obsId : 1u, spotPos, spotVel, false, snr, spec.acquireM});
@@ -2852,8 +2862,8 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
     ms::components::ThermalSceneFrameV1 secondThermalScene;
     if(physicalThermal) {
         if(captureDue) {
-            thermalScene=thermalBackground(*thermalScenePolicy,own,simTime_,environment_);
-            if(dualThermal)secondThermalScene=thermalBackground(*receiver->secondBandScene,own,simTime_,environment_);
+            thermalScene=thermalBackground(*thermalScenePolicy,own,simTime_,environment_,&frame.boresight);
+            if(dualThermal)secondThermalScene=thermalBackground(*receiver->secondBandScene,own,simTime_,environment_,&frame.boresight);
         } else {
             thermalScene.timeS=simTime_;thermalScene.up=frame.up;
             if(dualThermal){secondThermalScene.timeS=simTime_;secondThermalScene.up=frame.up;}

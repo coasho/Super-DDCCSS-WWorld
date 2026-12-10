@@ -34,6 +34,42 @@ def _payload_idx(agent, family_substr: str) -> int:
     return -1
 
 
+def _laser_optical_idx(agent) -> int:
+    """Return the optical payload index that actually carries a laser designator (e.g. AN/AAQ-40 EOTS, not DAS)."""
+    for p in agent.payloads:
+        if "optical" not in str(p.family).lower():
+            continue
+        try:
+            rep = {str(r.name): float(r.value) for r in agent.payload_report(p.index)}
+            if rep.get("laser_capable", 0.0) > 0.5:
+                return int(p.index)
+        except Exception:
+            pass
+    return -1
+
+
+def _expected_body_az_el(st, target_lat_deg: float, target_lon_deg: float, target_alt_m: float = 0.0) -> tuple[float, float]:
+    """Compute expected body-frame (azimuth_rad, elevation_rad) from ownship state to a briefed geodetic target."""
+    d_north = (target_lat_deg - math.degrees(st.latitude_rad)) * 111320.0
+    d_east = (target_lon_deg - math.degrees(st.longitude_rad)) * 111320.0 * math.cos(st.latitude_rad)
+    d_down = float(st.altitude_msl_m) - target_alt_m
+    rng = math.sqrt(d_north * d_north + d_east * d_east + d_down * d_down)
+    if rng < 1.0:
+        return 0.0, 0.0
+    # NED -> Body using ownship ZYX Euler (roll phi, pitch theta, yaw psi)
+    phi, theta, psi = float(st.euler_rad[0]), float(st.euler_rad[1]), float(st.euler_rad[2])
+    cphi, sphi = math.cos(phi), math.sin(phi)
+    cth, sth = math.cos(theta), math.sin(theta)
+    cpsi, spsi = math.cos(psi), math.sin(psi)
+    # Row 0 (forward), Row 1 (right), Row 2 (down) of R_ned_to_body = R_body_to_ned^T
+    bx = (cth * cpsi) * d_north + (cth * spsi) * d_east + (-sth) * d_down
+    by = (sphi * sth * cpsi - cphi * spsi) * d_north + (sphi * sth * spsi + cphi * cpsi) * d_east + (sphi * cth) * d_down
+    bz = (cphi * sth * cpsi + sphi * spsi) * d_north + (cphi * sth * spsi - sphi * cpsi) * d_east + (cphi * cth) * d_down
+    az = math.atan2(by, bx)
+    el = math.atan2(-bz, math.hypot(bx, by))
+    return az, el
+
+
 def _payload_state(agent, idx: int):
     for p in agent.payloads:
         if int(p.index) == idx:
@@ -52,14 +88,14 @@ def setup(sim):
     # Real altitude-layered Ekman/jet-stream wind shear + MIL-F-8785C correlated Dryden turbulence
     sim.add_effect(
         "wind_shear",
-        surface_speed_ms=5.0,
+        surface_wind_ms=5.0,
         surface_from_deg=255.0,
         jet_speed_ms=26.0,
         jet_from_deg=285.0,
         jet_altitude_m=9500.0,
         jet_half_width_m=2400.0,
     )
-    sim.add_effect("dryden_turbulence", sigma_ms=1.1, intensity=0.35)
+    sim.add_effect("dryden_turbulence", wind_20ft_ms=9.5, scale_multiplier=0.85)
 
     # Red ground air-defense radar battery (target for precision Buddy-Lasing LGB strike)
     sim.add_aircraft(
@@ -68,20 +104,20 @@ def setup(sim):
         heading_deg=0.0, airspeed_ms=0.0, loadout="standard", behavior="none",
     )
 
-    # Blue F-35A standoff buddy-lasers from 8.5 km SSW at 5,200 m (clear gimbal FOR onto ground target)
-    f35_lat, f35_lon = _offset_deg(_ORIGIN_LAT, _ORIGIN_LON, -7800.0, -3200.0)
+    # Blue F-35A standoff buddy-lasers from 10.5 km SSW at 4,800 m (clear EOTS gimbal FOR onto ground target)
+    f35_lat, f35_lon = _offset_deg(_ORIGIN_LAT, _ORIGIN_LON, -9600.0, -4200.0)
     sim.add_aircraft(
         "blue-f35-desig", "jsbsim:f35a", side="blue",
-        latitude_deg=f35_lat, longitude_deg=f35_lon, altitude_msl_m=5200.0,
-        heading_deg=22.0, airspeed_ms=215.0,
+        latitude_deg=f35_lat, longitude_deg=f35_lon, altitude_msl_m=4800.0,
+        heading_deg=24.0, airspeed_ms=205.0,
         loadout="standard", fuel_fraction=0.80, behavior="none",
     )
 
-    # Blue F-16C LGB striker approaching from 11 km north at 5,800 m carrying 2x GBU-12 (no own laser pod!)
-    f16_lat, f16_lon = _offset_deg(_ORIGIN_LAT, _ORIGIN_LON, 10800.0, -400.0)
+    # Blue F-16C LGB striker approaching from 11.5 km north at 5,000 m carrying 2x GBU-12 (no own laser pod!)
+    f16_lat, f16_lon = _offset_deg(_ORIGIN_LAT, _ORIGIN_LON, 11500.0, -300.0)
     sim.add_aircraft(
         "blue-f16-striker", "jsbsim:f16c", side="blue",
-        latitude_deg=f16_lat, longitude_deg=f16_lon, altitude_msl_m=5800.0,
+        latitude_deg=f16_lat, longitude_deg=f16_lon, altitude_msl_m=5000.0,
         heading_deg=178.0, airspeed_ms=245.0,
         loadout="",
         stores={4: "gbu-12", 6: "gbu-12"},
@@ -124,8 +160,8 @@ def on_start(sim):
                 except Exception:
                     pass
 
-    sim.command_hsa("blue-f35-desig", heading_deg=22.0, altitude_m=5200.0, speed_ms=215.0)
-    sim.command_hsa("blue-f16-striker", heading_deg=178.0, altitude_m=5800.0, speed_ms=245.0)
+    sim.command_hsa("blue-f35-desig", heading_deg=24.0, altitude_m=4800.0, speed_ms=205.0)
+    sim.command_hsa("blue-f16-striker", heading_deg=178.0, altitude_m=5000.0, speed_ms=245.0)
 
 
 def on_step(sim, t, dt):
@@ -139,41 +175,59 @@ def on_step(sim, t, dt):
     # 1. Blue F-35A orbits standoff while pointing AN/AAQ-40 EOTS at the ground battery to hold continuous laser spot
     if sim.is_alive("blue-f35-desig"):
         st35 = sim.state("blue-f35-desig")
-        eots_idx = _payload_idx(f35, "optical")
+        eots_idx = _laser_optical_idx(f35)
         if eots_idx >= 0 and _payload_state(f35, eots_idx) == fsim.PayloadState.OPERATE:
-            if not sim.user_state["eots_search_started"]:
-                try:
-                    f35.search_optical(
-                        eots_idx,
-                        azimuth_centre_rad=0.0,
-                        elevation_centre_rad=math.radians(-30.0),
-                        azimuth_half_width_rad=math.radians(55.0),
-                        elevation_half_width_rad=math.radians(40.0),
-                    )
-                    sim.user_state["eots_search_started"] = True
-                except Exception:
-                    pass
-            contacts = f35.contacts(eots_idx)
-            # Track the strongest non-warning surface/thermal contact within EOTS FOR -> activates live 1.064 um LaserSpot
-            ground_contacts = [c for c in contacts if not getattr(c, "warning", False) and c.elevation_rad < -0.05]
-            if ground_contacts and not sim.user_state["lasing_active"]:
-                target_c = max(ground_contacts, key=lambda c: float(getattr(c, "strength_db", 0.0)))
-                try:
-                    f35.track_optical(eots_idx, int(target_c.id))
-                    sim.user_state["lasing_active"] = True
-                    sim.user_state["lasing_contact_id"] = int(target_c.id)
-                    sim.log(f"[T+{t:5.1f}s] 蓝方 F-35A EOTS 稳定截获地面目标，开启 1.064 μm 激光照射 (PRF 1688)！")
-                except Exception:
-                    pass
-        # Keep F-35A in a gentle counterclockwise standoff orbit (~6-8 km) so EOTS stays unmasked in gimbal FOR
+            rep = {str(r.name): float(r.value) for r in f35.payload_report(eots_idx)}
+            is_tracking = rep.get("tracking", 0.0) > 0.5
+            is_designating = rep.get("laser_designating", 0.0) > 0.5
+            if is_designating and not sim.user_state["lasing_active"]:
+                sim.user_state["lasing_active"] = True
+                prf = int(round(rep.get("laser_prf_code", 1688.0)))
+                sim.log(f"[T+{t:5.1f}s] 蓝方 F-35A AN/AAQ-40 EOTS 实测激光照射已建立 (1.064 μm, PRF {prf})！")
+            elif not is_designating:
+                sim.user_state["lasing_active"] = False
+
+            if not is_tracking:
+                exp_az, exp_el = _expected_body_az_el(st35, _ORIGIN_LAT, _ORIGIN_LON, 0.0)
+                if not sim.user_state["eots_search_started"] or rep.get("searching", 0.0) < 0.5:
+                    try:
+                        f35.search_optical(
+                            eots_idx,
+                            azimuth_centre_rad=max(-math.radians(105.0), min(math.radians(105.0), exp_az)),
+                            elevation_centre_rad=max(-math.radians(85.0), min(math.radians(30.0), exp_el)),
+                            azimuth_half_width_rad=math.radians(35.0),
+                            elevation_half_width_rad=math.radians(30.0),
+                        )
+                        sim.user_state["eots_search_started"] = True
+                    except Exception:
+                        pass
+                contacts = f35.contacts(eots_idx)
+                # Correlate EOTS thermal contact strictly against the briefed ground target bearing (never lock friendly jets!).
+                def _ang_err(c) -> float:
+                    da = math.atan2(math.sin(c.azimuth_rad - exp_az), math.cos(c.azimuth_rad - exp_az))
+                    de = c.elevation_rad - exp_el
+                    return math.hypot(da, de)
+
+                matched = [c for c in contacts if not getattr(c, "warning", False) and _ang_err(c) < math.radians(10.0)]
+                if matched:
+                    target_c = min(matched, key=_ang_err)
+                    try:
+                        f35.track_optical(eots_idx, int(target_c.id))
+                        sim.user_state["lasing_contact_id"] = int(target_c.id)
+                    except Exception:
+                        pass
+
+        # Keep F-35A in a smooth left-wing-down standoff orbit (~6-9 km) so target stays inside EOTS +/-110 deg FOR
         dlat35 = (_ORIGIN_LAT - math.degrees(st35.latitude_rad)) * 111320.0
         dlon35 = (_ORIGIN_LON - math.degrees(st35.longitude_rad)) * 111320.0 * math.cos(st35.latitude_rad)
         rng35 = math.hypot(dlat35, dlon35)
         brg35 = (math.degrees(math.atan2(dlon35, dlat35)) + 360.0) % 360.0
-        if rng35 < 6200.0:
-            sim.command_hsa("blue-f35-desig", heading_deg=(brg35 + 65.0) % 360.0, altitude_m=5200.0, speed_ms=210.0)
-        elif rng35 > 9200.0:
-            sim.command_hsa("blue-f35-desig", heading_deg=(brg35 + 20.0) % 360.0, altitude_m=5200.0, speed_ms=215.0)
+        if rng35 < 5800.0:
+            sim.command_hsa("blue-f35-desig", heading_deg=(brg35 + 65.0) % 360.0, altitude_m=4800.0, speed_ms=200.0)
+        elif rng35 > 9500.0:
+            sim.command_hsa("blue-f35-desig", heading_deg=(brg35 + 20.0) % 360.0, altitude_m=4800.0, speed_ms=205.0)
+        else:
+            sim.command_hsa("blue-f35-desig", heading_deg=(brg35 + 45.0) % 360.0, altitude_m=4800.0, speed_ms=205.0)
 
     # 2. Blue F-16C approaches release basket, releases GBU-12 (semi-active laser seeker acquires F-35A's Buddy Spot!)
     if sim.is_alive("blue-f16-striker"):
@@ -187,9 +241,9 @@ def on_step(sim, t, dt):
         if (
             sim.user_state["lasing_active"]
             and sim.user_state["lgb_dropped"] < 2
-            and rng16 <= 6800.0
-            and rng16 >= 2600.0
-            and (t - sim.user_state["last_drop_s"]) >= 4.0
+            and rng16 <= 8200.0
+            and rng16 >= 5200.0
+            and (t - sim.user_state["last_drop_s"]) >= 3.5
             and sta_idx >= 0
             and _payload_state(f16, sta_idx) == fsim.PayloadState.OPERATE
         ):
@@ -205,7 +259,7 @@ def on_step(sim, t, dt):
                     pass
         elif sim.user_state["lgb_dropped"] >= 2 and not sim.user_state["egress_started"]:
             sim.user_state["egress_started"] = True
-            sim.command_hsa("blue-f16-striker", heading_deg=(brg16 + 135.0) % 360.0, altitude_m=6400.0, speed_ms=280.0)
+            sim.command_hsa("blue-f16-striker", heading_deg=(brg16 + 135.0) % 360.0, altitude_m=5800.0, speed_ms=280.0)
             sim.log(f"[T+{t:5.1f}s] 蓝方 F-16C 完成投弹脱离，F-35A 继续防区外激光照射直至命中。")
         elif not sim.user_state["egress_started"] and rng16 > 2500.0:
-            sim.command_hsa("blue-f16-striker", heading_deg=brg16, altitude_m=5800.0, speed_ms=245.0)
+            sim.command_hsa("blue-f16-striker", heading_deg=brg16, altitude_m=5000.0, speed_ms=245.0)

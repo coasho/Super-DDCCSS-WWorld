@@ -485,6 +485,8 @@ bool RecordWriter::open(const std::filesystem::path& path, const RecordingHeader
         LOG_ERROR("ipc") << "cannot write recording " << path.string();
         return false;
     }
+    if (ioBuf_.size() < 256u * 1024u) ioBuf_.resize(256u * 1024u);
+    std::setvbuf(file_, ioBuf_.data(), _IOFBF, ioBuf_.size());
     compressed_ = false;
     chunkBuffer_.clear();
     chunkIndex_.clear();
@@ -511,6 +513,8 @@ bool RecordWriter::openCompressed(const std::filesystem::path& path, const Recor
         LOG_ERROR("ipc") << "cannot write compressed recording " << path.string();
         return false;
     }
+    if (ioBuf_.size() < 256u * 1024u) ioBuf_.resize(256u * 1024u);
+    std::setvbuf(file_, ioBuf_.data(), _IOFBF, ioBuf_.size());
     compressed_ = true;
     chunkFramesLimit_ = std::clamp<std::uint32_t>(chunkFrames, 4u, 512u);
     chunkBuffer_.clear();
@@ -596,8 +600,10 @@ bool RecordWriter::flushCompressedChunk() {
 
     const uLong srcLen = static_cast<uLong>(chunkBuffer_.size());
     uLongf dstLen = ::compressBound(srcLen);
-    std::vector<std::uint8_t> compressed(dstLen);
-    const int zrc = ::compress2(compressed.data(), &dstLen, chunkBuffer_.data(), srcLen, Z_BEST_SPEED);
+    if (compressScratch_.size() < static_cast<std::size_t>(dstLen)) {
+        compressScratch_.resize(static_cast<std::size_t>(dstLen));
+    }
+    const int zrc = ::compress2(compressScratch_.data(), &dstLen, chunkBuffer_.data(), srcLen, Z_BEST_SPEED);
     if (zrc != Z_OK || dstLen == 0u || dstLen > kMaxChunkBytes) {
         LOG_ERROR("ipc") << "zlib compress2 failed with code " << zrc;
         return false;
@@ -611,7 +617,7 @@ bool RecordWriter::flushCompressedChunk() {
     ch.endSimTime = currentChunkEndTime_;
 
     if (!writeChunkHeader(file_, ch) ||
-        std::fwrite(compressed.data(), 1, static_cast<std::size_t>(dstLen), file_) != static_cast<std::size_t>(dstLen)) {
+        std::fwrite(compressScratch_.data(), 1, static_cast<std::size_t>(dstLen), file_) != static_cast<std::size_t>(dstLen)) {
         return false;
     }
     bytes_ += 29u + static_cast<std::uint64_t>(dstLen);

@@ -2583,8 +2583,51 @@ void MissionGui::drawInlineAirframeGearBody(float fontScale) const {
 
     const float rw = t1.x - t0.x;
     const float rh = t1.y - t0.y;
-    const float gaugeAreaH = std::max(46.0f * k, rh * 0.56f);
-    const float gRad = std::clamp(std::min(rw * 0.21f, gaugeAreaH * 0.44f), 14.0f * k, 32.0f * k);
+
+    // Live simulation-driven Pilot Physiology status badge (G-LOC / Blackout / Redout / Greyout + cerebral perfusion %)
+    // Computed BEFORE positioning the AoA & G-load dials so the badge reserves its own header strip with zero overlap.
+    bool showPhysBadge = false;
+    char physBuf[48] = {};
+    ImU32 physBg = 0;
+    ImU32 physFg = 0;
+    if (focusedCrew_ && (focusedCrew_->flags & ipc::kAvCompDestroyed) == 0u) {
+        const std::uint32_t cf = focusedCrew_->flags;
+        const bool isGloc = (cf & ipc::kAvCompPilotGloc) != 0u;
+        const bool isBlackout = (cf & ipc::kAvCompPilotBlackout) != 0u;
+        const bool isRedout = (cf & ipc::kAvCompPilotRedout) != 0u;
+        const bool isGreyout = (cf & ipc::kAvCompPilotGreyout) != 0u;
+        const float bloodPct = std::clamp(focusedCrew_->fuelFraction01 * 100.0f, 0.0f, 100.0f);
+        if (isGloc || isBlackout || isRedout || isGreyout || bloodPct < 96.0f) {
+            showPhysBadge = true;
+            const char* stateLbl = isGloc ? "G-LOC 失能"
+                                 : isBlackout ? "黑视"
+                                 : isRedout ? "红视"
+                                 : isGreyout ? "灰视"
+                                             : "抗荷";
+            physBg = isGloc ? colour(185, 28, 28, 235)
+                   : (isBlackout || isRedout) ? colour(153, 27, 27, 215)
+                   : isGreyout ? colour(161, 98, 7, 210)
+                               : colour(30, 58, 95, 190);
+            physFg = (isGloc || isBlackout || isRedout) ? colour(255, 240, 240, 255)
+                                                        : colour(254, 240, 138, 255);
+            std::snprintf(physBuf, sizeof physBuf, "%s · 脑供血 %.0f%%", stateLbl, static_cast<double>(bloodPct));
+        }
+    }
+
+    float dialTopY = t0.y + 4.0f * k;
+    if (showPhysBadge) {
+        const ImVec2 psz = ImGui::CalcTextSize(physBuf);
+        const float bx0 = t0.x + 6.0f * k;
+        const float bx1 = t1.x - 6.0f * k;
+        const float by0 = t0.y + 3.0f * k;
+        const float by1 = by0 + psz.y + 4.0f * k;
+        dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), physBg, 4.0f * k);
+        dl->AddText(ImVec2(0.5f * (bx0 + bx1) - psz.x * 0.5f, by0 + 2.0f * k), physFg, physBuf);
+        dialTopY = by1 + 4.0f * k;
+    }
+
+    const float gaugeAreaH = std::max(36.0f * k, std::min(rh * 0.56f, (t1.y - 38.0f * k) - dialTopY));
+    const float gRad = std::clamp(std::min(rw * 0.21f, gaugeAreaH * 0.44f), 12.0f * k, 32.0f * k);
 
     auto drawMiniArc = [&](ImVec2 c, float r, float frac, float greenLo, float greenHi, float warnHi,
                            const char* label, const char* valTxt, ImU32 valCol) {
@@ -2617,43 +2660,11 @@ void MissionGui::drawInlineAirframeGearBody(float fontScale) const {
                      : (gVal > 5.0) ? colour(250, 198, 46, 255)
                                     : colour(125, 211, 252, 255);
 
-    const float dialCy = t0.y + 6.0f * k + gRad;
+    const float dialCy = dialTopY + 2.0f * k + gRad;
     drawMiniArc(ImVec2(t0.x + rw * 0.27f, dialCy), gRad, static_cast<float>((aoaDeg + 5.0) / 35.0),
                 11.5f / 35.0f, 15.5f / 35.0f, 25.0f / 35.0f, "迎角", aoaBuf, aoaCol);
     drawMiniArc(ImVec2(t0.x + rw * 0.73f, dialCy), gRad, static_cast<float>((gVal + 3.0) / 12.0),
                 3.5f / 12.0f, 6.0f / 12.0f, 10.5f / 12.0f, "过载", gBuf, gCol);
-
-    // Live simulation-driven Pilot Physiology status badge (G-LOC / Blackout / Redout / Greyout + cerebral perfusion %)
-    if (focusedCrew_ && (focusedCrew_->flags & ipc::kAvCompDestroyed) == 0u) {
-        const std::uint32_t cf = focusedCrew_->flags;
-        const bool isGloc = (cf & ipc::kAvCompPilotGloc) != 0u;
-        const bool isBlackout = (cf & ipc::kAvCompPilotBlackout) != 0u;
-        const bool isRedout = (cf & ipc::kAvCompPilotRedout) != 0u;
-        const bool isGreyout = (cf & ipc::kAvCompPilotGreyout) != 0u;
-        const float bloodPct = std::clamp(focusedCrew_->fuelFraction01 * 100.0f, 0.0f, 100.0f);
-        if (isGloc || isBlackout || isRedout || isGreyout || bloodPct < 96.0f) {
-            const char* stateLbl = isGloc ? "G-LOC 失能"
-                                 : isBlackout ? "黑视"
-                                 : isRedout ? "红视"
-                                 : isGreyout ? "灰视"
-                                             : "抗荷";
-            const ImU32 badgeBg = isGloc ? colour(185, 28, 28, 235)
-                                : (isBlackout || isRedout) ? colour(153, 27, 27, 215)
-                                : isGreyout ? colour(161, 98, 7, 210)
-                                            : colour(30, 58, 95, 190);
-            const ImU32 badgeFg = (isGloc || isBlackout || isRedout) ? colour(255, 240, 240, 255)
-                                                                     : colour(254, 240, 138, 255);
-            char physBuf[48];
-            std::snprintf(physBuf, sizeof physBuf, "%s · 脑供血 %.0f%%", stateLbl, static_cast<double>(bloodPct));
-            const ImVec2 psz = ImGui::CalcTextSize(physBuf);
-            const float bx0 = t0.x + 6.0f * k;
-            const float bx1 = t1.x - 6.0f * k;
-            const float by0 = t0.y + 2.0f * k;
-            const float by1 = by0 + psz.y + 4.0f * k;
-            dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), badgeBg, 4.0f * k);
-            dl->AddText(ImVec2(0.5f * (bx0 + bx1) - psz.x * 0.5f, by0 + 2.0f * k), badgeFg, physBuf);
-        }
-    }
 
     // Turn-and-Slip Ball Inclinometer (betaRad)
     const float slipY = std::min(t1.y - 34.0f * k, dialCy + gRad + txtH + 4.0f * k);

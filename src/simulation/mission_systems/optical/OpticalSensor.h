@@ -29,10 +29,12 @@ double atmosphericTransmittance(double rangeM, double hSensorM, double hTargetM,
                                 const sim::EnvironmentState& env) noexcept;
 
 /// Pure cloud-layer + precipitation optical/IR Beer-Lambert transmittance factor in [0, 1]
-/// along slant path `rangeM` between altitudes `hSensorM` and `hTargetM`.
-/// Returns exact 1.0 when `env.cloudCover <= 0` and `env.precipitation <= 0`.
+/// along slant path `rangeM` between altitudes `hSensorM` and `hTargetM` in passband [lowUm, highUm].
+/// Accounts for wavelength-dependent Mie liquid-water cloud extinction (1.064 um NIR > 3-5 um MWIR > 8-12 um LWIR)
+/// and nonlinear Marshall-Palmer rain extinction. Returns exact 1.0 when `env.cloudCover <= 0` and `env.precipitation <= 0`.
 double weatherOpticalTransmittance(double rangeM, double hSensorM, double hTargetM,
-                                   const sim::EnvironmentState& env) noexcept;
+                                   const sim::EnvironmentState& env,
+                                   double lowUm = 3.0, double highUm = 5.0) noexcept;
 
 /// Astronomical unit direction vector toward the Sun in ECEF from Unix UTC seconds,
 /// matching the Viewer's sky ephemeris (Sky.cpp). Returns false when `utcEpochSeconds <= 0` or non-finite.

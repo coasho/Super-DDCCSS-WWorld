@@ -1,9 +1,11 @@
 #include "simulation/environment/Builtin.h"
 
 #include "foundation/core/Geodesy.h"
+#include "foundation/core/Log.h"
 #include "foundation/core/Units.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace fsim::effects {
@@ -152,6 +154,54 @@ double stepDrydenTransverse(double& x1, double& x2, double omega, double dt, dou
     return sigma * (kInvSqrt2 * x1 + kSqrtThreeHalves * (x2 / omega));
 }
 
+// Exact digitized MIL-F-8785C Figure 7 (p. 49) high-altitude turbulence intensity table
+// matching NASA/JSBSim FGWinds::POE_Table (rows: POE index 1..7 = 10^-1..10^-7; cols: altitude ft; values: sigma ft/s).
+constexpr double kMil8785AltFt[12] = {
+    500.0, 1750.0, 3750.0, 7500.0, 15000.0, 25000.0, 35000.0, 45000.0, 55000.0, 65000.0, 75000.0, 80000.0
+};
+constexpr double kMil8785PoeSigmaFtS[8][12] = {
+    { 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0}, // idx 0 (calm)
+    { 3.2,  2.2,  1.5,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0}, // idx 1 (10^-1)
+    { 4.2,  3.6,  3.3,  1.6,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0}, // idx 2 (10^-2)
+    { 6.6,  6.9,  7.4,  6.7,  4.6,  2.7,  0.4,  0.0,  0.0,  0.0,  0.0,  0.0}, // idx 3 (10^-3, Light)
+    { 8.6,  9.6, 10.6, 10.1,  8.0,  6.6,  5.0,  4.2,  2.7,  0.0,  0.0,  0.0}, // idx 4 (10^-4, Moderate)
+    {11.8, 13.0, 16.0, 15.1, 11.6,  9.7,  8.1,  8.2,  7.9,  4.9,  3.2,  2.1}, // idx 5 (10^-5)
+    {15.6, 17.6, 23.0, 23.6, 22.1, 20.0, 16.0, 15.1, 12.1,  7.9,  6.2,  5.1}, // idx 6 (10^-6, Severe)
+    {18.7, 21.5, 28.4, 30.2, 30.7, 31.0, 25.2, 23.1, 17.5, 10.7,  8.4,  7.2}, // idx 7 (10^-7, Extreme)
+};
+
+// Bilinear interpolation of MIL-F-8785C Fig. 7 sigma (converted to m/s) from W20 (m/s) and altitude (m MSL).
+// Maps MIL-F-8785C / JSBSim standard W20 anchors: 0 -> idx 0, 15 kt (7.717 m/s, Light) -> idx 3,
+// 30 kt (15.433 m/s, Moderate) -> idx 4, 45 kt (23.150 m/s, Severe) -> idx 6, 60 kt (30.867 m/s) -> idx 7.
+double mil8785HighAltSigmaMs(double wind20ftMs, double altMslM) noexcept {
+    if (!(wind20ftMs > 0.0)) return 0.0;
+    const double wKt = wind20ftMs / 0.5144444444444445;
+    double poeIdx = 0.0;
+    if (wKt <= 15.0) {
+        poeIdx = (wKt / 15.0) * 3.0;
+    } else if (wKt <= 30.0) {
+        poeIdx = 3.0 + ((wKt - 15.0) / 15.0) * 1.0;
+    } else if (wKt <= 45.0) {
+        poeIdx = 4.0 + ((wKt - 30.0) / 15.0) * 2.0;
+    } else {
+        poeIdx = std::min(7.0, 6.0 + ((wKt - 45.0) / 15.0) * 1.0);
+    }
+
+    const int r0 = std::clamp(static_cast<int>(std::floor(poeIdx)), 0, 6);
+    const int r1 = r0 + 1;
+    const double rf = std::clamp(poeIdx - static_cast<double>(r0), 0.0, 1.0);
+
+    const double altFt = std::clamp(altMslM / 0.3048, kMil8785AltFt[0], kMil8785AltFt[11]);
+    int c0 = 0;
+    while (c0 < 10 && altFt > kMil8785AltFt[c0 + 1]) ++c0;
+    const int c1 = c0 + 1;
+    const double cf = std::clamp((altFt - kMil8785AltFt[c0]) / (kMil8785AltFt[c1] - kMil8785AltFt[c0]), 0.0, 1.0);
+
+    const double v0 = kMil8785PoeSigmaFtS[r0][c0] + (kMil8785PoeSigmaFtS[r0][c1] - kMil8785PoeSigmaFtS[r0][c0]) * cf;
+    const double v1 = kMil8785PoeSigmaFtS[r1][c0] + (kMil8785PoeSigmaFtS[r1][c1] - kMil8785PoeSigmaFtS[r1][c0]) * cf;
+    return (v0 + (v1 - v0) * rf) * 0.3048;
+}
+
 } // namespace
 
 void DrydenTurbulence::apply(EffectContext& ctx) {
@@ -162,7 +212,7 @@ void DrydenTurbulence::apply(EffectContext& ctx) {
     const double hMsl = std::max(0.0, std::isfinite(ctx.state.altitudeMslM) ? ctx.state.altitudeMslM : hAgl);
     const double speed = std::max(15.0, std::isfinite(ctx.state.airspeedTrueMs) ? ctx.state.airspeedTrueMs : 100.0);
 
-    // MIL-F-8785C low-altitude (< 304.8 m) vs medium/high-altitude (>= 609.6 m) integral scales & intensities.
+    // MIL-F-8785C low-altitude (< 1000 ft = 304.8 m AGL, Figs. 10-11) vs medium/high-altitude (>= 2000 ft = 609.6 m, Fig. 7).
     const double hLow = std::clamp(hAgl, 3.0, 304.8);
     const double denom = 0.177 + 0.00270013 * hLow; // 0.000823 ft^-1 converted to m^-1
     const double luLow = hLow / std::pow(denom, 1.2);
@@ -170,10 +220,9 @@ void DrydenTurbulence::apply(EffectContext& ctx) {
     const double swLow = 0.1 * wind20ftMs;
     const double suLow = swLow / std::pow(denom, 0.4);
 
-    // Medium/high-altitude isotropic regime (L = 1750 ft = 533.4 m), tapering smoothly in stratosphere.
+    // Medium/high-altitude isotropic regime (MIL-F-8785C Sec. 3.7.2.1 L = 1750 ft = 533.4 m; Fig. 7 sigma(POE, h)).
     constexpr double kLHigh = 533.4;
-    const double stratTaper = (hMsl <= 11000.0) ? 1.0 : std::clamp(1.0 - (hMsl - 11000.0) / 14000.0, 0.25, 1.0);
-    const double sHigh = std::clamp(0.18 * wind20ftMs, 0.3, 8.5) * stratTaper;
+    const double sHigh = mil8785HighAltSigmaMs(wind20ftMs, hMsl);
 
     const double blend = std::clamp((hAgl - 304.8) / (609.6 - 304.8), 0.0, 1.0);
     const double lu = std::max(3.0, luLow + (kLHigh - luLow) * blend);
@@ -200,35 +249,53 @@ void DrydenTurbulence::apply(EffectContext& ctx) {
 }
 
 std::unique_ptr<Effect> createBuiltinEffect(std::string_view id, const std::vector<std::pair<std::string, double>>& params) {
+    std::vector<bool> matched(params.size(), false);
     auto get = [&](const char* name, double& target) {
-        for (const auto& [k, v] : params)
-            if (k == name) target = v;
+        for (std::size_t i = 0; i < params.size(); ++i) {
+            if (params[i].first == name) {
+                target = params[i].second;
+                matched[i] = true;
+            }
+        }
+    };
+    auto warnUnmatched = [&]() {
+        for (std::size_t i = 0; i < params.size(); ++i) {
+            if (!matched[i]) {
+                LOG_WARN("effects") << "builtin effect '" << id << "' ignored unknown parameter '"
+                                    << params[i].first << "' (check canonical parameter names)";
+            }
+        }
     };
     if (id == "gaussian_sensor_noise") {
         auto e = std::make_unique<GaussianSensorNoise>();
         get("position_sigma_m", e->positionSigmaM); get("altitude_sigma_m", e->altitudeSigmaM); get("velocity_sigma_ms", e->velocitySigmaMs);
         get("attitude_sigma_rad", e->attitudeSigmaRad); get("rate_sigma_rad_s", e->rateSigmaRadS); get("airspeed_sigma_ms", e->airspeedSigmaMs);
+        warnUnmatched();
         return e;
     }
     if (id == "sensor_latency") {
         double steps = 6.0;
         get("delay_steps", steps);
+        warnUnmatched();
         return std::make_unique<SensorLatency>(static_cast<unsigned>(std::max(0.0, steps)));
     }
     if (id == "constant_force") {
         auto e = std::make_unique<ConstantForce>();
         get("force_n_x", e->forceN[0]); get("force_n_y", e->forceN[1]); get("force_n_z", e->forceN[2]);
         get("moment_nm_l", e->momentNm[0]); get("moment_nm_m", e->momentNm[1]); get("moment_nm_n", e->momentNm[2]);
+        warnUnmatched();
         return e;
     }
     if (id == "wind_gusts") {
         auto e = std::make_unique<WindGusts>();
         get("mean_interval_s", e->meanIntervalS); get("peak_ms", e->peakMs); get("duration_s", e->durationS);
+        warnUnmatched();
         return e;
     }
     if (id == "gnss_degradation") {
         auto e = std::make_unique<GnssDegradation>();
         get("loss_probability_per_s", e->lossProbabilityPerS); get("outage_s", e->outageS); get("drift_m", e->driftM);
+        warnUnmatched();
         return e;
     }
     if (id == "wind_shear") {
@@ -237,11 +304,13 @@ std::unique_ptr<Effect> createBuiltinEffect(std::string_view id, const std::vect
         get("surface_roughness_m", e->surfaceRoughnessM); get("ekman_veer_deg", e->ekmanVeerDeg);
         get("jet_altitude_m", e->jetAltitudeM); get("jet_half_width_m", e->jetHalfWidthM);
         get("jet_speed_ms", e->jetSpeedMs); get("jet_from_deg", e->jetFromDeg);
+        warnUnmatched();
         return e;
     }
     if (id == "dryden_turbulence") {
         auto e = std::make_unique<DrydenTurbulence>();
         get("wind_20ft_ms", e->wind20ftMs); get("scale_multiplier", e->scaleMultiplier);
+        warnUnmatched();
         return e;
     }
     return nullptr;

@@ -83,6 +83,8 @@ private:
     double currentChunkEndTime_ = 0.0;
     bool chunkHasKeyframe_ = false;
     std::vector<std::uint8_t> chunkBuffer_;
+    std::vector<std::uint8_t> compressScratch_;
+    std::vector<char> ioBuf_;
     std::vector<RecordingChunkIndexEntry> chunkIndex_;
     std::map<std::uint32_t, RecordedVehicle> liveVehicles_;
     std::map<std::uint32_t, std::vector<MissionStore>> liveStores_;
