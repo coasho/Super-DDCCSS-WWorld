@@ -111,6 +111,8 @@ public:
     /// partial final lifetimes. Invalid dt, missing callbacks or any invalid environment reject
     /// the whole step atomically without mutation.
     std::vector<Trajectory> advance(double dt, std::function<Motion(const Decoy&)> environment);
+    /// Remove any live decoys matching `predicate` (e.g. terrain/water impact extinguishment).
+    std::size_t extinguishIf(const std::function<bool(const Decoy&)>& predicate);
     unsigned remaining(Kind kind) const;
     const Spec& spec() const noexcept { return spec_; }
     const std::vector<Decoy>& decoys() const;

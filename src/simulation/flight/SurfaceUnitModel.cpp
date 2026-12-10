@@ -177,9 +177,13 @@ bool SurfaceUnitModel::reset(const InitialConditions& ic) {
     fuelKg_ = spec_.fuelCapacityKg;
     tiltSign_ = ((seed_ & 1ull) == 0ull) ? 1.0 : -1.0;
 
-    // Ground SAM sites remain stationary at 0 m/s unless explicitly given road relocation speed.
-    const double initSpeed = std::isfinite(ic.airspeedTrueMs) ? std::max(0.0, ic.airspeedTrueMs) : 0.0;
-    speedMs_ = std::min(initSpeed, spec_.maxSpeedMs);
+    // Ground SAM sites remain stationary at 0 m/s unless explicitly given a road relocation speed
+    // within [0, maxSpeedMs]. Ignore aircraft-default InitialConditions::airspeedTrueMs (60.0 m/s)
+    // so deployed SAM batteries never drive away at full road speed unintentionally.
+    const bool explicitRoadSpeed = std::isfinite(ic.airspeedTrueMs) &&
+                                   ic.airspeedTrueMs >= 0.0 &&
+                                   ic.airspeedTrueMs <= spec_.maxSpeedMs;
+    speedMs_ = explicitRoadSpeed ? ic.airspeedTrueMs : 0.0;
     cmdSpeedMs_ = speedMs_;
     const double baseH = sampleSurfaceHeightM(latRad_, lonRad_);
     altMslM_ = baseH + spec_.cgAboveSurfaceM;

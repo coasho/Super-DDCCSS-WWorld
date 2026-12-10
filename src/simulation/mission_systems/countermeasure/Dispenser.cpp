@@ -359,6 +359,28 @@ std::vector<Trajectory> Dispenser::advance(double dt, std::function<Motion(const
     return trajectories;
 }
 
+std::size_t Dispenser::extinguishIf(const std::function<bool(const Decoy&)>& predicate) {
+    if (!predicate || decoys_.empty()) return 0;
+    std::vector<Decoy> survivors;
+    std::vector<Age> survivorAges;
+    survivors.reserve(decoys_.size());
+    survivorAges.reserve(ages_.size());
+    std::size_t removed = 0;
+    for (std::size_t i = 0; i < decoys_.size(); ++i) {
+        if (predicate(decoys_[i])) {
+            ++removed;
+            continue;
+        }
+        survivors.push_back(decoys_[i]);
+        survivorAges.push_back(ages_[i]);
+    }
+    if (removed > 0) {
+        decoys_.swap(survivors);
+        ages_.swap(survivorAges);
+    }
+    return removed;
+}
+
 unsigned Dispenser::remaining(Kind kind) const {
     return kind == Kind::Chaff ? chaff_ : kind == Kind::Flare ? flare_ : 0;
 }

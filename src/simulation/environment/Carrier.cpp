@@ -1130,6 +1130,20 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
     if (!haveCarrier) return;
     tel_.carrierId = carrier.id;
 
+    // Crashed or diverged wrecks must immediately release any engaged arresting wire
+    // and never apply live catapult, holdback, or hook forces.
+    if (s.crashed || s.diverged) {
+        if (tel_.wireCaught >= 1) {
+            fleet_->updateVisualWire(carrier.id, tel_.wireCaught, false, nullptr, 0.0);
+        }
+        tel_.catapultForceN = 0.0;
+        tel_.holdbackTensionN = 0.0;
+        tel_.wireCableTensionN = 0.0;
+        tel_.wheelChocksEngaged = false;
+        prevHookValid_ = false;
+        return;
+    }
+
     // Cache live aircraft mass from JSBSim
     if (!weightCached_) {
         weightLbs_ = ctx.property("inertia/weight-lbs");

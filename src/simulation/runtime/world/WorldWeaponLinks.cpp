@@ -164,6 +164,7 @@ ms::weapon::WeaponLinkPathV1 World::weaponLinkPathV1(const Entry& a,const Entry&
     double totalDb=freeSpaceDb+excessDb;
     if(!cached) {
         ms::rf::PathOptions options;options.frequencyHz=profile.frequencyHz;options.ground=ground_.get();options.skipLossIfMasked=true;
+        applyEnvironmentRain(options);
         const ms::rf::Terminal tA{x.latitudeRad,x.longitudeRad,x.altitudeMslM};
         const ms::rf::Terminal tB{y.latitudeRad,y.longitudeRad,y.altitudeMslM};
         const auto path=forward?ms::rf::computePath(tA,tB,options):ms::rf::computePath(tB,tA,options);
@@ -211,6 +212,7 @@ ms::weapon::WeaponLinkPathV1 World::weaponLinkPathV1(const Entry& a,const Entry&
                 }
                 if(!jHit) {
                     ms::rf::PathOptions options;options.frequencyHz=profile.frequencyHz;options.ground=ground_.get();options.skipLossIfMasked=true;
+                    applyEnvironmentRain(options);
                     const ms::rf::Terminal jA{em.state->latitudeRad,em.state->longitudeRad,em.state->altitudeMslM};
                     const ms::rf::Terminal jB{y.latitudeRad,y.longitudeRad,y.altitudeMslM};
                     const auto jPath=jFwd?ms::rf::computePath(jA,jB,options):ms::rf::computePath(jB,jA,options);
@@ -313,6 +315,7 @@ void World::evaluateWeaponGnssJamming() {
                     }
                     if(need1) {
                         ms::rf::PathOptions po;po.frequencyHz=kGpsL1Hz;po.ground=ground_.get();po.skipLossIfMasked=true;
+                        applyEnvironmentRain(po);
                         const auto p=ms::rf::computePathFromProfile(txTerm,rxTerm,po,profPtr,profN,profSpacing,flatH);
                         masked1=p.terrainMasked||!std::isfinite(p.totalDb)||!std::isfinite(p.freeSpaceDb);
                         excess1=masked1?0.0:std::max(0.0,p.totalDb-p.freeSpaceDb);
@@ -323,6 +326,7 @@ void World::evaluateWeaponGnssJamming() {
                             masked2=true;excess2=0.0;
                         } else {
                             ms::rf::PathOptions po;po.frequencyHz=kGpsL2Hz;po.ground=ground_.get();po.skipLossIfMasked=true;
+                            applyEnvironmentRain(po);
                             const auto p=ms::rf::computePathFromProfile(txTerm,rxTerm,po,profPtr,profN,profSpacing,flatH);
                             masked2=p.terrainMasked||!std::isfinite(p.totalDb)||!std::isfinite(p.freeSpaceDb);
                             excess2=masked2?0.0:std::max(0.0,p.totalDb-p.freeSpaceDb);

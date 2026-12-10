@@ -51,7 +51,9 @@ RainCoefficients rainCoefficients(double fGhz, double elevationRad, double tiltR
 }
 
 double rainSpecificDbPerKm(double fGhz, double rateMmH, double elevationRad, double tiltRad) noexcept {
-    if (!(rateMmH > 0.0)) return 0.0;
+    // ITU-R P.838-3 is defined for 1-1000 GHz; below 0.5 GHz (VHF/low-UHF radars),
+    // Rayleigh rain scattering is physically negligible (< 1e-5 dB/km).
+    if (!(rateMmH > 0.0) || !(fGhz >= 0.5)) return 0.0;
     const RainCoefficients c = rainCoefficients(fGhz, elevationRad, tiltRad);
     return c.k * std::pow(rateMmH, c.alpha); // (1)
 }

@@ -569,6 +569,7 @@ ms::Reason World::dispense(std::uint32_t vehicle, bool flare) {
     if (!e->dispenser->remaining(kind)) return ms::Reason::Expended;
     if (nextDecoyId_ >= kDesignations) return ms::Reason::NotSupported;
     const auto& s = pool_->states()[e->slot];
+    if (s.crashed || s.diverged) return ms::Reason::PayloadOff;
     const V v = velocity(s);
     const auto& cmSpec = e->dispenser->spec();
     // Physical aft-ventral countermeasure dispenser buckets (e.g. AN/ALE-40/47 on tail boom / aft ventral fairing)
@@ -938,6 +939,7 @@ void World::prepareEngagements() {
                             ms::rf::PathOptions path;
                             path.frequencyHz = pl.rfFreqHz;
                             path.skipLossIfMasked = true;
+                            applyEnvironmentRain(path);
                             const auto pr = ms::rf::computePathFromProfile(
                                 pl.rxOrigin, {place.latitudeRad, place.longitudeRad, 0.0},
                                 path, nullptr, nBand, spBand, 0.0);
@@ -962,6 +964,7 @@ void World::prepareEngagements() {
                         path.ground = ground_.get();
                         path.frequencyHz = pl.rfFreqHz;
                         path.skipLossIfMasked = true;
+                        applyEnvironmentRain(path);
                         ms::rf::PathResult pr;
                         if (bandPrefixFlat) {
                             const int nBand = std::clamp(static_cast<int>(std::ceil(dBand / pl.profStepM)) + 1, 3, 2001);
@@ -1215,6 +1218,7 @@ void World::prepareEngagements() {
                 }
             }
             ms::rf::PathOptions po;po.ground=ground_.get();po.frequencyHz=freqHz;po.skipLossIfMasked=true;
+            applyEnvironmentRain(po);
             const auto pr=ms::rf::computePath({s.latitudeRad,s.longitudeRad,s.altitudeMslM},bTerm,po);
             outMasked=pr.terrainMasked||!std::isfinite(pr.totalDb)||!std::isfinite(pr.freeSpaceDb);
             outExcessDb=outMasked?0.0:std::max(0.0,pr.totalDb-pr.freeSpaceDb);
@@ -1231,6 +1235,7 @@ void World::prepareEngagements() {
             scene.receiverExcessLossDb=heat?0:rxExcess;
             if(semi&&illuminator&&launcher) {
                 ms::rf::PathOptions path;path.ground=ground_.get();path.frequencyHz=freqHz;path.skipLossIfMasked=true;
+                applyEnvironmentRain(path);
                 const auto& tx=pool_->states()[launcher->slot];
                 const auto ray=delta(position,point(tx.positionEcef));const double raw[3]={ray.x,ray.y,ray.z};double body[3];ms::geom::toBody(tx,raw,body);
                 const auto transmitter=ms::rf::computePath({tx.latitudeRad,tx.longitudeRad,tx.altitudeMslM},terminal(position),path);
@@ -1288,6 +1293,7 @@ void World::prepareEngagements() {
                     ms::rf::PathOptions po;
                     po.ground = ground_.get();
                     po.frequencyHz = em.frequencyHz;
+                    applyEnvironmentRain(po);
                     const auto pr = ms::rf::computePath(
                         {s.latitudeRad, s.longitudeRad, s.altitudeMslM},
                         {em.state->latitudeRad, em.state->longitudeRad, em.state->altitudeMslM}, po);
@@ -1806,6 +1812,7 @@ void World::prepareEngagements() {
                                     ms::rf::PathOptions path;
                                     path.frequencyHz = rfFreqHz;
                                     path.skipLossIfMasked = true;
+                                    applyEnvironmentRain(path);
                                     const auto pr = ms::rf::computePathFromProfile(
                                         rxOrigin, {place.latitudeRad, place.longitudeRad, 0.0},
                                         path, nullptr, nBand, spBand, 0.0);
@@ -1831,6 +1838,7 @@ void World::prepareEngagements() {
                                 path.ground = ground_.get();
                                 path.frequencyHz = rfFreqHz;
                                 path.skipLossIfMasked = true;
+                                applyEnvironmentRain(path);
                                 ms::rf::PathResult pr;
                                 if (bandPrefixFlat) {
                                     const int nBand = std::clamp(static_cast<int>(std::ceil(dBand / profStepM)) + 1, 3, 2001);
@@ -1998,6 +2006,14 @@ void World::prepareEngagements() {
                 {-north*sl*co-east*so-down*cl*co,-north*sl*so+east*co-down*cl*so,north*cl-down*sl},rho};
         });
         decoyTrajectories_.insert(decoyTrajectories_.end(),trajectories.begin(),trajectories.end());
+        // Extinguish any flare or chaff dipole cloud that has impacted terrain or ocean surface
+        // so low-altitude decoys never plunge underground and burn below surface datum.
+        dispenser->extinguishIf([&](const ms::countermeasure::Decoy& d) {
+            const auto geo = terminal({d.position.x, d.position.y, d.position.z});
+            double groundM = ground_ ? ground_->pointHeightAboveEllipsoidM(geo.latitudeRad, geo.longitudeRad) : 0.0;
+            if (!std::isfinite(groundM)) groundM = 0.0;
+            return geo.heightM <= groundM;
+        });
     }
     retiredDispensers_.erase(std::remove_if(retiredDispensers_.begin(),retiredDispensers_.end(),
         [](const auto& d){return d->decoys().empty();}),retiredDispensers_.end());

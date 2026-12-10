@@ -5,6 +5,7 @@
 #include "simulation/flight/PilotPhysiology.h"
 #include "simulation/flight/SurfaceUnitModel.h"
 #include "simulation/mission_systems/optical/OpticalSensor.h"
+#include "simulation/mission_systems/rf/Rain.h"
 #include "simulation/runtime/world/World.h"
 
 #include <catch2/catch_approx.hpp>
@@ -981,4 +982,338 @@ TEST_CASE("Astronomical solar glare blinds MWIR optical/IR sensors into the Sun 
         REQUIRE(std::abs(fastDir[1] - refDir[1]) < 1e-12);
         REQUIRE(std::abs(fastDir[2] - refDir[2]) < 1e-12);
     }
+}
+
+TEST_CASE("ITU-R P.838-3 live rain attenuation degrades X-band radar below cloud top while sparing VHF and high-altitude paths",
+          "[physics][rf][rain]") {
+    // 1. VHF/low-UHF (< 0.5 GHz) suffers negligible Rayleigh rain loss; X-band (10 GHz) attenuates strongly in 50 mm/h rain.
+    CHECK(ms::rf::rainSpecificDbPerKm(0.15, 50.0, 0.0, 0.0) == 0.0);
+    CHECK(ms::rf::rainSpecificDbPerKm(0.45, 50.0, 0.0, 0.0) == 0.0);
+    CHECK(ms::rf::rainSpecificDbPerKm(10.0, 50.0, 0.0, 0.0) > 1.0);
+
+    // 2. Live World X-band APG-68 radar test: clear vs heavy rain below rainHeightM, and immunity above rainHeightM.
+    auto measureRadarSnr = [](double altM, double initialPrecip, double switchedPrecip) -> double {
+        session::World w(makeOpts("rf-rain-test", 7771));
+        sim::EnvironmentState env = w.environment();
+        env.cloudBaseM = 2000.0; // rainHeightM = 3500 m
+        env.precipitation = initialPrecip;
+        w.setEnvironment(env);
+
+        session::VehicleSpec rxSpec;
+        rxSpec.type = "jsbsim:f16c";
+        rxSpec.name = "blue-radar";
+        rxSpec.initial.latitudeDeg = 36.0;
+        rxSpec.initial.longitudeDeg = 122.0;
+        rxSpec.initial.altitudeMslM = altM;
+        rxSpec.initial.headingDeg = 0.0;
+        rxSpec.initial.airspeedTrueMs = 230.0;
+        const std::uint32_t rx = w.createVehicle(rxSpec);
+        REQUIRE(rx != 0u);
+        holdLevel(w, rx, 0.0, 230.0);
+
+        session::VehicleSpec tgtSpec;
+        tgtSpec.type = "jsbsim:f16c";
+        tgtSpec.name = "red-target";
+        tgtSpec.initial.latitudeDeg = 36.110; // ~12.2 km north (2-way ~24.4 km rain path)
+        tgtSpec.initial.longitudeDeg = 122.0;
+        tgtSpec.initial.altitudeMslM = altM;
+        tgtSpec.initial.headingDeg = 180.0;
+        tgtSpec.initial.airspeedTrueMs = 230.0;
+        const std::uint32_t tgt = w.createVehicle(tgtSpec);
+        REQUIRE(tgt != 0u);
+        holdLevel(w, tgt, 180.0, 230.0);
+
+        const int radarIdx = findPayload(w, rx, ms::Family::AirRadar);
+        REQUIRE(radarIdx >= 0);
+        setOperate(w, rx, static_cast<std::uint16_t>(radarIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 250; ++k) {
+            w.step();
+            const auto* host = w.missionSystems(rx);
+            if (host && host->payloads()[static_cast<std::size_t>(radarIdx)].state == ms::PayloadState::Operate) break;
+        }
+        ms::AmtiCommand scan;
+        scan.payload = static_cast<std::uint16_t>(radarIdx);
+        scan.azimuthCentreRad = 0.0;
+        scan.elevationCentreRad = 0.0;
+        scan.azimuthHalfWidthRad = 15.0 * units::kDegreesToRadians;
+        scan.bars = 2;
+        scan.rangeScaleM = 60000.0;
+        REQUIRE(w.submit(rx, scan).status == control::CommandStatus::Accepted);
+
+        // Warm up pathExcess_ cache under initialPrecip first, then switch to switchedPrecip
+        // to prove World::setEnvironment invalidates stale RF cache entries immediately.
+        for (int k = 0; k < 15; ++k) w.step();
+        if (switchedPrecip != initialPrecip) {
+            env.precipitation = switchedPrecip;
+            w.setEnvironment(env);
+        }
+        std::uint64_t since = 0;
+        for (const auto& d : w.amtiDetections(rx, static_cast<std::uint16_t>(radarIdx), 0)) {
+            since = std::max(since, d.serial + 1);
+        }
+        double bestSnr = -1e9;
+        for (int k = 0; k < 45; ++k) {
+            w.step();
+            for (const auto& d : w.amtiDetections(rx, static_cast<std::uint16_t>(radarIdx), since)) {
+                if (d.truth == tgt && std::isfinite(d.snrDb)) bestSnr = std::max(bestSnr, d.snrDb);
+            }
+        }
+        return bestSnr;
+    };
+
+    const double clearLowSnr = measureRadarSnr(1200.0, 0.0, 0.0);
+    const double rainLowSnr = measureRadarSnr(1200.0, 0.0, 0.65); // switched mid-run: R ~ 25.1 mm/h -> ~0.6 dB/km -> ~14 dB 2-way!
+    CHECK(clearLowSnr > 20.0);
+    CHECK(rainLowSnr > -100.0);
+    CHECK(clearLowSnr - rainLowSnr >= 8.0);
+
+    // Above rainHeightM (3500 m): 6000 m path must suffer 0 dB rain loss!
+    const double clearHighSnr = measureRadarSnr(6000.0, 0.0, 0.0);
+    const double rainHighSnr = measureRadarSnr(6000.0, 0.0, 0.65);
+    CHECK(clearHighSnr > 20.0);
+    CHECK(std::abs(clearHighSnr - rainHighSnr) < 0.25);
+}
+
+TEST_CASE("Cannon strafing physically damages and destroys ground SAM SurfaceUnitModel via swept OBB intersection",
+          "[physics][gun][sam]") {
+    session::World w(makeOpts("gun-strafe-sam", 5512));
+
+    session::VehicleSpec samSpec;
+    samSpec.type = "surface:sam_patriot";
+    samSpec.name = "red-patriot";
+    samSpec.initial.latitudeDeg = 36.0060; // ~667 m north
+    samSpec.initial.longitudeDeg = 122.0;
+    samSpec.initial.altitudeMslM = 0.0;
+    samSpec.initial.headingDeg = 90.0;
+    samSpec.initial.onGround = true;
+    const std::uint32_t samId = w.createVehicle(samSpec);
+    REQUIRE(samId != 0u);
+    const int samRadarIdx = findPayload(w, samId, ms::Family::AirRadar);
+    REQUIRE(samRadarIdx >= 0);
+    setOperate(w, samId, static_cast<std::uint16_t>(samRadarIdx), ms::PayloadState::Operate);
+
+    session::VehicleSpec jetSpec;
+    jetSpec.type = "jsbsim:a10c";
+    jetSpec.name = "blue-hawg";
+    jetSpec.initial.latitudeDeg = 36.0;
+    jetSpec.initial.longitudeDeg = 122.0;
+    jetSpec.initial.altitudeMslM = 42.0; // low-level gun run: steady -6.1 deg resultant bullet trajectory walks straight through Patriot across d = 420..340 m
+    jetSpec.initial.headingDeg = 0.0;
+    jetSpec.initial.airspeedTrueMs = 175.0;
+    const std::uint32_t jetId = w.createVehicle(jetSpec);
+    REQUIRE(jetId != 0u);
+    holdLevel(w, jetId, 0.0, 175.0);
+
+    const int gunIdx = findPayload(w, jetId, ms::Family::Gun);
+    REQUIRE(gunIdx >= 0);
+    setOperate(w, jetId, static_cast<std::uint16_t>(gunIdx), ms::PayloadState::Operate);
+    for (int k = 0; k < 10; ++k) {
+        w.step();
+        const auto* host = w.missionSystems(jetId);
+        if (host && host->payloads()[static_cast<std::size_t>(gunIdx)].state == ms::PayloadState::Operate) break;
+    }
+
+    ms::PayloadTask fireTask;
+    fireTask.payload = static_cast<std::uint16_t>(gunIdx);
+    fireTask.kind = ms::TaskKind::Fire;
+    fireTask.rounds = 240;
+    REQUIRE(w.submit(jetId, fireTask).status == control::CommandStatus::Accepted);
+
+    for (int k = 0; k < 110; ++k) w.step();
+
+    const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(w.model(samId));
+    REQUIRE(surf != nullptr);
+    CHECK(surf->damageState().hullIntegrity < 0.15);
+    CHECK(surf->damageState().destroyed);
+    CHECK(surf->damageState().radarDisabled);
+    CHECK(w.missionSystems(samId)->payloads()[static_cast<std::size_t>(samRadarIdx)].state == ms::PayloadState::Failed);
+    // Also verify default-IC deployed SAM stays stationary at 0 m/s (regression check against 60 m/s aircraft IC default).
+    CHECK(w.vehicleState(samId)->airspeedTrueMs == Catch::Approx(0.0).margin(1e-6));
+
+    bool sawGunDestroyEvent = false;
+    for (const auto& ev : w.engagementEvents(0)) {
+        if (ev.kind == "damage" && ev.target == samId && ev.destroyed) {
+            sawGunDestroyEvent = true;
+            break;
+        }
+    }
+    CHECK(sawGunDestroyEvent);
+}
+
+TEST_CASE("Undamaged targetExtentRmsM provides real geometric scaling to optical IR sensing before any hit",
+          "[physics][extent][optical]") {
+    auto measureIdleHeadOnIrDb = [](const std::string& targetType) -> double {
+        session::World w(makeOpts("extent-ir-" + targetType, 9101));
+        session::VehicleSpec obsSpec;
+        obsSpec.type = "jsbsim:f35a";
+        obsSpec.name = "blue-eots";
+        obsSpec.initial.latitudeDeg = 36.0;
+        obsSpec.initial.longitudeDeg = 122.0;
+        obsSpec.initial.altitudeMslM = 8000.0;
+        obsSpec.initial.headingDeg = 0.0;
+        obsSpec.initial.airspeedTrueMs = 250.0;
+        const std::uint32_t obs = w.createVehicle(obsSpec);
+        REQUIRE(obs != 0u);
+        holdLevel(w, obs, 0.0, 250.0);
+
+        session::VehicleSpec tgtSpec;
+        tgtSpec.type = targetType;
+        tgtSpec.name = "target-airframe";
+        tgtSpec.initial.latitudeDeg = 36.135; // ~15 km north, head-on
+        tgtSpec.initial.longitudeDeg = 122.0;
+        tgtSpec.initial.altitudeMslM = 8000.0;
+        tgtSpec.initial.headingDeg = 180.0;
+        tgtSpec.initial.airspeedTrueMs = 260.0; // Mach ~0.84 -> kinetic skin heating scales with extent^2!
+        const std::uint32_t tgt = w.createVehicle(tgtSpec);
+        REQUIRE(tgt != 0u);
+        // Set idle throttle so kinetic skin contrast (which scales with nominalExtentRmsM^2) is clearly visible.
+        control::ActuatorCommand idle{};
+        idle.throttle = 0.05;
+        w.command(tgt, control::Command{idle});
+
+        const int eotsIdx = findLaserOpticalPayload(w, obs);
+        REQUIRE(eotsIdx >= 0);
+        setOperate(w, obs, static_cast<std::uint16_t>(eotsIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 200; ++k) {
+            w.step();
+            const auto* host = w.missionSystems(obs);
+            if (host && host->payloads()[static_cast<std::size_t>(eotsIdx)].state == ms::PayloadState::Operate) break;
+        }
+        ms::PayloadTask scan;
+        scan.payload = static_cast<std::uint16_t>(eotsIdx);
+        scan.kind = ms::TaskKind::Search;
+        scan.azimuthCentreRad = 0.0;
+        scan.elevationCentreRad = 0.0;
+        scan.azimuthHalfWidthRad = 20.0 * units::kDegreesToRadians;
+        scan.elevationHalfWidthRad = 15.0 * units::kDegreesToRadians;
+        REQUIRE(w.submit(obs, scan).status == control::CommandStatus::Accepted);
+
+        double maxDb = -1e9;
+        for (int k = 0; k < 25; ++k) {
+            w.step();
+            for (const auto& c : w.contacts(obs, static_cast<std::uint16_t>(eotsIdx))) {
+                if (c.truth == tgt && std::isfinite(c.strengthDb)) maxDb = std::max(maxDb, c.strengthDb);
+            }
+        }
+        return maxDb;
+    };
+
+    // Undamaged KC-46A (~50 m widebody, extent ~20.5 m) must have dramatically stronger skin/hull IR signature
+    // than undamaged F-16C (~15 m fighter, extent ~5.3 m) even before taking any damage.
+    const double f16Db = measureIdleHeadOnIrDb("jsbsim:f16c");
+    const double kc46Db = measureIdleHeadOnIrDb("jsbsim:kc46a");
+    CHECK(f16Db > 0.0);
+    CHECK(kc46Db > f16Db + 2.0);
+}
+
+TEST_CASE("Crashed aircraft wrecks stop radiating radar emissions and reject countermeasure dispensing",
+          "[physics][wreck][emissions]") {
+    session::World w(makeOpts("wreck-silence", 6201));
+
+    session::VehicleSpec diverSpec;
+    diverSpec.type = "jsbsim:f16c";
+    diverSpec.name = "red-diver";
+    diverSpec.initial.latitudeDeg = 36.0;
+    diverSpec.initial.longitudeDeg = 122.0;
+    diverSpec.initial.altitudeMslM = 120.0;
+    diverSpec.initial.headingDeg = 0.0;
+    diverSpec.initial.pitchDeg = -35.0;
+    diverSpec.initial.airspeedTrueMs = 180.0;
+    const std::uint32_t diver = w.createVehicle(diverSpec);
+    REQUIRE(diver != 0u);
+
+    session::VehicleSpec obsSpec;
+    obsSpec.type = "jsbsim:f16c";
+    obsSpec.name = "blue-rwr";
+    obsSpec.initial.latitudeDeg = 36.09; // ~10 km north
+    obsSpec.initial.longitudeDeg = 122.0;
+    obsSpec.initial.altitudeMslM = 3000.0;
+    obsSpec.initial.headingDeg = 180.0;
+    obsSpec.initial.airspeedTrueMs = 230.0;
+    const std::uint32_t obs = w.createVehicle(obsSpec);
+    REQUIRE(obs != 0u);
+    holdLevel(w, obs, 180.0, 230.0);
+
+    const int radarIdx = findPayload(w, diver, ms::Family::AirRadar);
+    const int cmIdx = findPayload(w, diver, ms::Family::Countermeasures);
+    const int rwrIdx = findPayload(w, obs, ms::Family::Esm);
+    REQUIRE(radarIdx >= 0);
+    REQUIRE(cmIdx >= 0);
+    REQUIRE(rwrIdx >= 0);
+
+    setOperate(w, diver, static_cast<std::uint16_t>(cmIdx), ms::PayloadState::Operate);
+    setOperate(w, obs, static_cast<std::uint16_t>(rwrIdx), ms::PayloadState::Operate);
+    setOperate(w, diver, static_cast<std::uint16_t>(radarIdx), ms::PayloadState::Operate);
+    // Keep diver nose diving to ground once radar/CM operate (or simply test immediately once crashed).
+    w.step();
+    REQUIRE_FALSE(w.vehicleState(diver)->crashed);
+    CHECK(w.dispense(diver, true) == ms::Reason::None);
+
+    // Step until diver impacts ground and crashes.
+    double crashTimeS = -1.0;
+    for (int k = 0; k < 180; ++k) {
+        w.step();
+        if (w.vehicleState(diver)->crashed) {
+            crashTimeS = w.simTime();
+            break;
+        }
+    }
+    REQUIRE(crashTimeS > 0.0);
+
+    // Crashed burning wreck MUST reject countermeasure dispense!
+    CHECK(w.dispense(diver, true) == ms::Reason::PayloadOff);
+
+    // Even if radar payload stays nominally tasked, crashed wreck must emit ZERO new radar radiation.
+    ms::AmtiCommand scan;
+    scan.payload = static_cast<std::uint16_t>(radarIdx);
+    scan.azimuthCentreRad = 0.0;
+    scan.elevationCentreRad = 0.0;
+    scan.azimuthHalfWidthRad = 60.0 * units::kDegreesToRadians;
+    scan.bars = 4;
+    (void)w.submit(diver, scan);
+    for (int k = 0; k < 20; ++k) w.step();
+    for (const auto& c : w.contacts(obs, static_cast<std::uint16_t>(rwrIdx))) {
+        if (c.truth == diver) {
+            CHECK(c.timeS <= crashTimeS + 0.05);
+        }
+    }
+}
+
+TEST_CASE("Low-altitude flares extinguish on terrain/ocean impact instead of burning underground",
+          "[physics][decoy][ground]") {
+    session::World w(makeOpts("low-alt-flare", 8812));
+
+    session::VehicleSpec jetSpec;
+    jetSpec.type = "jsbsim:f16c";
+    jetSpec.name = "sea-skimmer";
+    jetSpec.initial.latitudeDeg = 36.0;
+    jetSpec.initial.longitudeDeg = 122.0;
+    jetSpec.initial.altitudeMslM = 18.0; // skimming 18 m over sea level (ground = 0 m)
+    jetSpec.initial.headingDeg = 0.0;
+    jetSpec.initial.airspeedTrueMs = 200.0;
+    const std::uint32_t jet = w.createVehicle(jetSpec);
+    REQUIRE(jet != 0u);
+    holdLevel(w, jet, 0.0, 200.0);
+
+    const int cmIdx = findPayload(w, jet, ms::Family::Countermeasures);
+    REQUIRE(cmIdx >= 0);
+    setOperate(w, jet, static_cast<std::uint16_t>(cmIdx), ms::PayloadState::Operate);
+    w.step();
+
+    REQUIRE(w.dispense(jet, true) == ms::Reason::None);
+    REQUIRE(w.decoys().size() == 1u);
+    const double releaseT = w.simTime();
+
+    // Advance 2.0 s (60 ticks) — less than half of MJU-7/B's 4.2 s burn life,
+    // yet ventral ejection (~18 m/s down from 18 m AGL) + gravity impacts sea level in ~0.8 s.
+    bool extinguishedEarly = false;
+    for (int k = 0; k < 60; ++k) {
+        w.step();
+        if (w.decoys().empty()) {
+            extinguishedEarly = true;
+            break;
+        }
+    }
+    CHECK(extinguishedEarly);
+    CHECK((w.simTime() - releaseT) < 2.5);
 }

@@ -91,6 +91,7 @@ struct PerformanceProfile; // fsim/PerformanceProfile.h
 namespace fsim::ms::damage { struct SceneLiquidInputs; struct SceneLiquidOnlyWork; }
 namespace fsim::ms::components { struct ThermalReticleResultV1; }
 
+namespace fsim::ms::rf { struct PathOptions; }
 namespace fsim::session {
 
 class World;
@@ -915,6 +916,7 @@ private:
         double fireEmberAccumS = 0.0;      ///< throttle accumulator for in-flight burning sparks/embers
         bool crewLost = false;             ///< its controls held where they were
         bool crewEjected = false;          ///< VIS-M11: pilot ejection already triggered once for this life
+        double nominalExtentRmsM = 0.0;    ///< cached undamaged uniform bounding-volume RMS extent (m) for O(1) radar/IR queries
         sim::PilotPhysiology pilot;        ///< physiological G-tolerance, AGSM stamina & G-LOC state
         std::uint8_t pilotEventMask = 0;   ///< bit0=entered G-LOC, bit1=recovered (flushed on main thread)
         ms::damage::VehicleDestructionState destruction;
@@ -1108,6 +1110,8 @@ private:
                                           const control::PatternShape* shape);
     void preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim::ControlInputs& inputs);
     void applyEnvironment(sim::FlightModel& model) const;
+    /// Populate ITU-R P.838-3 rain parameters from live EnvironmentState::precipitation (exact no-op when clear).
+    void applyEnvironmentRain(ms::rf::PathOptions& po) const noexcept;
     void levelChanged(Entry& e);
     void publishVehicle(const Entry& e);
     static bool parseType(const std::string& type, std::string& family, std::string& aircraft);

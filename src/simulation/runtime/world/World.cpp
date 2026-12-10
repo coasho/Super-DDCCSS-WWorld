@@ -682,9 +682,10 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
         e->refuelProbePos01 = 1.0;
     }
     e->controlDivider = std::max(1u, spec.controlDivider);
-    // Neutral defaults until the first command: cruise power airborne, idle on the ground.
-    e->inputs.setThrottleAll(spec.initial.onGround ? 0.0 : 0.65);
-    e->inputs.gearDown = spec.initial.onGround ? 1.0 : 0.0;
+    // Neutral defaults until the first command: cruise power airborne, idle on the ground / surface units.
+    const bool parkedOnSurface = spec.initial.onGround || (family == "surface");
+    e->inputs.setThrottleAll(parkedOnSurface ? 0.0 : 0.65);
+    e->inputs.gearDown = parkedOnSurface ? 1.0 : 0.0;
     e->stack.setInitialInputs(e->inputs);
     e->profile = profiles_[aircraft];
     e->catalog = catalogs_[aircraft];
@@ -766,17 +767,58 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
         e->effects.push_back(std::move(deckFx));
     }
     sim::FlightModel& model = pool_->vehicle(slot);
-    if (family != "surface") {
+    if (family == "surface") {
+        if (const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(&model)) {
+            const auto& sp = surf->spec();
+            e->nominalExtentRmsM = std::sqrt((sp.lengthM * sp.lengthM + sp.beamM * sp.beamM + sp.heightM * sp.heightM) / 12.0);
+        }
+    } else {
         bool hasCrew = false;
         bool hasGSuit = false;
         if (const auto afIt = airframes_.find(aircraft); afIt != airframes_.end() && afIt->second) {
-            for (const auto& c : afIt->second->components) {
+            const auto& frame = *afIt->second;
+            for (const auto& c : frame.components) {
                 if (c.kind == "crew") {
                     hasCrew = true;
                     break;
                 }
             }
-            hasGSuit = (afIt->second->nLimit[1] >= 6.0);
+            hasGSuit = (frame.nLimit[1] >= 6.0);
+            // Precompute undamaged uniform bounding-volume RMS extent once for O(1) radar/IR queries.
+            double lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+            bool any = false;
+            auto includePt = [&](const ms::damage::V3& v) noexcept {
+                any = true;
+                lo[0] = std::min(lo[0], v.x); hi[0] = std::max(hi[0], v.x);
+                lo[1] = std::min(lo[1], v.y); hi[1] = std::max(hi[1], v.y);
+                lo[2] = std::min(lo[2], v.z); hi[2] = std::max(hi[2], v.z);
+            };
+            if (frame.contactGeometry) {
+                for (std::size_t i = 0; i < frame.panels.size(); ++i) {
+                    if (const auto* m = frame.contactGeometry->panel(i)) { includePt(m->low); includePt(m->high); }
+                }
+                for (std::size_t i = 0; i < frame.components.size(); ++i) {
+                    if (const auto* m = frame.contactGeometry->component(i)) { includePt(m->low); includePt(m->high); }
+                }
+            }
+            if (!any) {
+                for (const auto& p : frame.panels) {
+                    if (p.surface) {
+                        for (const auto& corner : p.corners) includePt(corner);
+                    } else {
+                        includePt(p.centre - p.half);
+                        includePt(p.centre + p.half);
+                    }
+                }
+                for (const auto& c : frame.components) {
+                    includePt(c.centre - c.half);
+                    includePt(c.centre + c.half);
+                }
+            }
+            if (any) {
+                const double dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
+                e->nominalExtentRmsM = std::sqrt((dx * dx + dy * dy + dz * dz) / 12.0);
+            }
         }
         const double seatReclineDeg = (aircraft.rfind("f16", 0) == 0) ? 30.0 : 13.0;
         e->pilot.configure(hasCrew, hasGSuit, options_.seed ^ (static_cast<std::uint64_t>(id) * 0x517CC1B727220A95ull), seatReclineDeg);
@@ -1311,10 +1353,15 @@ void World::stepDms() {
                             ms::rf::PathOptions po;
                             po.frequencyHz = spec.frequencyHz;
                             po.ground = world.ground_.get();
+                            world.applyEnvironmentRain(po);
                             const ms::rf::Terminal tA{em.state->latitudeRad, em.state->longitudeRad, em.state->altitudeMslM};
                             const ms::rf::Terminal tB{latB, lonB, hB};
                             const auto path = fwd ? ms::rf::computePath(tA, tB, po) : ms::rf::computePath(tB, tA, po);
-                            const double excess = std::isfinite(path.totalDb) ? std::max(0.0, path.totalDb - path.freeSpaceDb) : 0.0;
+                            if (!std::isfinite(path.totalDb) || !std::isfinite(path.freeSpaceDb)) {
+                                world.pathExcess_.put(pkey, PathExcess{world.simTime_, 0.0, path.terrainMasked, false});
+                                continue;
+                            }
+                            const double excess = std::max(0.0, path.totalDb - path.freeSpaceDb);
                             world.pathExcess_.put(pkey, PathExcess{world.simTime_, excess, path.terrainMasked, true});
                             jamLossDb = fsplDb + excess;
                         }
@@ -2367,6 +2414,8 @@ void World::clearEffects(std::uint32_t id) {
 void World::setEnvironment(const sim::EnvironmentState& environment) {
     environment_ = environment;
     environment_.revision = appliedEnvironment_ == ~0ull ? 1 : appliedEnvironment_ + 1;
+    // Invalidate cached RF excess losses because precipitation/cloud-top changes ITU-R P.838-3 rain attenuation.
+    pathExcess_.clear();
     if (publisher_) publisher_->setEnvironment(environment_);
     if (carriers_) {
         carriers_->setEnvironment(environment_.windDirectionDeg, environment_.windSpeedMs,
@@ -2388,6 +2437,16 @@ void World::applyEnvironment(sim::FlightModel& model) const {
     model.setWindNed(-env.windSpeedMs * std::cos(dir), -env.windSpeedMs * std::sin(dir), 0.0);
     model.setTurbulence(env.turbulence, std::max(env.windSpeedMs, 1.0));
     model.setAtmosphere(env.temperatureSeaLevelK, env.pressureSeaLevelPa);
+}
+
+void World::applyEnvironmentRain(ms::rf::PathOptions& po) const noexcept {
+    if (!(environment_.precipitation > 0.0) || !std::isfinite(environment_.precipitation)) return;
+    const double p = std::clamp(environment_.precipitation, 0.0, 1.0);
+    // Marshall-Palmer precipitation rate (mm/h) consistent with OpticalSensor.cpp:
+    // p=0.25 -> ~5.4 mm/h (moderate), p=0.50 -> ~16.5 mm/h (heavy), p=1.0 -> 50 mm/h (thunderstorm).
+    po.rainRateMmH = 50.0 * std::pow(p, 1.6);
+    const double cloudBase = std::isfinite(environment_.cloudBaseM) ? environment_.cloudBaseM : 2000.0;
+    po.rainHeightM = std::clamp(cloudBase + 1500.0, 1000.0, 8000.0);
 }
 
 void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim::ControlInputs& inputs) {

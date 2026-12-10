@@ -708,7 +708,15 @@ void World::flyReleases() {
                         w->plantAdapter.availability[k]==ms::components::AvailabilityV1::Available) for (std::size_t j=0;j<3;++j)
                         w->plantMetadata[k][j]=model.property(std::string("fsim/components/")+kinds[k]+"/"+fields[j]);
                 }
-                if (releasedCard) w->contactNoseFromOriginBodyM=authoredContactNose(pool_->vehicle(w->slot));
+                if (releasedCard) {
+                    w->contactNoseFromOriginBodyM=authoredContactNose(pool_->vehicle(w->slot));
+                    const double lenM = releasedCard->value("length_m", 0.0);
+                    const double diamM = releasedCard->value("diameter_m", 0.0);
+                    if (lenM > 0.0) {
+                        const double d = (diamM > 0.0) ? diamM : (lenM * 0.08);
+                        w->nominalExtentRmsM = std::sqrt((lenM * lenM + 2.0 * d * d) / 12.0);
+                    }
+                }
                 if (releasedCard && (guided || armedEffects)) {
                     const auto warhead=w->warheadAdapter ? std::optional<ms::damage::Warhead>{w->warheadAdapter->model()}
                                                         : ms::damage::warheadOf(*releasedCard);
@@ -1058,10 +1066,11 @@ void World::sense() {
                     if (c.id == target) return c.extentRmsM;
                 return 0.0;
             }
-            const auto* e=world.entry(target);
-            if(!e||!e->damage)return 0.;
+            const auto* e=world.entryFast(target);
+            if(!e)return 0.;
+            if(!e->damage)return e->nominalExtentRmsM;
             const auto view=e->damage->attachedGeometry();const auto& frame=view.airframe();
-            if(!frame.contactGeometry)return 0.;
+            if(!frame.contactGeometry)return e->nominalExtentRmsM;
             double lo[3]={INFINITY,INFINITY,INFINITY},hi[3]={-INFINITY,-INFINITY,-INFINITY};
             bool any=false;
             auto include=[&](const ms::damage::ContactMesh* mesh){
@@ -1071,42 +1080,52 @@ void World::sense() {
             };
             for(auto i:view.panelIndices())include(frame.contactGeometry->panel(i));
             for(auto i:view.componentIndices())include(frame.contactGeometry->component(i));
-            if(!any)return 0.;
+            if(!any)return e->nominalExtentRmsM;
             double squared=0;for(int k=0;k<3;++k)squared+=(hi[k]-lo[k])*(hi[k]-lo[k]);
             return std::sqrt(squared/12.); // uniform bounding-volume RMS, explicitly an engineering geometry scale
         }
-        double pathLossDb(std::uint32_t target, double frequencyHz) const override {
-            const Entry* a = ownEntry ? ownEntry : world.entryFast(own);
-            if (!a) return 200.0;
-            const sim::VehicleState& sa = states[a->slot];
-            double bEcef[3] = {0.0, 0.0, 0.0};
-            double bLat = 0.0, bLon = 0.0, bAlt = 0.0;
-            if (const Entry* b = world.entryFast(target)) {
-                const sim::VehicleState& sb = states[b->slot];
-                bEcef[0] = sb.positionEcef[0], bEcef[1] = sb.positionEcef[1], bEcef[2] = sb.positionEcef[2];
-                bLat = sb.latitudeRad, bLon = sb.longitudeRad, bAlt = sb.altitudeMslM;
-            } else if (target >= ms::kDecoyIds) {
-                bool foundChaff = false;
+        bool resolveRfEndpoint(std::uint32_t id, double ecef[3], double& lat, double& lon, double& alt) const noexcept {
+            if (id == own && ownEntry) {
+                const sim::VehicleState& s = states[ownEntry->slot];
+                ecef[0] = s.positionEcef[0], ecef[1] = s.positionEcef[1], ecef[2] = s.positionEcef[2];
+                lat = s.latitudeRad, lon = s.longitudeRad, alt = s.altitudeMslM;
+                return true;
+            }
+            if (const Entry* e = world.entryFast(id)) {
+                const sim::VehicleState& s = states[e->slot];
+                ecef[0] = s.positionEcef[0], ecef[1] = s.positionEcef[1], ecef[2] = s.positionEcef[2];
+                lat = s.latitudeRad, lon = s.longitudeRad, alt = s.altitudeMslM;
+                return true;
+            }
+            if (id >= ms::kDecoyIds) {
                 for (const auto& c : world.activeChaff_) {
-                    if (c.id == target) {
-                        bEcef[0] = c.state.positionEcef[0], bEcef[1] = c.state.positionEcef[1], bEcef[2] = c.state.positionEcef[2];
-                        bLat = c.state.latitudeRad, bLon = c.state.longitudeRad, bAlt = c.state.altitudeMslM;
-                        foundChaff = true;
-                        break;
+                    if (c.id == id) {
+                        ecef[0] = c.state.positionEcef[0], ecef[1] = c.state.positionEcef[1], ecef[2] = c.state.positionEcef[2];
+                        lat = c.state.latitudeRad, lon = c.state.longitudeRad, alt = c.state.altitudeMslM;
+                        return true;
                     }
                 }
-                if (!foundChaff) return 200.0;
-            } else if (const comm::C2NodeSpec* c2 = world.c2Node(target)) {
-                bLat = c2->latitudeRad, bLon = c2->longitudeRad, bAlt = c2->altitudeMslM;
-                ms::rf::geodeticToEcef(bLat, bLon, bAlt, bEcef);
-            } else {
+                return false;
+            }
+            if (const comm::C2NodeSpec* c2 = world.c2Node(id)) {
+                lat = c2->latitudeRad, lon = c2->longitudeRad, alt = c2->altitudeMslM;
+                ms::rf::geodeticToEcef(lat, lon, alt, ecef);
+                return true;
+            }
+            return false;
+        }
+        double pairPathLossDb(std::uint32_t idA, std::uint32_t idB, double frequencyHz) const {
+            double aEcef[3] = {0.0, 0.0, 0.0}, bEcef[3] = {0.0, 0.0, 0.0};
+            double aLat = 0.0, aLon = 0.0, aAlt = 0.0, bLat = 0.0, bLon = 0.0, bAlt = 0.0;
+            if (!resolveRfEndpoint(idA, aEcef, aLat, aLon, aAlt) ||
+                !resolveRfEndpoint(idB, bEcef, bLat, bLon, bAlt)) {
                 return 200.0;
             }
-            const double d[3] = {bEcef[0] - sa.positionEcef[0], bEcef[1] - sa.positionEcef[1], bEcef[2] - sa.positionEcef[2]};
+            const double d[3] = {bEcef[0] - aEcef[0], bEcef[1] - aEcef[1], bEcef[2] - aEcef[2]};
             const double range = std::max(1.0, std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
             const double freeSpace = 20.0 * std::log10(4.0 * 3.14159265358979323846 * range * frequencyHz / 299792458.0);
-            const bool forward = own < target;
-            const PathKey key{forward ? own : target, forward ? target : own, frequencyHz};
+            const bool forward = idA < idB;
+            const PathKey key{forward ? idA : idB, forward ? idB : idA, frequencyHz};
             if (const PathExcess* cached = world.pathExcess_.find(key);
                 cached && cached->hasLoss && world.simTime_ - cached->timeS < 1.0) {
                 return freeSpace + cached->excessDb;
@@ -1120,14 +1139,20 @@ void World::sense() {
             ms::rf::PathOptions o;
             o.frequencyHz = frequencyHz;
             o.ground = world.ground_.get();
-            const ms::rf::Terminal tA{sa.latitudeRad, sa.longitudeRad, sa.altitudeMslM};
+            world.applyEnvironmentRain(o);
+            const ms::rf::Terminal tA{aLat, aLon, aAlt};
             const ms::rf::Terminal tB{bLat, bLon, bAlt};
             const auto p = forward ? ms::rf::computePath(tA, tB, o) : ms::rf::computePath(tB, tA, o);
-            const double excess = std::max(0.0, p.totalDb - p.freeSpaceDb);
+            const double excess = std::isfinite(p.totalDb) && std::isfinite(p.freeSpaceDb)
+                                      ? std::max(0.0, p.totalDb - p.freeSpaceDb)
+                                      : 120.0;
             if (localMisses) {
-                localMisses->push_back({key, PathExcess{world.simTime_, excess, p.terrainMasked, true}});
+                localMisses->push_back({key, PathExcess{world.simTime_, excess, p.terrainMasked, std::isfinite(p.totalDb)}});
             }
             return freeSpace + excess;
+        }
+        double pathLossDb(std::uint32_t target, double frequencyHz) const override {
+            return pairPathLossDb(own, target, frequencyHz);
         }
         double jammingDensityWHz(double frequencyHz, double bandwidthHz,
                                  double beamAzimuthRad, double beamElevationRad,
@@ -1311,8 +1336,6 @@ void World::sense() {
         double iffJammingDegDb(std::uint32_t target, double frequencyHz, bool mode5,
                                double rxGainDbi, const sim::VehicleState& ownState) const override {
             if (world.noiseJammers_.empty()) return 0.0;
-            constexpr double kPi = 3.14159265358979323846;
-            constexpr double kLight = 299792458.0;
             constexpr double kIffBwHz = 3.0e6;
             const double n0 = 1.380649e-23 * 290.0 * std::pow(10.0, 5.0 / 10.0);
             const double ajLin = std::pow(10.0, (mode5 ? 12.0 : 0.0) / 10.0);
@@ -1332,16 +1355,11 @@ void World::sense() {
                 if (!em.state || em.entity == victimId) continue;
                 const double overlap = ms::ea::spectralOverlap(em.frequencyHz, em.bandwidthHz, frequencyHz, kIffBwHz);
                 if (!(overlap > 0.0)) continue;
-                double lossDb = 0.0;
-                if (!isUplink1030) {
-                    lossDb = pathLossDb(em.entity, frequencyHz);
-                } else {
-                    const double dx = rxPos[0] - em.state->positionEcef[0];
-                    const double dy = rxPos[1] - em.state->positionEcef[1];
-                    const double dz = rxPos[2] - em.state->positionEcef[2];
-                    const double jr = std::max(1.0, std::sqrt(dx * dx + dy * dy + dz * dz));
-                    lossDb = 20.0 * std::log10(4.0 * kPi * jr * frequencyHz / kLight);
-                }
+                // Both 1090 MHz downlink (jammer -> interrogator) and 1030 MHz uplink (jammer -> target transponder)
+                // use full terrain/horizon diffraction + ITU-R P.838-3 rain propagation via pairPathLossDb().
+                const double lossDb = isUplink1030
+                                          ? pairPathLossDb(em.entity, target, frequencyHz)
+                                          : pathLossDb(em.entity, frequencyHz);
                 const double txGain = em.gainTowardsDbi(rxPos);
                 totalJ0 += ms::ea::receivedJammerDensityWHz(em.powerW, txGain, rxGainDbi, lossDb, em.bandwidthHz, overlap);
             }
@@ -1357,7 +1375,8 @@ void World::sense() {
             if (!e) continue;
             ms::CommRelayParams rp{};
             Dms::RelayState rs{};
-            if (e->ms.commRelayParams(rp) && rp.active) {
+            const bool aliveAirframe = (s < states.size() && !states[s].crashed && !states[s].diverged);
+            if (aliveAirframe && e->ms.commRelayParams(rp) && rp.active) {
                 rs.active = true;
                 rs.jammed = rp.jammed;
                 rs.bandMinHz = rp.bandMinHz;
@@ -1371,8 +1390,8 @@ void World::sense() {
         }
     };
     sensing_.clear();
-    for (std::size_t s = 0; s < entries_.size(); ++s)
-        if (Entry* e = entries_[s].get(); e && e->ms.sensing()) sensing_.push_back(s);
+    for (std::size_t s = 0; s < entries_.size() && s < states.size(); ++s)
+        if (Entry* e = entries_[s].get(); e && !states[s].crashed && !states[s].diverged && e->ms.sensing()) sensing_.push_back(s);
     // Always clear previous tick's radiated emissions even when sensing_ is empty (e.g. EMCON shutdown),
     // otherwise passive RF ARM seekers and ESM snapshots would keep seeing stale emissions from a silent radar.
     emissions_.clear();
@@ -1385,8 +1404,9 @@ void World::sense() {
     }
     // what radiates, gathered before the workers start: a receiver reads this, never a radar another worker steps
     // (so what it hears is the scan the step before left - the same for any number of workers)
-    for (std::size_t s = 0; s < entries_.size(); ++s)
-        if (const Entry* e = entries_[s].get()) e->ms.emissions(states[s], simTime_, emissions_);
+    for (std::size_t s = 0; s < entries_.size() && s < states.size(); ++s)
+        if (const Entry* e = entries_[s].get(); e && !states[s].crashed && !states[s].diverged)
+            e->ms.emissions(states[s], simTime_, emissions_);
     if (dms_.active()) {
         std::vector<Dms::CarrierEmission> carriers;
         dms_.activeCarriers(simTime_, 1.0, carriers);
@@ -1404,6 +1424,7 @@ void World::sense() {
             em.sidelobeDbi = 0.0;
             em.allRound = true;
             if (const Entry* e = entry(c.entity)) {
+                if (e->slot >= states.size() || states[e->slot].crashed || states[e->slot].diverged) continue;
                 ms::CommLinkParams cp{};
                 if (e->ms.commLinkForFrequency(c.frequencyHz, cp)) {
                     em.powerW = cp.txPowerW;
@@ -1424,7 +1445,8 @@ void World::sense() {
             }
         }
     }
-    for (const auto& e : entries_) if (e && e->guidance &&
+    for (const auto& e : entries_) if (e && e->guidance && e->slot < states.size() &&
+            !states[e->slot].crashed && !states[e->slot].diverged &&
             e->origin.phase != ms::WeaponPhase::Midcourse && e->origin.phase != ms::WeaponPhase::Unguided &&
             e->origin.seeker == "active_radar") {
         ms::Emission emission;
@@ -1553,10 +1575,11 @@ void World::sense() {
         // Mass- and CG-conserving live aerial refueling execution (KC-135R / KC-46A)
         std::uint16_t refuelPayload = 0;
         ms::RefuelTransferDemand demand{};
-        if (e->ms.refuelTransferDemand(refuelPayload, demand) && demand.active) {
+        if (!states[s].crashed && !states[s].diverged && !e->crewLost &&
+            e->ms.refuelTransferDemand(refuelPayload, demand) && demand.active) {
             Entry* rec = entry(demand.receiver);
             if (rec && rec->info.role == ms::Role::Aircraft && rec->slot < states.size() &&
-                !states[rec->slot].crashed && !states[rec->slot].diverged) {
+                !states[rec->slot].crashed && !states[rec->slot].diverged && !rec->crewLost) {
                 auto& tankerModel = pool_->vehicle(e->slot);
                 auto& receiverModel = pool_->vehicle(rec->slot);
                 const auto xfer = refuel_relay::executeMassConservingFuelTransfer(
@@ -1578,6 +1601,12 @@ void World::sense() {
         // Execute due CargoDelivery ramp releases via native StoreStation jettison -> flyReleases()
         cargoDrops.clear();
         e->ms.takeCargoDropRequests(cargoDrops);
+        if (states[s].crashed || states[s].diverged || e->crewLost) {
+            for (const auto& req : cargoDrops) {
+                e->ms.recordCargoDropOutcome(req.payload, false, 0.0, simTime_);
+            }
+            cargoDrops.clear();
+        }
         for (const auto& req : cargoDrops) {
             bool foundStore = false;
             std::uint16_t stationPayload = 0;
@@ -1718,6 +1747,16 @@ std::uint32_t World::launchWeaponChecked(std::uint32_t launcher,const ms::Weapon
     e->info.role = ms::Role::Weapon;
     e->info.launcher = launcher;
     e->info.launchTimeS = simTime_;
+    if (e->nominalExtentRmsM <= 0.0) {
+        if (const auto scIt = storeCards_.find(e->info.aircraft); scIt != storeCards_.end() && scIt->second) {
+            const double lenM = scIt->second->value("length_m", 0.0);
+            const double diamM = scIt->second->value("diameter_m", 0.0);
+            if (lenM > 0.0) {
+                const double d = (diamM > 0.0) ? diamM : (lenM * 0.08);
+                e->nominalExtentRmsM = std::sqrt((lenM * lenM + 2.0 * d * d) / 12.0);
+            }
+        }
+    }
     // flown by its own model: no flight capability takes it (MS-7 gives it its seeker and guidance)
     for (std::size_t c = 0; c < e->catalog->size(); ++c)
         e->host.setAvailability(c, control::Availability::Unavailable, control::Reason::Restricted);
@@ -2132,6 +2171,129 @@ void World::stepGunProjectiles(double dt) {
             double closest[3];
             for (int k = 0; k < 3; ++k) closest[k] = (p0[k] + dSeg[k] * tProj) - stNow.positionEcef[k];
             if (ms::geom::dot3(closest, closest) > 40.0 * 40.0) continue;
+
+            // Ground surface air-defense batteries (SurfaceUnitModel) have no aircraft .damage.json;
+            // evaluate exact 3-D swept segment vs oriented bounding box intersection and apply physical
+            // kinetic + HEI structural damage directly to the surface hull.
+            if (v->info.type.rfind("surface:", 0) == 0) {
+                auto* surf = dynamic_cast<sim::SurfaceUnitModel*>(&pool_->vehicle(v->slot));
+                if (!surf) continue;
+                const auto& sp = surf->spec();
+                const double* R = stNow.rotationBodyToEcef;
+                double b0[3], b1[3];
+                const double rel0[3] = {
+                    p0[0] - stNow.positionEcef[0],
+                    p0[1] - stNow.positionEcef[1],
+                    p0[2] - stNow.positionEcef[2],
+                };
+                const double rel1[3] = {
+                    p1[0] - stNow.positionEcef[0],
+                    p1[1] - stNow.positionEcef[1],
+                    p1[2] - stNow.positionEcef[2],
+                };
+                for (int k = 0; k < 3; ++k) {
+                    b0[k] = R[k] * rel0[0] + R[3 + k] * rel0[1] + R[6 + k] * rel0[2];
+                    b1[k] = R[k] * rel1[0] + R[3 + k] * rel1[1] + R[6 + k] * rel1[2];
+                }
+                const double halfExt[3] = {0.5 * sp.lengthM, 0.5 * sp.beamM, 0.5 * sp.heightM};
+                double tMin = 0.0, tMax = 1.0;
+                bool hitObb = true;
+                for (int axis = 0; axis < 3; ++axis) {
+                    const double dir = b1[axis] - b0[axis];
+                    if (std::abs(dir) < 1e-9) {
+                        if (b0[axis] < -halfExt[axis] || b0[axis] > halfExt[axis]) {
+                            hitObb = false;
+                            break;
+                        }
+                    } else {
+                        double tA = (-halfExt[axis] - b0[axis]) / dir;
+                        double tB = ( halfExt[axis] - b0[axis]) / dir;
+                        if (tA > tB) std::swap(tA, tB);
+                        tMin = std::max(tMin, tA);
+                        tMax = std::min(tMax, tB);
+                        if (tMin > tMax) {
+                            hitObb = false;
+                            break;
+                        }
+                    }
+                }
+                if (!hitObb) continue;
+
+                double vVel[3];
+                ms::geom::velocityEcef(stNow, vVel);
+                const double rvx = proj.velocityEcef[0] - vVel[0];
+                const double rvy = proj.velocityEcef[1] - vVel[1];
+                const double rvz = proj.velocityEcef[2] - vVel[2];
+                const double relSpd2 = rvx * rvx + rvy * rvy + rvz * rvz;
+                const double keJ = 0.5 * proj.massKg * relSpd2;
+                const double heiJ = std::max(0.0, proj.explosiveKg) * 4.184e6;
+                const double directKillJ = std::max(sp.hullTntKillKg, 10.0) * 1.2e5;
+                const double deltaDamage = std::clamp((keJ + heiJ) / directKillJ, 0.005, 0.35);
+                const double hitPosEcef[3] = {
+                    p0[0] + tMin * (p1[0] - p0[0]),
+                    p0[1] + tMin * (p1[1] - p0[1]),
+                    p0[2] + tMin * (p1[2] - p0[2]),
+                };
+                const bool alreadyDestroyed = surf->damageState().destroyed;
+                const bool ignitesFire = !alreadyDestroyed && (surf->damageState().hullIntegrity - deltaDamage <= 0.55);
+                const bool newlyKilled = !alreadyDestroyed && surf->applyHullDamage(deltaDamage, false, ignitesFire);
+                if (!alreadyDestroyed) {
+                    pool_->refreshState(v->slot);
+                    v->destruction.overallDamage = std::max(v->destruction.overallDamage, 1.0 - surf->damageState().hullIntegrity);
+                    v->destruction.scorchIntensity = std::clamp(v->destruction.overallDamage * 1.2, 0.0, 1.0);
+                    const Entry* shooterEntry = entry(proj.shooter);
+                    auto hitEv = engagementEvent(*v, ipc::EngagementKind::Hit, "gun");
+                    hitEv.target = shooterEntry ? static_cast<std::uint32_t>(shooterEntry->slot) + 1u : 0u;
+                    hitEv.index = 1u;
+                    engage(hitEv);
+                    if (ignitesFire && v->wreckFireUntilS < simTime_ + 10.0) {
+                        auto fireEv = engagementEvent(*v, ipc::EngagementKind::Fire, "radar_generator");
+                        fireEv.amountKg = 60.0;
+                        fireEv.rateKgS = 2.0;
+                        for (int k = 0; k < 3; ++k) {
+                            fireEv.positionEcef[k] = hitPosEcef[k];
+                            fireEv.velocityEcef[k] = vVel[k];
+                        }
+                        engage(fireEv);
+                        v->wreckFireUntilS = std::max(v->wreckFireUntilS, simTime_ + 45.0);
+                        v->wreckFireName = "sam_fire";
+                    }
+                    if (newlyKilled) {
+                        v->destruction.tier = ms::damage::DestructionTier::CatastrophicKill;
+                        v->destruction.grade = ms::damage::DamageGrade::CatastrophicKill;
+                        CatastrophicSpawn spawn;
+                        spawn.ownerVehicleId = v->info.id;
+                        for (int k = 0; k < 3; ++k) spawn.positionEcef[k] = hitPosEcef[k];
+                        std::copy_n(stNow.rotationBodyToEcef, 9, spawn.rotationBodyToEcef);
+                        spawn.airframeMassKg = sp.massKg;
+                        spawn.remainingFuelKg = sp.fuelCapacityKg;
+                        spawn.explosionTntKg = 30.0;
+                        spawn.radiusM = 8.0;
+                        spawn.sizeScale = 1.25;
+                        spawn.massScale = 1.2;
+                        spawn.availableSectionsMask = 0;
+                        debrisField_.spawnCatastrophicKill(spawn, debrisRng_);
+                    }
+                    if (shooterEntry) {
+                        recordEngagement("damage", *shooterEntry, v->info.id, newlyKilled ? "sam_destroyed" : "gun", newlyKilled);
+                    } else {
+                        recordEngagement("damage", *v, v->info.id, newlyKilled ? "sam_destroyed" : "gun", newlyKilled);
+                    }
+                }
+                ipc::CombatVfxEventWireV1 hitVfx{};
+                hitVfx.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::BulletAirframeHit);
+                hitVfx.sourceVehicleId = v->info.id;
+                const double spd = std::max(ms::geom::norm3(proj.velocityEcef), 1e-3);
+                for (int k = 0; k < 3; ++k) {
+                    hitVfx.positionEcef[k] = hitPosEcef[k];
+                    hitVfx.velocityEcef[k] = vVel[k];
+                    hitVfx.dirEcef[k] = static_cast<float>(proj.velocityEcef[k] / spd);
+                }
+                hitVfx.magnitude = static_cast<float>(keJ);
+                hitVfx.param = static_cast<float>(proj.explosiveKg);
+                pushCombatVfxEvent(hitVfx);
+                return false; // projectile consumed on surface unit hull impact
+            }
 
             if (!ensureDamage(*v) || !v->damage) continue;
             double cg[3] = {0.0, 0.0, 0.0};
