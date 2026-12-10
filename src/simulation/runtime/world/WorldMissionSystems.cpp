@@ -6,6 +6,7 @@
 #include "simulation/runtime/services/AgentRules.h"
 #include "simulation/mission_systems/components/interfaces/GuidanceStateResetV1.h"
 #include "simulation/mission_systems/components/interfaces/SeekerLaunchNavigationV1.h"
+#include "simulation/mission_systems/countermeasure/Dispenser.h"
 #include "simulation/mission_systems/ea/Jammer.h"
 #include "simulation/mission_systems/gun/Gun.h"
 #include "simulation/mission_systems/radar/Radar.h"
@@ -1312,6 +1313,15 @@ void World::sense() {
             // missing level's tile made from its ancestor for each point, and kept, cost 37 us a point and evicted theirs)
             return world.ground_ ? world.ground_->pointHeightAboveEllipsoidM(latitudeRad, longitudeRad) : std::numeric_limits<double>::quiet_NaN();
         }
+        double surfaceWindMs() const override {
+            const double w = (std::isfinite(world.environment_.windSpeedMs) && world.environment_.windSpeedMs > 0.0)
+                                 ? world.environment_.windSpeedMs
+                                 : 0.0;
+            const double g = (std::isfinite(world.environment_.windGustMs) && world.environment_.windGustMs > 0.0)
+                                 ? world.environment_.windGustMs
+                                 : 0.0;
+            return w + 0.4 * g;
+        }
         const std::vector<ms::Emission>& emissions() const override { return world.emissions_; }
         const sim::EnvironmentState& environment() const override { return world.environment_; }
         std::uint32_t ownEntity() const override { return own; }
@@ -2081,6 +2091,10 @@ void World::stepGunProjectiles(double dt) {
     const double tSeaLevelK = (std::isfinite(environment_.temperatureSeaLevelK) && environment_.temperatureSeaLevelK > 150.0)
                                   ? environment_.temperatureSeaLevelK
                                   : 288.15;
+    const double pSeaLevelPa = (std::isfinite(environment_.pressureSeaLevelPa) && environment_.pressureSeaLevelPa > 10000.0)
+                                   ? environment_.pressureSeaLevelPa
+                                   : 101325.0;
+    const double tropopauseK = std::max(180.0, tSeaLevelK - 0.0065 * 11000.0);
 
     auto advanceOne = [&](GunProjectile& proj, double stepDt) -> bool {
         if (proj.ageS >= proj.maxAgeS) return false;
@@ -2097,13 +2111,13 @@ void World::stepGunProjectiles(double dt) {
         constexpr double kG0 = 9.80665;
         constexpr double kGammaR = 1.4 * 287.05287; // Dry air gamma * R (m^2 / (s^2 K))
         auto accelAt = [&](const double p[3], const double v[3], double aOut[3]) noexcept {
-            // Altitude perturbation along local up vector for accurate ISA density/Mach across sub-steps
+            // Altitude perturbation along local up vector for accurate non-standard ISA density/Mach across sub-steps
             const double dh = (p[0] - proj.positionEcef[0]) * up[0] +
                               (p[1] - proj.positionEcef[1]) * up[1] +
                               (p[2] - proj.positionEcef[2]) * up[2];
             const double h = std::max(0.0, altM + dh);
-            const double rhoRatio = ms::geom::densityRatio(h);
-            const double tempK = (h < 11000.0) ? std::max(216.65, tSeaLevelK - 0.0065 * h) : 216.65;
+            const double rhoRatio = ms::countermeasure::isaAirDensityKgM3(h, tSeaLevelK, pSeaLevelPa) / 1.225;
+            const double tempK = (h < 11000.0) ? std::max(tropopauseK, tSeaLevelK - 0.0065 * h) : tropopauseK;
             const double soundMs = std::sqrt(kGammaR * tempK);
             const double vr[3] = {v[0] - windEcef[0], v[1] - windEcef[1], v[2] - windEcef[2]};
             const double vRel = ms::geom::norm3(vr);
@@ -2157,10 +2171,11 @@ void World::stepGunProjectiles(double dt) {
         for (std::size_t s = 0; s < entries_.size(); ++s) {
             Entry* v = entries_[s].get();
             if (!v || v->info.id == proj.shooter || v->info.role != ms::Role::Aircraft || s >= states.size()) continue;
+            if (v->destruction.hullRetired) continue;
             const sim::VehicleState& stNow = states[s];
             const sim::VehicleState& stPrev = (s < stepStates_.size()) ? stepStates_[s] : stNow;
 
-            // Broad-phase distance from target centre to segment p0 -> p1.
+            // Broad-phase distance from target centre to segment p0 -> p1 (60 m clears 56.4 m B-52H wingtips + frame motion).
             double dSeg[3], toTgt[3];
             for (int k = 0; k < 3; ++k) {
                 dSeg[k] = p1[k] - p0[k];
@@ -2170,7 +2185,7 @@ void World::stepGunProjectiles(double dt) {
             const double tProj = segLen2 > 1e-9 ? std::clamp(ms::geom::dot3(toTgt, dSeg) / segLen2, 0.0, 1.0) : 0.0;
             double closest[3];
             for (int k = 0; k < 3; ++k) closest[k] = (p0[k] + dSeg[k] * tProj) - stNow.positionEcef[k];
-            if (ms::geom::dot3(closest, closest) > 40.0 * 40.0) continue;
+            if (ms::geom::dot3(closest, closest) > 60.0 * 60.0) continue;
 
             // Ground surface air-defense batteries (SurfaceUnitModel) have no aircraft .damage.json;
             // evaluate exact 3-D swept segment vs oriented bounding box intersection and apply physical
@@ -2315,11 +2330,12 @@ void World::stepGunProjectiles(double dt) {
             for (std::size_t k = 0; k < 3; ++k) target.bodyToEcef[k] = {R[k], R[3 + k], R[6 + k]};
             target.at = {vEndPos[0], vEndPos[1], vEndPos[2]};
             target.velocity = {vVel[0], vVel[1], vVel[2]};
-            const double rhoTgt = 1.225 * ms::geom::densityRatio(stNow.altitudeMslM);
-            const double tempTgt = std::max(216.65, 288.15 - 0.0065 * std::max(0.0, stNow.altitudeMslM));
+            const double hTgt = std::max(0.0, stNow.altitudeMslM);
+            const double rhoTgt = ms::countermeasure::isaAirDensityKgM3(hTgt, tSeaLevelK, pSeaLevelPa);
+            const double tempTgt = (hTgt < 11000.0) ? std::max(tropopauseK, tSeaLevelK - 0.0065 * hTgt) : tropopauseK;
             target.airDensity = rhoTgt;
             target.airTemperatureK = tempTgt;
-            target.airPressurePa = rhoTgt * 287.05 * tempTgt;
+            target.airPressurePa = rhoTgt * 287.05287 * tempTgt;
 
             const ms::damage::V3 startRel = {p0[0] - vStartPos[0], p0[1] - vStartPos[1], p0[2] - vStartPos[2]};
             const ms::damage::V3 endRel = {p1[0] - vEndPos[0], p1[1] - vEndPos[1], p1[2] - vEndPos[2]};

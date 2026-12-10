@@ -83,6 +83,10 @@ public:
 
     void step(double now, const sim::VehicleState& own, const Scene& scene, Rng& rng) override {
         if (!searching_) return;
+        if (own.crashed || own.diverged) {
+            stop(now);
+            return;
+        }
         lastS_ = now;
         if (std::isfinite(durationS_) && now - startS_ + 1e-9 >= durationS_) {
             searching_ = false;
@@ -98,6 +102,7 @@ public:
         double totalJ0 = 0.0;
         for (const Emission& e : scene.emissions()) {
             if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
+                e.state->crashed || e.state->diverged ||
                 e.deceptionMode != EaDeceptionModeV1::Noise) continue;
             const double overlap = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, frequencyHz_, rxBwHz);
             if (!(overlap > 0.0)) continue;
@@ -116,13 +121,15 @@ public:
         }
         lastJamDegDb_ = (totalJ0 > 0.0) ? (10.0 * std::log10(1.0 + totalJ0 / n0)) : 0.0;
 
+        const auto& env = scene.environment();
         const double gLin = std::pow(10.0, peakGainDbi_ / 10.0);
         const double sysLossLin = std::pow(10.0, systemLossDb_ / 10.0);
         const double mtiCancelLin = std::pow(10.0, clutterImprovementDb_ / 10.0);
         const double freqDb = 5.0 * std::log10(std::max(frequencyHz_, 1.0) / 10.0e9);
         const double gammaLand = std::pow(10.0, (radar::Radar::kGammaLandDb + freqDb) / 10.0);
-        const double gammaSea = std::pow(10.0, (radar::Radar::kGammaSeaDb + freqDb) / 10.0);
+        const double gammaSea = std::pow(10.0, (radar::Radar::seaGammaDb(env.windSpeedMs, env.windGustMs) + freqDb) / 10.0);
         constexpr double kPfa = 1.0e-6;
+        constexpr double kEffEarthR = (4.0 / 3.0) * 6371000.0;
 
         std::uint32_t ids[512];
         const sim::VehicleState* targets[512];
@@ -132,6 +139,7 @@ public:
         for (std::size_t k = 0; k < n; ++k) {
             if (!targets[k]) continue;
             const sim::VehicleState& st = *targets[k];
+            if (st.crashed || st.diverged) continue;
             // SMTI tracks surface / near-surface movers only (onGround or < 150 m AGL)
             if (!st.onGround && st.altitudeAglM > 150.0) continue;
             double los[3];
@@ -158,10 +166,13 @@ public:
             const double sigEnergyJ = (powerW_ * gLin * gLin * (4.0 * kPi * sigmaM2 / (lambda * lambda)) * dwellS_) /
                                       (lossOneWayLin * lossOneWayLin * sysLossLin);
 
-            // Residual mainlobe ground clutter after STAP/DPCA cancellation (Nathanson/Long constant-gamma)
+            // Residual mainlobe ground/sea clutter after STAP/DPCA cancellation using exact 4/3-Earth spherical grazing angle
             const double groundH = scene.surfaceHeightM(st.latitudeRad, st.longitudeRad);
             const bool overSea = std::isfinite(groundH) && groundH <= 0.0;
-            const double sinPsi = std::clamp(std::max(10.0, own.altitudeMslM - st.altitudeMslM) / rangeM, 0.005, 0.995);
+            const double rOwn = kEffEarthR + std::max(0.0, own.altitudeMslM);
+            const double rTgt = kEffEarthR + std::max(0.0, st.altitudeMslM);
+            const double rawSinPsi = (rOwn * rOwn - rangeM * rangeM - rTgt * rTgt) / (2.0 * rTgt * rangeM);
+            const double sinPsi = std::clamp(rawSinPsi, 0.005, 0.995);
             const double cosPsi = std::sqrt(std::max(1e-4, 1.0 - sinPsi * sinPsi));
             const double clutterSigmaM2 = (overSea ? gammaSea : gammaLand) * sinPsi *
                                           (rangeM * beamwidthRad_ * rangeResM_ / cosPsi);

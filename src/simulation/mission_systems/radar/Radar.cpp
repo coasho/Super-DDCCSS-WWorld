@@ -578,6 +578,16 @@ void Radar::step(double simTime, const sim::VehicleState& carrier, const Scene& 
     }
 }
 
+double Radar::seaGammaDb(double windSpeedMs, double windGustMs) noexcept {
+    const double meanW = (std::isfinite(windSpeedMs) && windSpeedMs > 0.0) ? windSpeedMs : 0.0;
+    const double gustW = (std::isfinite(windGustMs) && windGustMs > 0.0) ? windGustMs : 0.0;
+    const double wEff = meanW + 0.4 * gustW;
+    if (!(wEff > 0.0)) return kGammaSeaDb; // Exact 0-ULP match on calm / default environments
+    const double norm = std::min(wEff, 22.0) / 22.0;
+    const double deltaDb = std::clamp(20.0 * std::pow(norm, 0.9), 0.0, 20.0);
+    return kGammaSeaDb + deltaDb;
+}
+
 void Radar::dwell(double time, double az, double el, const sim::VehicleState& own, const Scene& scene) {
     if (search_.signalLevel) return dwellSignal(time, az, el, own, scene);
     constexpr std::size_t kMax = 512;
@@ -594,9 +604,21 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
     const double speed = std::sqrt(dot(vOwn, vOwn));
     double north[3], east[3], down[3];
     ned(own.latitudeRad, own.longitudeRad, north, east, down);
-    // the main beam's clutter: the ground it reaches within the range scale, and that ground's range rate
-    const double depression = std::asin(std::clamp(dot(beam, down), -1.0, 1.0));
-    const bool mainBeamClutter = depression > 0.0 && own.altitudeAglM / std::sin(depression) < search_.rangeScaleM;
+    // The main beam's ground clutter on a 4/3-Earth refracted sphere (consistent with clutterMap()):
+    // a shallow look-down beam that passes above the 4/3-Earth radar horizon hits zero ground and
+    // must not falsely notch targets against empty sky.
+    constexpr double kEffEarthR = (4.0 / 3.0) * 6371e3;
+    const double sinDep = std::clamp(dot(beam, down), -1.0, 1.0);
+    bool mainBeamClutter = false;
+    if (scene.hasGround() && sinDep > 0.0) {
+        const double hAgl = std::max(0.0, own.altitudeAglM);
+        const double rOwn = kEffEarthR + hAgl;
+        const double disc = rOwn * rOwn * sinDep * sinDep - hAgl * (2.0 * kEffEarthR + hAgl);
+        if (disc >= 0.0) {
+            const double groundRangeM = rOwn * sinDep - std::sqrt(disc);
+            mainBeamClutter = groundRangeM < search_.rangeScaleM;
+        }
+    }
     const double clutterRate = -dot(vOwn, beam); // (a ground point's range rate along the beam: positive opening)
     const double lambda = kLight / spec_.frequencyHz;
     const double bwAz = pattern_.beamwidthRad(false), bwEl = pattern_.beamwidthRad(true);
@@ -1089,7 +1111,8 @@ void Radar::clutterMap(const sim::VehicleState& own, const double r[9], const do
     };
     const double radarScale = std::pow(10.0, scaleDb / 10.0);
     const double freqDb = 5.0 * std::log10(spec_.frequencyHz / 10e9);
-    const double gammaLand = std::pow(10.0, (kGammaLandDb + freqDb) / 10.0), gammaSea = std::pow(10.0, (kGammaSeaDb + freqDb) / 10.0);
+    const double gammaLand = std::pow(10.0, (kGammaLandDb + freqDb) / 10.0);
+    const double gammaSea = std::pow(10.0, (seaGammaDb(scene.surfaceWindMs()) + freqDb) / 10.0);
     const bool seaBelow = std::isfinite(below) && below <= 0.0;
     const double gate = waveform_.gateM;
     thread_local std::vector<double> profile; // a ring's power over each interval's filters, before its gates

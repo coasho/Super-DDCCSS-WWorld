@@ -36,6 +36,10 @@ public:
     }
 
     void step(double now, const sim::VehicleState& own, const Scene& scene, Rng&) override {
+        if (own.crashed || own.diverged) {
+            idle(now);
+            return;
+        }
         if (!started_) {
             started_ = true;
             startS_ = now;
@@ -62,6 +66,7 @@ public:
         double j0L2 = 0.0;
         for (const Emission& e : scene.emissions()) {
             if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
+                e.state->crashed || e.state->diverged ||
                 e.deceptionMode != EaDeceptionModeV1::Noise) continue;
             const double ov1 = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, kGpsL1Hz, kGpsBwHz);
             const double ov2 = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, kGpsL2Hz, kGpsBwHz);

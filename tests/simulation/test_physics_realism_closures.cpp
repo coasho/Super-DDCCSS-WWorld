@@ -9,9 +9,14 @@
 #include "simulation/mission_systems/Cards.h"
 #include "simulation/mission_systems/Model.h"
 #include "simulation/mission_systems/damage/Destruction.h"
+#include "simulation/mission_systems/ea/Dircm.h"
 #include "simulation/mission_systems/esm/ComintReceiver.h"
+#include "simulation/mission_systems/esm/Receiver.h"
 #include "simulation/mission_systems/optical/OpticalSensor.h"
+#include "simulation/mission_systems/radar/Radar.h"
 #include "simulation/mission_systems/rf/Rain.h"
+#include "simulation/mission_systems/sar/SarRadar.h"
+#include "simulation/mission_systems/smti/SmtiRadar.h"
 #include "simulation/runtime/world/World.h"
 
 #include <catch2/catch_approx.hpp>
@@ -2282,4 +2287,546 @@ TEST_CASE("Pass 6: GBU-31 JDAM GNSS aiding and multi-worker BVR salvo lock-free 
     REQUIRE(count1 == 2u);
     REQUIRE(count2 == 2u);
     CHECK(alt2 == Catch::Approx(alt1).margin(1e-9));
+}
+
+TEST_CASE("Pass 7: Wind-driven sea-state clutter and 4/3-Earth AirRadar mainbeam horizon prevent false sky notching",
+          "[physics][pass7][radar]") {
+    using namespace fsim::ms::radar;
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+
+    // 1. Nathanson/Barton wind-driven constant-gamma sea clutter curve
+    CHECK(Radar::seaGammaDb(0.0) == Catch::Approx(-40.0).margin(1e-12)); // Exact 0-ULP legacy calm baseline
+    const double gammaSs3 = Radar::seaGammaDb(10.0);
+    const double gammaSs6 = Radar::seaGammaDb(22.0);
+    CHECK(gammaSs3 > -33.0);
+    CHECK(gammaSs3 < -27.0);
+    CHECK(gammaSs6 == Catch::Approx(-20.0).margin(1e-9));
+    CHECK(Radar::seaGammaDb(10.0, 5.0) > gammaSs3); // Gust energy roughens sea surface
+
+    // 2. Signal-level sea clutter increases strongly from calm (0 m/s) to storm gale (20 m/s)
+    struct SeaClutterScene final : Scene {
+        double windMs = 0.0;
+        std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+        double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+        double pathLossDb(std::uint32_t, double) const override { return 120.0; }
+        double surfaceHeightM(double, double) const override { return 0.0; } // Ocean surface
+        bool hasGround() const override { return true; }
+        double surfaceWindMs() const override { return windMs; }
+    };
+    const std::filesystem::path payloadDir = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "payloads";
+    std::vector<std::string> cardErrs;
+    const auto apgCard = ms::readCard(payloadDir / "an-apg-68v9.json", cardErrs);
+    REQUIRE(apgCard != nullptr);
+    const Spec spec = specOf(*apgCard);
+    REQUIRE(spec.ok);
+
+    sim::VehicleState own{};
+    own.latitudeRad = 35.0 * kDeg;
+    own.longitudeRad = -122.0 * kDeg;
+    own.altitudeMslM = 5000.0;
+    own.altitudeAglM = 5000.0;
+    own.positionEcef[0] = (6378137.0 + 5000.0) * std::cos(own.latitudeRad) * std::cos(own.longitudeRad);
+    own.positionEcef[1] = (6378137.0 + 5000.0) * std::cos(own.latitudeRad) * std::sin(own.longitudeRad);
+    own.positionEcef[2] = (6378137.0 + 5000.0) * std::sin(own.latitudeRad);
+    own.velocityNedMs[0] = 220.0;
+    // Level north-facing body attitude quaternion matching ECEF-to-body at (lat, lon)
+    {
+        const double sl = std::sin(own.latitudeRad), cl = std::cos(own.latitudeRad);
+        const double so = std::sin(own.longitudeRad), co = std::cos(own.longitudeRad);
+        // Body axes in ECEF: +X = North, +Y = East, +Z = Down -> columns of bodyToEcef = [N, E, D]
+        const double m[9] = {
+            -sl * co, -so, -cl * co,
+            -sl * so,  co, -cl * so,
+             cl,      0.0, -sl};
+        // Convert rotation matrix (bodyToEcef) to quaternion ecefToBody = transpose(m)
+        const double tr = m[0] + m[4] + m[8];
+        double qw, qx, qy, qz;
+        if (tr > 0.0) {
+            const double s = 2.0 * std::sqrt(tr + 1.0);
+            qw = 0.25 * s;
+            qx = (m[5] - m[7]) / s;
+            qy = (m[6] - m[2]) / s;
+            qz = (m[1] - m[3]) / s;
+        } else if (m[0] > m[4] && m[0] > m[8]) {
+            const double s = 2.0 * std::sqrt(1.0 + m[0] - m[4] - m[8]);
+            qw = (m[5] - m[7]) / s;
+            qx = 0.25 * s;
+            qy = (m[1] + m[3]) / s;
+            qz = (m[6] + m[2]) / s;
+        } else if (m[4] > m[8]) {
+            const double s = 2.0 * std::sqrt(1.0 + m[4] - m[0] - m[8]);
+            qw = (m[6] - m[2]) / s;
+            qx = (m[1] + m[3]) / s;
+            qy = 0.25 * s;
+            qz = (m[5] + m[7]) / s;
+        } else {
+            const double s = 2.0 * std::sqrt(1.0 + m[8] - m[0] - m[4]);
+            qw = (m[1] - m[3]) / s;
+            qx = (m[6] + m[2]) / s;
+            qy = (m[5] + m[7]) / s;
+            qz = 0.25 * s;
+        }
+        own.attitudeEcefToBody[0] = qw;
+        own.attitudeEcefToBody[1] = qx;
+        own.attitudeEcefToBody[2] = qy;
+        own.attitudeEcefToBody[3] = qz;
+    }
+
+    auto totalSeaClutter = [&](double windMs) {
+        SeaClutterScene sc;
+        sc.windMs = windMs;
+        Radar r(spec, 77);
+        Search srch;
+        srch.signalLevel = true;
+        srch.azimuthCentreRad = 0.0;
+        srch.azimuthHalfWidthRad = 2.0 * kDeg;
+        srch.elevationCentreRad = -10.0 * kDeg;
+        srch.bars = 1;
+        srch.rangeScaleM = 80000.0;
+        r.search(srch, 0.0);
+        r.step(0.1, own, sc);
+        double sum = 0.0;
+        for (const auto& iv : r.clutter()) {
+            for (double v : iv) sum += v;
+        }
+        return sum;
+    };
+    const double calmClutter = totalSeaClutter(0.0);
+    const double galeClutter = totalSeaClutter(20.0);
+    REQUIRE(calmClutter > 0.0);
+    CHECK(galeClutter > calmClutter * 30.0); // ~+18 dB (~63x) sea-state clutter increase at 20 m/s gale
+
+    // 3. 4/3-Earth AirRadar mainbeam clutter horizon check:
+    // Ownship at 10,000 m has 4/3-Earth horizon dip = -2.78 deg. Looking at -1.8 deg clears the Earth cleanly!
+    // Old flat-Earth check (10000 / sin(1.8 deg) = 318 km < 400 km) falsely notched zero-Doppler targets in empty sky.
+    session::World w(makeOpts("pass7-radar-horizon", 7001));
+    session::VehicleSpec oSpec;
+    oSpec.type = "jsbsim:f16c";
+    oSpec.name = "high-radar";
+    oSpec.initial.latitudeDeg = 35.0;
+    oSpec.initial.longitudeDeg = -117.0;
+    oSpec.initial.altitudeMslM = 10000.0;
+    oSpec.initial.headingDeg = 90.0;
+    oSpec.initial.airspeedTrueMs = 240.0;
+    const std::uint32_t oId = w.createVehicle(oSpec);
+    REQUIRE(oId != 0u);
+    const sim::VehicleState highOwn = *w.vehicleState(oId);
+
+    // Place stationary (zero ground-speed -> inside notch if mainBeamClutter were true!) target 35 km east,
+    // 1100 m lower (depression = atan2(1100, 35000) = 1.80 deg < 2.78 deg 4/3-Earth horizon dip!).
+    session::VehicleSpec tSpec = oSpec;
+    tSpec.name = "above-horizon-tgt";
+    tSpec.initial.longitudeDeg = -117.0 + 35000.0 / (6371000.0 * std::cos(35.0 * kDeg)) / kDeg;
+    tSpec.initial.altitudeMslM = 8900.0;
+    const std::uint32_t tId = w.createVehicle(tSpec);
+    REQUIRE(tId != 0u);
+    sim::VehicleState hoverTgt = *w.vehicleState(tId);
+    hoverTgt.velocityNedMs[0] = hoverTgt.velocityNedMs[1] = hoverTgt.velocityNedMs[2] = 0.0;
+
+    struct SingleTargetScene final : Scene {
+        const sim::VehicleState* own = nullptr;
+        const sim::VehicleState* tgt = nullptr;
+        std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+            if (max == 0) return 0;
+            ids[0] = 2;
+            states[0] = tgt;
+            return 1;
+        }
+        double sigma(std::uint32_t, double, double, double& f) const override { f = 1.0; return 10.0; }
+        double pathLossDb(std::uint32_t, double freqHz) const override {
+            const double dx = tgt->positionEcef[0] - own->positionEcef[0];
+            const double dy = tgt->positionEcef[1] - own->positionEcef[1];
+            const double dz = tgt->positionEcef[2] - own->positionEcef[2];
+            const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+            return 20.0 * std::log10(4.0 * 3.14159265358979323846 * r * freqHz / 299792458.0);
+        }
+    };
+    SingleTargetScene hScene;
+    hScene.own = &highOwn;
+    hScene.tgt = &hoverTgt;
+
+    Radar hRadar(spec, 99);
+    Search hScan;
+    hScan.azimuthCentreRad = 0.0;
+    hScan.azimuthHalfWidthRad = 6.0 * kDeg;
+    hScan.elevationCentreRad = -1.8 * kDeg;
+    hScan.bars = 1;
+    hScan.rangeScaleM = 400000.0; // Large range scale so flat-Earth 318 km < 400 km would have triggered falsely!
+    hRadar.search(hScan, 0.0);
+    for (double t = 0.05; t <= 4.0; t += 0.05) hRadar.step(t, highOwn, hScene);
+    int aboveHorizonDets = 0;
+    for (const auto& d : hRadar.detections()) {
+        if (d.truth == 2u) ++aboveHorizonDets;
+    }
+    CHECK(aboveHorizonDets > 0);
+}
+
+TEST_CASE("Pass 7: Widger-Woodall Planck accuracy, crashed optical/DIRCM silence, SMTI sea-state & SAR DRFM-noise isolation",
+          "[physics][pass7][sensors]") {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+    constexpr double kC2 = 0.01438776877;
+
+    // 1. Exact Widger-Woodall + 8-pt GL Planck band fraction vs independent 4096-panel Simpson reference
+    auto simpsonRef = [](double tempK, double lowUm, double highUm) {
+        const double lo = std::min(80.0, kC2 / (highUm * 1e-6 * tempK));
+        const double hi = std::min(80.0, kC2 / (lowUm * 1e-6 * tempK));
+        constexpr unsigned N = 32768u;
+        const double h = (hi - lo) / static_cast<double>(N);
+        double s = 0.0;
+        for (unsigned i = 0; i <= N; ++i) {
+            const double x = lo + static_cast<double>(i) * h;
+            const double f = (x > 0.0) ? ((x * x * x) / std::expm1(x)) : 0.0;
+            const double w = (i == 0u || i == N) ? 1.0 : ((i % 2u != 0u) ? 4.0 : 2.0);
+            s += w * f;
+        }
+        return s * (h / 3.0) * (15.0 / std::pow(kPi, 4));
+    };
+    struct Case { double T, lo, hi; };
+    const Case cases[] = {
+        {220.0, 3.0, 5.0}, {300.0, 3.0, 5.0}, {300.0, 8.0, 12.0},
+        {900.0, 3.0, 5.0}, {2200.0, 3.0, 5.0}, {5778.0, 0.4, 0.7},
+        {5778.0, 3.0, 5.0}, {5778.0, 8.0, 12.0}, {1000.0, 0.1, 1000.0},
+        {1800.0, 1.0, 15.0}, {2500.0, 7.5, 13.0}, {425.0, 3.0, 5.0},
+    };
+    for (const auto& tc : cases) {
+        const double fast = ms::optical::planckBandFraction(tc.T, tc.lo, tc.hi);
+        const double ref = simpsonRef(tc.T, tc.lo, tc.hi);
+        CHECK(fast == Catch::Approx(ref).epsilon(1e-10).margin(1e-12));
+    }
+
+    // 2. SMTI ignores crashed targets and suffers stronger sea clutter in 20 m/s gale than 0 m/s calm
+    struct SmtiSeaScene final : ms::Scene {
+        sim::VehicleState mover{};
+        std::vector<ms::Emission> ems;
+        sim::EnvironmentState env{};
+        std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+            if (max == 0) return 0;
+            ids[0] = 77;
+            states[0] = &mover;
+            return 1;
+        }
+        double sigma(std::uint32_t, double, double, double& f) const override { f = 1.0; return 15.0; }
+        double pathLossDb(std::uint32_t, double freqHz) const override {
+            return 20.0 * std::log10(4.0 * kPi * 25000.0 * freqHz / 299792458.0);
+        }
+        double surfaceHeightM(double, double) const override { return 0.0; } // Ocean surface
+        const std::vector<ms::Emission>& emissions() const override { return ems; }
+        const sim::EnvironmentState& environment() const override { return env; }
+        bool masked(std::uint32_t, double) const override { return false; }
+    };
+    ms::Card smtiCard;
+    smtiCard.id = "smti-pass7";
+    smtiCard.family = ms::Family::Smti;
+    auto runSmtiSea = [&](double windMs, bool targetCrashed, double& outSinrDb) {
+        auto m = ms::smti::makeSmtiRadar(smtiCard, 1);
+        ms::PayloadTask srch;
+        srch.kind = ms::TaskKind::Search;
+        srch.azimuthHalfWidthRad = 45.0 * kDeg;
+        srch.elevationHalfWidthRad = 30.0 * kDeg;
+        srch.rangeScaleM = 120000.0;
+        REQUIRE(m->begin(srch, 0.0) == ms::Reason::None);
+        sim::VehicleState own{};
+        own.latitudeRad = 35.0 * kDeg;
+        own.longitudeRad = -122.0 * kDeg;
+        own.altitudeMslM = 8000.0;
+        own.rotationBodyToEcef[0] = own.rotationBodyToEcef[4] = own.rotationBodyToEcef[8] = 1.0;
+        own.positionEcef[0] = 6378137.0 + 8000.0;
+        SmtiSeaScene sc;
+        sc.env.windSpeedMs = windMs;
+        sc.mover = own;
+        sc.mover.onGround = true;
+        sc.mover.crashed = targetCrashed;
+        sc.mover.altitudeMslM = 0.0;
+        sc.mover.altitudeAglM = 0.0;
+        sc.mover.positionEcef[0] = own.positionEcef[0] + 24000.0;
+        sc.mover.positionEcef[2] = own.positionEcef[2] - 8000.0;
+        sc.mover.velocityBodyMs[0] = 15.0;
+        fsim::Rng rng(707);
+        m->step(1.0, own, sc, rng);
+        std::vector<ms::Contact> dets;
+        m->contacts(dets);
+        outSinrDb = dets.empty() ? -999.0 : dets.front().strengthDb;
+        return dets.size();
+    };
+    double calmSinr = 0.0, galeSinr = 0.0, deadSinr = 0.0;
+    REQUIRE(runSmtiSea(0.0, false, calmSinr) == 1u);
+    REQUIRE(runSmtiSea(20.0, false, galeSinr) == 1u);
+    CHECK(calmSinr - galeSinr > 1.0); // Storm sea clutter genuinely reduces SMTI SINR over ocean
+    CHECK(runSmtiSea(0.0, true, deadSinr) == 0u); // Crashed surface wreck is not tracked as live mover
+
+    // 3. SAR ignores DRFM deception repeaters in broadband noise floor and aborts if ownship crashes
+    {
+        ms::Card sarCard;
+        sarCard.id = "sar-pass7";
+        sarCard.family = ms::Family::Sar;
+        auto sar = ms::sar::makeSarRadar(sarCard, 1);
+        ms::PayloadTask img;
+        img.kind = ms::TaskKind::Image;
+        img.latitudeRad = (35.0 - 45000.0 / 6371000.0 / kDeg) * kDeg;
+        img.longitudeRad = -117.0 * kDeg;
+        img.resolutionM = 1.0;
+        REQUIRE(sar->begin(img, 0.0) == ms::Reason::None);
+
+        struct SarDrfmScene final : ms::Scene {
+            std::vector<ms::Emission> ems;
+            sim::EnvironmentState env{};
+            std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+            double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+            double pathLossDb(std::uint32_t, double) const override { return 120.0; }
+            double surfaceHeightM(double, double) const override { return 0.0; }
+            const std::vector<ms::Emission>& emissions() const override { return ems; }
+            const sim::EnvironmentState& environment() const override { return env; }
+        };
+        sim::VehicleState u2{};
+        u2.latitudeRad = 35.0 * kDeg;
+        u2.longitudeRad = -117.0 * kDeg;
+        u2.altitudeMslM = 18000.0;
+        const double sl = std::sin(u2.latitudeRad), cl = std::cos(u2.latitudeRad);
+        const double so = std::sin(u2.longitudeRad), co = std::cos(u2.longitudeRad);
+        constexpr double kWgsA = 6378137.0, kWgsE2 = 0.00669437999014;
+        const double wgsN = kWgsA / std::sqrt(1.0 - kWgsE2 * sl * sl);
+        u2.positionEcef[0] = (wgsN + 18000.0) * cl * co;
+        u2.positionEcef[1] = (wgsN + 18000.0) * cl * so;
+        u2.positionEcef[2] = (wgsN * (1.0 - kWgsE2) + 18000.0) * sl;
+        u2.velocityNedMs[1] = 200.0; // Flying East; target is 45 km South -> 90 deg broadside!
+        u2.velocityBodyMs[0] = 200.0;
+        // Body +X = East, +Y = South, +Z = Down -> columns [E, -N, D]
+        const double m[9] = {
+            -so,  sl * co, -cl * co,
+             co,  sl * so, -cl * so,
+            0.0, -cl,      -sl};
+        for (int k = 0; k < 9; ++k) u2.rotationBodyToEcef[k] = m[k];
+        // Set matching attitudeEcefToBody quaternion (transpose of bodyToEcef)
+        {
+            const double tr = m[0] + m[4] + m[8];
+            double qw, qx, qy, qz;
+            if (tr > 0.0) {
+                const double s = 2.0 * std::sqrt(tr + 1.0);
+                qw = 0.25 * s; qx = (m[5] - m[7]) / s; qy = (m[6] - m[2]) / s; qz = (m[1] - m[3]) / s;
+            } else if (m[0] > m[4] && m[0] > m[8]) {
+                const double s = 2.0 * std::sqrt(1.0 + m[0] - m[4] - m[8]);
+                qw = (m[5] - m[7]) / s; qx = 0.25 * s; qy = (m[1] + m[3]) / s; qz = (m[6] + m[2]) / s;
+            } else if (m[4] > m[8]) {
+                const double s = 2.0 * std::sqrt(1.0 + m[4] - m[0] - m[8]);
+                qw = (m[6] - m[2]) / s; qx = (m[1] + m[3]) / s; qy = 0.25 * s; qz = (m[5] + m[7]) / s;
+            } else {
+                const double s = 2.0 * std::sqrt(1.0 + m[8] - m[0] - m[4]);
+                qw = (m[1] - m[3]) / s; qx = (m[6] + m[2]) / s; qy = (m[5] + m[7]) / s; qz = 0.25 * s;
+            }
+            u2.attitudeEcefToBody[0] = qw;
+            u2.attitudeEcefToBody[1] = qx;
+            u2.attitudeEcefToBody[2] = qy;
+            u2.attitudeEcefToBody[3] = qz;
+        }
+
+        sim::VehicleState jamSt = u2;
+        jamSt.positionEcef[0] += 10000.0;
+        ms::Emission drfmEm{};
+        drfmEm.entity = 99;
+        drfmEm.state = &jamSt;
+        drfmEm.mode = ms::EmitterMode::Jammer;
+        drfmEm.deceptionMode = ms::EaDeceptionModeV1::FalseTargets;
+        drfmEm.frequencyHz = 9.6e9;
+        drfmEm.bandwidthHz = 300.0e6;
+        drfmEm.powerW = 5000.0;
+        drfmEm.allRound = true;
+        drfmEm.peakGainDbi = 15.0;
+
+        SarDrfmScene sc;
+        sc.ems.push_back(drfmEm);
+        fsim::Rng rng(708);
+        sar->step(0.5, u2, sc, rng);
+        std::vector<ms::PayloadValue> rep;
+        sar->report(rep);
+        REQUIRE(reportValue(rep, "collecting") == 1.0);
+        CHECK(reportValue(rep, "jam_degradation") == Catch::Approx(0.0).margin(1e-9));
+
+        // Crashed U-2S aborts SAR collection with PayloadFailed
+        u2.crashed = true;
+        sar->step(1.0, u2, sc, rng);
+        CHECK(sar->finished() == ms::Reason::PayloadFailed);
+    }
+
+    // 4. Crashed DIRCM immediately silences all turrets (never auto-lases from wreckage)
+    {
+        const std::filesystem::path payloadDir = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "payloads";
+        std::vector<std::string> cardErrs;
+        const auto dircmCard = ms::readCard(payloadDir / "an-aaq-24.json", cardErrs);
+        REQUIRE(dircmCard != nullptr);
+        auto dircm = ms::ea::makeDircm(*dircmCard, 1);
+        REQUIRE(dircm != nullptr);
+        sim::VehicleState own{};
+        own.altitudeMslM = 5000.0;
+        own.positionEcef[0] = 6378137.0 + 5000.0;
+        own.rotationBodyToEcef[0] = own.rotationBodyToEcef[4] = own.rotationBodyToEcef[8] = 1.0;
+        sim::VehicleState msl = own;
+        msl.positionEcef[0] += 3000.0;
+        msl.velocityBodyMs[0] = -400.0;
+        struct DircmScene final : ms::Scene {
+            const sim::VehicleState* msl = nullptr;
+            std::vector<ms::Emission> ems;
+            sim::EnvironmentState env{};
+            std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+                if (max == 0) return 0;
+                ids[0] = 55;
+                states[0] = msl;
+                return 1;
+            }
+            double sigma(std::uint32_t, double, double, double&) const override { return 0.1; }
+            double pathLossDb(std::uint32_t, double) const override { return 100.0; }
+            const std::vector<ms::Emission>& emissions() const override { return ems; }
+            const sim::EnvironmentState& environment() const override { return env; }
+            ms::Role role(std::uint32_t) const override { return ms::Role::Weapon; }
+            bool weaponBurning(std::uint32_t) const override { return true; }
+            bool masked(std::uint32_t, double) const override { return false; }
+        };
+        DircmScene sc;
+        sc.msl = &msl;
+        fsim::Rng rng(709);
+        dircm->step(0.0, own, sc, rng);
+        dircm->step(0.3, own, sc, rng);
+        dircm->step(0.6, own, sc, rng);
+        std::vector<ms::PayloadValue> repAlive;
+        dircm->report(repAlive);
+        CHECK(reportValue(repAlive, "lasing") == 1.0);
+
+        own.crashed = true;
+        dircm->step(1.0, own, sc, rng);
+        std::vector<ms::PayloadValue> repDead;
+        dircm->report(repDead);
+        CHECK(reportValue(repDead, "lasing") == 0.0);
+    }
+}
+
+TEST_CASE("Pass 7: ESM triangulation chi-square residual scaling & moving-emitter rejection, plus non-standard cannon ballistics",
+          "[physics][pass7][esm][gun]") {
+    // 1. ESM bearing-only triangulation: stationary vs moderately moving vs fast cross-range moving emitter
+    {
+        const double ownStart[3] = {6378137.0 + 8000.0, 0.0, 0.0};
+        const double targetBase[3] = {6378137.0 + 6000.0, 25000.0, 0.0};
+        auto buildSamples = [&](double emitterSpeedZMs, std::vector<ms::esm::BearingSample>& samples,
+                                double ownFinal[3], double latestRay[3]) {
+            samples.clear();
+            constexpr int N = 20;
+            for (int i = 0; i < N; ++i) {
+                const double t = static_cast<double>(i) * 1.5;
+                // Platform flies along +Z creating clean 6 km cross-range baseline
+                const double ox = ownStart[0];
+                const double oy = ownStart[1];
+                const double oz = ownStart[2] + 220.0 * t;
+                const double tx = targetBase[0];
+                const double ty = targetBase[1];
+                const double tz = targetBase[2] + emitterSpeedZMs * t;
+                const double dx = tx - ox, dy = ty - oy, dz = tz - oz;
+                const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+                ms::esm::BearingSample s{};
+                s.originEcef[0] = ox; s.originEcef[1] = oy; s.originEcef[2] = oz;
+                s.rayEcef[0] = dx / r; s.rayEcef[1] = dy / r; s.rayEcef[2] = dz / r;
+                s.sigmaRad = 0.015;
+                samples.push_back(s);
+                if (i == N - 1) {
+                    ownFinal[0] = ox; ownFinal[1] = oy; ownFinal[2] = oz;
+                    latestRay[0] = s.rayEcef[0]; latestRay[1] = s.rayEcef[1]; latestRay[2] = s.rayEcef[2];
+                }
+            }
+        };
+
+        std::vector<ms::esm::BearingSample> sStat, sSlow, sFast;
+        double ownF[3], rayF[3];
+
+        // Stationary emitter -> exact convergence with tight uninflated CRLB
+        buildSamples(0.0, sStat, ownF, rayF);
+        const auto rStat = ms::esm::triangulateBearings(sStat.data(), sStat.size(), ownF, rayF);
+        REQUIRE(rStat.valid);
+        CHECK(std::isfinite(rStat.crlbCep50M));
+        const double errStat = std::hypot(rStat.positionEcef[0] - targetBase[0],
+                                          rStat.positionEcef[1] - targetBase[1],
+                                          rStat.positionEcef[2] - targetBase[2]);
+        CHECK(errStat < 50.0);
+
+        // Moderately moving emitter -> still converges, but residual-inflated CEP50 is strictly larger than stationary CRLB
+        buildSamples(80.0, sSlow, ownF, rayF);
+        const auto rSlow = ms::esm::triangulateBearings(sSlow.data(), sSlow.size(), ownF, rayF);
+        REQUIRE(rSlow.valid);
+        CHECK(rSlow.crlbCep50M > rStat.crlbCep50M * 1.15);
+
+        // Fast cross-range moving emitter whose rays grossly fail to intersect (opposite trajectory) -> rejected!
+        sFast.clear();
+        for (int i = 0; i < 20; ++i) {
+            const double t = static_cast<double>(i) * 1.5;
+            const double ox = ownStart[0];
+            const double oy = ownStart[1];
+            const double oz = ownStart[2] + 220.0 * t;
+            // Rapid perpendicular zig-zag / evasive crossing creates > 0.25 rad RMS non-intersection residual
+            const double tx = targetBase[0];
+            const double ty = targetBase[1] - 400.0 * t;
+            const double tz = targetBase[2] + 900.0 * ((i % 2 == 0) ? 10.0 : -10.0);
+            const double dx = tx - ox, dy = ty - oy, dz = tz - oz;
+            const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+            ms::esm::BearingSample s{};
+            s.originEcef[0] = ox; s.originEcef[1] = oy; s.originEcef[2] = oz;
+            s.rayEcef[0] = dx / r; s.rayEcef[1] = dy / r; s.rayEcef[2] = dz / r;
+            s.sigmaRad = 0.015;
+            sFast.push_back(s);
+            if (i == 19) {
+                ownF[0] = ox; ownF[1] = oy; ownF[2] = oz;
+                rayF[0] = s.rayEcef[0]; rayF[1] = s.rayEcef[1]; rayF[2] = s.rayEcef[2];
+            }
+        }
+        const auto rFast = ms::esm::triangulateBearings(sFast.data(), sFast.size(), ownF, rayF);
+        CHECK_FALSE(rFast.valid);
+    }
+
+    // 2. Non-standard atmosphere (hot/low-pressure vs cold/high-pressure) physically alters cannon ballistic deceleration
+    auto measureBulletSpeedAt1s = [](double tempSeaK, double pressSeaPa) -> double {
+        session::World w(makeOpts("pass7-gun-atmo", 7012));
+        sim::EnvironmentState env = w.environment();
+        env.temperatureSeaLevelK = tempSeaK;
+        env.pressureSeaLevelPa = pressSeaPa;
+        w.setEnvironment(env);
+
+        session::VehicleSpec jetSpec;
+        jetSpec.type = "jsbsim:f16c";
+        jetSpec.name = "gun-shooter";
+        jetSpec.initial.latitudeDeg = 35.0;
+        jetSpec.initial.longitudeDeg = -117.0;
+        jetSpec.initial.altitudeMslM = 1500.0;
+        jetSpec.initial.headingDeg = 0.0;
+        jetSpec.initial.airspeedTrueMs = 200.0;
+        const std::uint32_t jet = w.createVehicle(jetSpec);
+        REQUIRE(jet != 0u);
+        holdLevel(w, jet, 0.0, 200.0);
+
+        const int gunIdx = findPayload(w, jet, ms::Family::Gun);
+        REQUIRE(gunIdx >= 0);
+        setOperate(w, jet, static_cast<std::uint16_t>(gunIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 10; ++k) {
+            w.step(1);
+            if (w.missionSystems(jet)->payloads()[static_cast<std::size_t>(gunIdx)].state == ms::PayloadState::Operate) break;
+        }
+        ms::PayloadTask fire;
+        fire.payload = static_cast<std::uint16_t>(gunIdx);
+        fire.kind = ms::TaskKind::Fire;
+        fire.rounds = 5;
+        REQUIRE(w.submit(jet, fire).status == control::CommandStatus::Accepted);
+
+        w.step(30); // ~1.0 s of ballistic flight
+        const auto vfx = w.combatVfxFrame();
+        double minSpd = 1e9;
+        for (const auto& p : vfx.projectiles) {
+            if (p.ageS >= 0.7f) {
+                const double spd = std::hypot(p.velocityEcef[0], p.velocityEcef[1], p.velocityEcef[2]);
+                minSpd = std::min(minSpd, spd);
+            }
+        }
+        return minSpd;
+    };
+
+    const double hotLowSpd = measureBulletSpeedAt1s(318.15, 92000.0);  // Hot desert low-pressure (~24% lower rho)
+    const double coldHighSpd = measureBulletSpeedAt1s(258.15, 104000.0); // Cold dense high-pressure air
+    REQUIRE(hotLowSpd < 1e8);
+    REQUIRE(coldHighSpd < 1e8);
+    CHECK(hotLowSpd > coldHighSpd + 25.0); // Thinner air retains substantially higher ballistic velocity at 1 s!
 }

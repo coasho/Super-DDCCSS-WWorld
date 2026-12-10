@@ -51,6 +51,13 @@ public:
     }
 
     void step(double now, const sim::VehicleState& own, const Scene& scene, Rng& rng) override {
+        if (own.crashed || own.diverged) {
+            active_ = false;
+            contacts_.clear();
+            shadowedCells_ = 0;
+            lastJamDegDb_ = 0.0;
+            return;
+        }
         active_ = true;
         if (now - lastScanS_ < 1.0 && !contacts_.empty()) return;
         lastScanS_ = now;
@@ -66,6 +73,7 @@ public:
         double totalJ0 = 0.0;
         for (const Emission& e : scene.emissions()) {
             if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
+                e.state->crashed || e.state->diverged ||
                 e.deceptionMode != EaDeceptionModeV1::Noise) continue;
             const double overlap = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, frequencyHz_, rxBwHz);
             if (!(overlap > 0.0)) continue;
@@ -85,11 +93,12 @@ public:
         }
         lastJamDegDb_ = (totalJ0 > 0.0) ? (10.0 * std::log10(1.0 + totalJ0 / n0)) : 0.0;
 
-        // Constant-gamma land/sea surface backscatter model (Nathanson 1999; Long 2001; consistent with Radar.h)
+        // Constant-gamma land/sea surface backscatter model (Nathanson 1999; Long 2001; wind-coupled sea state)
+        const auto& env = scene.environment();
         const double lambda = kLight / std::max(frequencyHz_, 1.0);
         const double freqDb = 5.0 * std::log10(std::max(frequencyHz_, 1.0) / 10.0e9);
         const double gammaLand = std::pow(10.0, (radar::Radar::kGammaLandDb + freqDb) / 10.0);
-        const double gammaSea = std::pow(10.0, (radar::Radar::kGammaSeaDb + freqDb) / 10.0);
+        const double gammaSea = std::pow(10.0, (radar::Radar::seaGammaDb(env.windSpeedMs, env.windGustMs) + freqDb) / 10.0);
 
         const double gLin = std::pow(10.0, peakGainDbi_ / 10.0);
         const double lossSysLin = std::pow(10.0, systemLossDb_ / 10.0);
@@ -135,7 +144,6 @@ public:
             fwdHoriz[2] * ownUp[0] - fwdHoriz[0] * ownUp[2],
             fwdHoriz[0] * ownUp[1] - fwdHoriz[1] * ownUp[0]};
 
-        const auto& env = scene.environment();
         const double precip = (std::isfinite(env.precipitation) && env.precipitation > 0.0)
                                   ? std::clamp(env.precipitation, 0.0, 1.0)
                                   : 0.0;

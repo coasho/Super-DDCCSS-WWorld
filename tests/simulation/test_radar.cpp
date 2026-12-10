@@ -1094,7 +1094,8 @@ TEST_CASE("radar floors (SIM-M01): the cards' floors - the PS-05/A's alone, ever
         CHECK(s.rangeRateFloorResolutions == 0.0);
         ++others;
     }
-    CHECK(others == 16);
+    // 16 airborne non-PS-05/A air_radar cards + 2 surface SAM fire-control air_radar cards (an-mpq-65, 92n6e-gravestone).
+    CHECK(others == 18);
     // a floor below zero or not a number describes no radar; zero is none
     for (const char* name : {"angle_floor_beamwidths", "range_floor_resolutions", "range_rate_floor_resolutions"})
         for (const double bad : {-0.1, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), 0.0}) {

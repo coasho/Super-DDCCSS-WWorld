@@ -98,6 +98,12 @@ public:
 
     void step(double now, const sim::VehicleState& own, const Scene& scene, Rng&) override {
         if (!collecting_) return;
+        if (own.crashed || own.diverged) {
+            collecting_ = false;
+            geometryChecked_ = false;
+            finished_ = Reason::PayloadFailed;
+            return;
+        }
         const double dt = std::max(0.0, now - lastS_);
         lastS_ = now;
 
@@ -108,7 +114,10 @@ public:
 
         double los[3];
         const double slantRangeM = geom::lineOfSight(own, targetEcef, los);
-        const double horizonM = std::sqrt(2.0 * 6371000.0 * std::max(0.0, own.altitudeMslM)) + 5000.0;
+        // Standard 4/3-Earth refracted radar horizon including both platform and elevated target heights.
+        constexpr double kEffEarthR = (4.0 / 3.0) * 6371000.0;
+        const double horizonM = std::sqrt(2.0 * kEffEarthR * std::max(0.0, own.altitudeMslM)) +
+                                std::sqrt(2.0 * kEffEarthR * std::max(0.0, targetH));
         if (!(slantRangeM >= minRangeM_ && slantRangeM <= std::min(maxRangeM_, horizonM))) {
             collecting_ = false;
             finished_ = Reason::OutOfReach;
@@ -162,15 +171,20 @@ public:
         requiredIntS_ = std::clamp(integrationTimeS(lambda, slantRangeM, speedMs, resolutionM_, squintRad), 0.2, 60.0);
         geometryChecked_ = true;
 
-        // Grazing / incidence angle at target
-        const double dh = std::max(100.0, own.altitudeMslM - targetH);
-        const double sinGrazing = std::clamp(dh / slantRangeM, 0.05, 0.99);
+        // Exact 4/3-Earth spherical grazing / incidence angle at target (accounts for curvature drop at long range)
+        const double rOwn = kEffEarthR + std::max(0.0, own.altitudeMslM);
+        const double rTgt = kEffEarthR + std::max(0.0, targetH);
+        const double rawSinGrazing = (rOwn * rOwn - slantRangeM * slantRangeM - rTgt * rTgt) /
+                                     (2.0 * rTgt * std::max(slantRangeM, 1.0));
+        const double sinGrazing = std::clamp(rawSinGrazing, 0.05, 0.99);
         const double incidenceRad = std::acos(sinGrazing);
 
-        // Compute in-band RF jamming degradation against SAR receiver
+        // Compute in-band RF noise jamming degradation against SAR receiver (exclude DRFM repeaters & crashed jammers)
         double totalJ0 = 0.0;
         for (const Emission& e : scene.emissions()) {
-            if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own) continue;
+            if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
+                e.state->crashed || e.state->diverged ||
+                e.deceptionMode != EaDeceptionModeV1::Noise) continue;
             const double overlap = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, frequencyHz_, bandwidthHz_);
             if (overlap <= 0.0) continue;
             const double txGain = e.gainTowardsDbi(own.positionEcef);

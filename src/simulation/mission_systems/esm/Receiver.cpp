@@ -204,11 +204,41 @@ TriangulationResult triangulateBearings(const BearingSample* samples, std::size_
         if (!accepted) break;
     }
 
+    // Goodness-of-fit residual gate & empirical Gauss-Markov variance inflation:
+    // stationary triangulation against a fast cross-range moving emitter yields non-intersecting rays
+    // (large angular RMS residual and reduced chi^2 >> 1). Reject grossly inconsistent fixes and
+    // scale posterior covariance by max(1, chi^2 / dof) so CEP50 never under-reports emitter motion error.
+    double sumSqAngle = 0.0;
+    double sumSqSigma = 0.0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const double d[3] = {
+            dp[0] - (samples[i].originEcef[0] - ownPos[0]),
+            dp[1] - (samples[i].originEcef[1] - ownPos[1]),
+            dp[2] - (samples[i].originEcef[2] - ownPos[2])};
+        const double r = geom::norm3(d);
+        if (!(r > 1.0)) return out;
+        const double ex = d[0] / r - samples[i].rayEcef[0];
+        const double ey = d[1] / r - samples[i].rayEcef[1];
+        const double ez = d[2] / r - samples[i].rayEcef[2];
+        sumSqAngle += ex * ex + ey * ey + ez * ez;
+        const double sig = std::max(samples[i].sigmaRad, 1e-4);
+        sumSqSigma += sig * sig;
+    }
+    const double rmsAngleRad = std::sqrt(sumSqAngle / static_cast<double>(count));
+    const double rmsSigmaRad = std::sqrt(sumSqSigma / static_cast<double>(count));
+    if (rmsAngleRad > std::max(0.18, 12.0 * rmsSigmaRad)) {
+        return out;
+    }
+    const double dof = std::max(1.0, static_cast<double>(2 * count) - 3.0);
+    const double reducedChi2 = std::isfinite(cost) ? ((2.0 * cost) / dof) : 1.0;
+    const double residualScale = std::sqrt(std::max(1.0, reducedChi2));
+
     for (int k = 0; k < 3; ++k) out.positionEcef[k] = ownPos[k] + dp[k];
     out.valid = true;
 
     // Stage 3: Exact 3-D Fisher Information Matrix & Cramér-Rao Lower Bound (CRLB)
-    // covariance C = F(x*)^-1, plus horizontal (East-North) elliptical CEP50.
+    // covariance C = F(x*)^-1, plus horizontal (East-North) elliptical CEP50
+    // inflated by empirical reduced chi^2 >= 1 when systematic residuals (e.g. emitter motion) exist.
     double fim[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
     for (std::size_t i = 0; i < count; ++i) {
         const double invVar = 1.0 / std::max(samples[i].sigmaRad * samples[i].sigmaRad, 1e-8);
@@ -230,7 +260,7 @@ TriangulationResult triangulateBearings(const BearingSample* samples, std::size_
     if (invert3x3(fim, cov)) {
         const double trCov = cov[0][0] + cov[1][1] + cov[2][2];
         if (trCov > 0.0 && std::isfinite(trCov)) {
-            out.crlbRmsM = std::sqrt(trCov);
+            out.crlbRmsM = std::sqrt(trCov) * residualScale;
             // Project 3x3 ECEF covariance onto local horizontal (East, North) plane at estEcef.
             double lat = 0.0, lon = 0.0, hM = 0.0;
             ecefToGeodetic(out.positionEcef, lat, lon, hM);
@@ -253,7 +283,7 @@ TriangulationResult triangulateBearings(const BearingSample* samples, std::size_
             const double sigMax = std::sqrt(std::max(0.0, mean + rad));
             const double sigMin = std::sqrt(std::max(0.0, mean - rad));
             // Standard elliptical CEP50 approximation (O'Donoughue / Grubbs): 0.5887 * (sigma_a + sigma_b).
-            out.crlbCep50M = 0.5887 * (sigMax + sigMin);
+            out.crlbCep50M = 0.5887 * (sigMax + sigMin) * residualScale;
         }
     }
     return out;
@@ -278,8 +308,12 @@ public:
     }
 
     void step(double now, const sim::VehicleState& own, const Scene& scene, Rng& rng) override {
+        if (own.crashed || own.diverged) {
+            idle(now);
+            return;
+        }
         for (const Emission& e : scene.emissions()) {
-            if (!e.state || e.state == &own) continue; // (its own carrier's transmitters: blanked)
+            if (!e.state || e.state == &own || e.state->crashed || e.state->diverged) continue; // (own carrier blanked; crashed emitters silent)
             if (e.frequencyHz < bandMinHz_ || e.frequencyHz > bandMaxHz_) continue;
             if (e.mode == EmitterMode::Datalink && !comint_) continue;
             double los[3];

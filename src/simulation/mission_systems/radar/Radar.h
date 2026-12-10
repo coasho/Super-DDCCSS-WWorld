@@ -239,6 +239,9 @@ public:
         (void)target; (void)frequencyHz; (void)mode5; (void)rxGainDbi; (void)own;
         return 0.0;
     }
+    /// Effective sea-surface wind speed (m/s, mean + 0.4 * gust) driving wind-roughened sea clutter
+    /// reflectivity per NATO STANAG 4194 / Nathanson / Barton. Zero preserves calm baseline (-40 dB) bit-for-bit.
+    virtual double surfaceWindMs() const { return 0.0; }
 };
 
 class Radar {
@@ -325,6 +328,10 @@ public:
     /// engineering assumption: the values MATLAB's surfacegamma gives farmland (after Nathanson et al., Radar Design
     /// Principles, 1999) and sea state 3 (after Long, Radar Reflectivity of Land and Sea, 2001), the primaries not read.
     static constexpr double kGammaLandDb = -15.0, kGammaSeaDb = -40.0;
+    /// Wind-roughened X-band reference constant-gamma sea clutter reflectivity (dB at 10 GHz),
+    /// matching Nathanson (1999) / Barton sea-state tables (~+5 dB per Douglas sea state from calm
+    /// -40 dB baseline at 0 m/s up to -20 dB storm seas at >= 22 m/s effective wind).
+    static double seaGammaDb(double windSpeedMs, double windGustMs = 0.0) noexcept;
     /// The ground modelled out to here at most (and its horizon): MPRF folds far clutter into near gates.
     static constexpr double kClutterRangeM = 400e3;
     /// The probability a dwell detects a target its whole dwell would see at `snrDb`: its PRF schedule's M of N, each

@@ -93,6 +93,10 @@ public:
     }
 
     void step(double now, const sim::VehicleState& own, const Scene& scene, Rng&) override {
+        if (own.crashed || own.diverged) {
+            idle(now);
+            return;
+        }
         const double dt = (hasStepped_ && now > lastS_) ? std::min(now - lastS_, 1.0) : 0.0;
         hasStepped_ = true;
         lastS_ = now;

@@ -4,6 +4,15 @@ Repository: Super-DDCCSS-WWorld.
 Branch: main only.
 Release baseline: v1.0.0 (d05de371) + post-release hardening on main; see docs/status.md for current receipts.
 
+## Non-Negotiable Project Standards (Hard Metrics)
+
+Every feature, fix, scenario, sensor/weapon/flight model, and optimization across this repository MUST satisfy all four hard standards simultaneously — never trade one off silently against another:
+
+1. **Thorough Research & Verification**: Conduct genuine technical/literature research before designing, calibrating, or changing any physics, aerodynamics, RF/EO/IR propagation, weapon, damage, physiology, or systems model. Cite authoritative public standards and engineering literature (e.g., ICAO ISA, ITU-R P.528 / P.676 / P.838, NASA TN/TP, MIL-F-8785C / MIL-HDBK-1797, STANAG 3733 / 4193, Skolnik/Richards/Nathanson/Long radar texts, Stoll/Gillingham G-LOC physiology, verified open-source flight/ballistics references) rather than guessing or inventing ad-hoc formulas.
+2. **Strict Real-World Alignment**: Align system equations, physical regimes, failure modes, envelopes, sensor observables, and edge cases strictly with real-world aerospace/defense physics and operational behavior. Unknown or uncalibrated parameters remain explicitly documented and honest; never fabricate fake behavior to force a desired outcome.
+3. **Maximum Simulation Fidelity**: Simulation fidelity is owned exclusively by the native SDK simulation layer (`src/simulation/`). Zero faking, zero telepathic bypasses, zero client-side or visual-layer simulation shortcuts; every tactical, visual, and scoring consequence must emerge causally from real physical state, forces, propagation, guidance, fuzing, and damage.
+4. **High Runtime Performance**: Maintain high throughput, real-time factor (RTF), cache locality, lock-free deterministic parallelism, and hitch-free frame pacing. Avoid O(N^2) hot loops, redundant per-target/per-tick recomputations, heap churn in inner loops, and unsynchronized shared mutations; verify benchmark throughput and zero determinism regressions on every simulation change.
+
 ## Context and filesystem boundaries
 
 Use these project instructions, tracked project documentation and explicitly relevant project source as persistent context. The accepted [design](docs/superpowers/specs/2026-10-12-ma-system-training-readiness-design.md), [Claude plan](docs/superpowers/plans/2026-10-12-ma-system-training-readiness.md) and [Claude work allocation](docs/superpowers/plans/2026-10-12-ma-system-training-work-allocation.md) govern MA training work. The linked plan and allocation describe Claude's assignments only.

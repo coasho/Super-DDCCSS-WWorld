@@ -620,13 +620,16 @@ void World::stepGroundContacts(double dt) {
                                       ((onDeckW && wheelDeck[static_cast<std::size_t>(i)].wet) ? 1.0 : (1.0 - 0.42 * envWetness)))
                                    : (baseMu0 * fricScale);
 
-            // Feed live wet-runway / hydroplaning / unpaved-soil traction back into JSBSim FGLGear
-            // so actual aircraft braking distance & cornering grip respond physically (exact no-op on dry paved runway).
+            // Feed live wet-runway / hydroplaning / unpaved-soil traction AND burst-tire / collapsed-strut
+            // pneumatic cornering & braking grip loss (NASA blowout mechanics: ~0.45x rim/carcass, ~0.30x
+            // collapsed strut) back into JSBSim FGLGear (exact 0-ULP no-op on intact tires on dry pavement).
             if (hasRubberTire) {
-                if (std::abs(fricScale - wh.lastFricScale) > 1e-4) {
-                    if (wh.muStatic.valid() && wh.baseMuStatic > 0.0) wh.muStatic.set(wh.baseMuStatic * fricScale);
-                    if (wh.muDynamic.valid() && wh.baseMuDynamic > 0.0) wh.muDynamic.set(wh.baseMuDynamic * fricScale);
-                    wh.lastFricScale = fricScale;
+                const double faultGripScale = w.strutCollapsed ? 0.30 : (w.tireBurst ? 0.45 : 1.0);
+                const double gearFricScale = std::clamp(fricScale * faultGripScale, 0.12, 1.35);
+                if (std::abs(gearFricScale - wh.lastFricScale) > 1e-4) {
+                    if (wh.muStatic.valid() && wh.baseMuStatic > 0.0) wh.muStatic.set(wh.baseMuStatic * gearFricScale);
+                    if (wh.muDynamic.valid() && wh.baseMuDynamic > 0.0) wh.muDynamic.set(wh.baseMuDynamic * gearFricScale);
+                    wh.lastFricScale = gearFricScale;
                 }
                 if (std::abs(rollScale - wh.lastRollScale) > 1e-4) {
                     if (wh.muRolling.valid() && wh.baseMuRolling > 0.0) wh.muRolling.set(wh.baseMuRolling * rollScale);

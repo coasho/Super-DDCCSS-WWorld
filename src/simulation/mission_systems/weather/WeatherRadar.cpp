@@ -109,6 +109,10 @@ public:
 
     void step(double now, const sim::VehicleState& own, const Scene& scene, Rng& rng) override {
         if (!searching_) return;
+        if (own.crashed || own.diverged) {
+            stop(now);
+            return;
+        }
         lastS_ = now;
         if (std::isfinite(durationS_) && now - startS_ + 1e-9 >= durationS_) {
             searching_ = false;
@@ -125,6 +129,7 @@ public:
         double totalJ0 = 0.0;
         for (const Emission& e : scene.emissions()) {
             if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
+                e.state->crashed || e.state->diverged ||
                 e.deceptionMode != EaDeceptionModeV1::Noise) continue;
             const double overlap = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, frequencyHz_, kWxBwHz);
             if (!(overlap > 0.0)) continue;
