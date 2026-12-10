@@ -141,6 +141,8 @@ private:
 
     std::uint32_t cursor_ = 0u;
     std::uint32_t lastVertexCount_ = 0u;
+    std::uint32_t lastUploadedVertexCount_ = 0u;
+    std::uint64_t lastUploadedVertexHash_ = 0u;
     std::vector<std::string> vehicleTypes_;
 };
 

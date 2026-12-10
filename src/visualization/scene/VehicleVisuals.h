@@ -496,6 +496,10 @@ public:
         vsg::ref_ptr<vsg::Node> tacviewNode;
         vsg::ref_ptr<vsg::StateGroup> tacviewState;
         vsg::ref_ptr<vsg::vec4Array> tacviewUbo;
+        bool tacviewUboValid = false;
+        TacviewForce tacviewUboForce = TacviewForce::Neutral;
+        bool tacviewUboSelected = false;
+        float tacviewUboScale = 1.0f;
         std::vector<Joint> tacviewJoints;
         std::vector<vsg::ref_ptr<vsg::MatrixTransform>> tacviewTransforms;
     };

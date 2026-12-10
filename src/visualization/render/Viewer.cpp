@@ -1269,6 +1269,8 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
                            << ", stagingMiB=64, memBudget=" << (memoryBudgetSupported_ ? "0.78" : "off");
     }
     lastFrame_ = vsg::clock::now();
+    lastPoolPrune_ = lastFrame_;
+    lastDeletedPagedLods_ = 0;
     return true;
 }
 
@@ -1403,6 +1405,25 @@ bool Viewer::frame() {
     frameEnd_ = t6;
 
     const auto now = t6;
+    // Periodically return completely empty Vulkan device/buffer memory pools to the OS/driver
+    // after DatabasePager evictions so multi-hour sessions never accumulate orphaned GPU/WDDM pools.
+    if (window_ && std::chrono::duration<double>(now - lastPoolPrune_).count() >= 10.0) {
+        lastPoolPrune_ = now;
+        std::uint64_t deletedNow = 0;
+        for (const auto& task : viewer_->recordAndSubmitTasks) {
+            if (task && task->databasePager && task->databasePager->deleteQueue) {
+                deletedNow += task->databasePager->deleteQueue->deletedCount.load(std::memory_order_relaxed);
+            }
+        }
+        if (deletedNow != lastDeletedPagedLods_) {
+            lastDeletedPagedLods_ = deletedNow;
+            if (auto dev = window_->getDevice()) {
+                if (auto pools = dev->deviceMemoryBufferPools.ref_ptr()) {
+                    pools->releaseUnusedPools();
+                }
+            }
+        }
+    }
     frameSeconds_ = std::chrono::duration<double>(now - lastFrame_).count();
     lastFrame_ = now;
     fpsAccumulator_ += frameSeconds_;

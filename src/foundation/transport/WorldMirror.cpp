@@ -62,6 +62,8 @@ void WorldMirror::close() {
     debris_.vehicles.clear();
     fusionSegment_.close();
     finSegment_.close(); weaponControls_.clear();
+    finOpen_ = fusionOpen_ = debrisOpen_ = combatVfxOpen_ = tacticalOpen_ = avionicsOpen_ = false;
+    finRetryNs_ = fusionRetryNs_ = debrisRetryNs_ = combatVfxRetryNs_ = tacticalRetryNs_ = avionicsRetryNs_ = 0;
     if (attached_ && header_) const_cast<WorldHeader*>(header_)->readers.fetch_sub(1, std::memory_order_relaxed);
     attached_ = false;
     header_ = nullptr;
@@ -183,10 +185,19 @@ bool WorldMirror::pollSnapshot(sim::SnapshotBatch& out) {
         if (s->seq.load(std::memory_order_acquire) != s0) continue; // overwritten while copying: retry
         if (sequence <= lastSequence_) return false;
         out.sequence = sequence;
+        constexpr std::int64_t kCompanionRetryCooldownNs = 250'000'000LL;
+        const std::int64_t retryNowNs = platform::Clock::nanoseconds();
+        auto tryOpenCompanion = [&](auto& seg, bool& isOpen, std::int64_t& lastRetryNs) -> bool {
+            if (isOpen) return false; // already mapped; read() false simply means no record for this tick
+            if (lastRetryNs != 0 && (retryNowNs - lastRetryNs) < kCompanionRetryCooldownNs) return false;
+            lastRetryNs = retryNowNs;
+            isOpen = seg.open(name_, header_->publisherPid, incarnation_);
+            return isOpen;
+        };
         weaponControls_.clear();
-        if(!finSegment_.read(sequence,weaponControls_)) {
-            if(finSegment_.open(name_,header_->publisherPid,incarnation_))
-                finSegment_.read(sequence,weaponControls_);
+        if (!finSegment_.read(sequence, weaponControls_)) {
+            if (tryOpenCompanion(finSegment_, finOpen_, finRetryNs_))
+                finSegment_.read(sequence, weaponControls_);
         }
         weaponControls_.erase(std::remove_if(weaponControls_.begin(),weaponControls_.end(),[&](const auto& control) {
             return control.slot>=vehicles_.size() || !vehicles_[control.slot].alive ||
@@ -194,19 +205,19 @@ bool WorldMirror::pollSnapshot(sim::SnapshotBatch& out) {
                 control.sampleTimeS!=simTime;
         }),weaponControls_.end());
         if (!debrisSegment_.read(sequence, debris_)) {
-            if (debrisSegment_.open(name_, header_->publisherPid, incarnation_))
+            if (tryOpenCompanion(debrisSegment_, debrisOpen_, debrisRetryNs_))
                 debrisSegment_.read(sequence, debris_);
         }
         if (!combatVfxSegment_.read(sequence, combatVfx_)) {
-            if (combatVfxSegment_.open(name_, header_->publisherPid, incarnation_))
+            if (tryOpenCompanion(combatVfxSegment_, combatVfxOpen_, combatVfxRetryNs_))
                 combatVfxSegment_.read(sequence, combatVfx_);
         }
         if (!tacticalSegment_.read(sequence, tactical_)) {
-            if (tacticalSegment_.open(name_, header_->publisherPid, incarnation_))
+            if (tryOpenCompanion(tacticalSegment_, tacticalOpen_, tacticalRetryNs_))
                 tacticalSegment_.read(sequence, tactical_);
         }
         if (!avionicsSegment_.read(sequence, avionics_)) {
-            if (avionicsSegment_.open(name_, header_->publisherPid, incarnation_))
+            if (tryOpenCompanion(avionicsSegment_, avionicsOpen_, avionicsRetryNs_))
                 avionicsSegment_.read(sequence, avionics_);
         }
         out.simTime = simTime;
@@ -221,7 +232,12 @@ bool WorldMirror::pollSnapshot(sim::SnapshotBatch& out) {
 bool WorldMirror::fusion(std::uint32_t index,FusionRecordV1& out) const noexcept {
     out={};if(!header_||replaced()||index>=capacity()||!lastSequence_)return false;
     if(!fusionSegment_.read(lastSequence_,index,out)) {
-        if(!fusionSegment_.open(name_,header_->publisherPid,incarnation_)||!fusionSegment_.read(lastSequence_,index,out))return false;
+        if (fusionOpen_) return false;
+        const std::int64_t nowNs = platform::Clock::nanoseconds();
+        if (fusionRetryNs_ != 0 && (nowNs - fusionRetryNs_) < 250'000'000LL) return false;
+        fusionRetryNs_ = nowNs;
+        fusionOpen_ = fusionSegment_.open(name_, header_->publisherPid, incarnation_);
+        if (!fusionOpen_ || !fusionSegment_.read(lastSequence_, index, out)) return false;
     }
     const auto* current=row(index);const auto before=current->seq.load(std::memory_order_acquire);
     const auto id=current->id;const auto generation=current->generation;const bool alive=current->alive!=0;

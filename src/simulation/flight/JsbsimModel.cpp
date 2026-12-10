@@ -238,6 +238,20 @@ public:
         } // (a new step's queries)
 
         const double x = loc(1), y = loc(2), z = loc(3);
+        const double r2 = x * x + y * y + z * z;
+        // Guard against degenerate/uninitialized ECEF queries (e.g. default-constructed FGLocation (0,0,0) or (1,0,0)
+        // whose geodetic altitude evaluates to -a = -6.37814e6 m). Never poison ENU cache or deepest penetration.
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || r2 < 0.25 * b_ * b_) {
+            if (!warnedDegenerateLoc_) {
+                warnedDegenerateLoc_ = true;
+                LOG_WARN("sim") << "ground callback ignored degenerate ECEF query at t=" << t
+                                << " loc=(" << x << ", " << y << ", " << z << ") ft";
+            }
+            normal = JSBSim::FGColumnVector3(0.0, 0.0, 1.0);
+            contact.SetEllipse(a_, b_);
+            contact = JSBSim::FGColumnVector3(a_, 0.0, 0.0);
+            return 0.0;
+        }
         double lat, lon, alt;
         double sinLat, cosLat, sinLon, cosLon, rnFt;
         const double dx = x - x0_, dy = y - y0_, dz = z - z0_;
@@ -263,6 +277,17 @@ public:
             lat = l.GetGeodLatitudeRad();
             lon = l.GetLongitude();
             alt = l.GetGeodAltitude();
+            if (!std::isfinite(lat) || !std::isfinite(lon) || !std::isfinite(alt) || alt < -0.25 * b_) {
+                if (!warnedDegenerateLoc_) {
+                    warnedDegenerateLoc_ = true;
+                    LOG_WARN("sim") << "ground callback ignored non-physical geodetic altitude at t=" << t
+                                    << " alt_ft=" << alt << " loc=(" << x << ", " << y << ", " << z << ") ft";
+                }
+                normal = JSBSim::FGColumnVector3(0.0, 0.0, 1.0);
+                contact.SetEllipse(a_, b_);
+                contact = JSBSim::FGColumnVector3(a_, 0.0, 0.0);
+                return 0.0;
+            }
             sinLat = std::sin(lat);
             cosLat = std::cos(lat);
             sinLon = std::sin(lon);
@@ -366,6 +391,7 @@ public:
         depthT_ = -1.0;
         deepestFt_ = std::numeric_limits<double>::infinity();
         deepestMovingFt_ = std::numeric_limits<double>::infinity();
+        warnedDegenerateLoc_ = false;
     }
 
     // JSBSim may try to move the terrain (IC files, scripts); the provider is
@@ -392,6 +418,7 @@ private:
     mutable double lastTerrainLat_ = 0.0, lastTerrainLon_ = 0.0, lastTerrainFt_ = 0.0;
     mutable double depthT_ = -1.0, deepestFt_ = std::numeric_limits<double>::infinity();
     mutable double deepestMovingFt_ = std::numeric_limits<double>::infinity();
+    mutable bool warnedDegenerateLoc_ = false;
 };
 
 bool finite(double v) noexcept { return std::isfinite(v); }
@@ -1764,17 +1791,42 @@ void JsbsimModel::checkSpawnInTerrain(const InitialConditions& ic) {
 
 double JsbsimModel::stopOnTerrain(double liftM) {
     state(crashState_);
-    const double cl = std::cos(crashState_.latitudeRad);
-    const double up[3] = {cl * std::cos(crashState_.longitudeRad), cl * std::sin(crashState_.longitudeRad), std::sin(crashState_.latitudeRad)};
     const double speed = std::sqrt(crashState_.velocityNedMs[0] * crashState_.velocityNedMs[0] +
                                    crashState_.velocityNedMs[1] * crashState_.velocityNedMs[1] +
                                    crashState_.velocityNedMs[2] * crashState_.velocityNedMs[2]);
+    // Clamp the stopped vehicle onto authoritative terrain elevation (preserving realistic contact-point
+    // CG offset up to 25 m) so an anomalous depth can never teleport a crashed vehicle into space.
+    const auto* ground = static_cast<const ProviderGroundCallback*>(groundCallback_);
+    double terrainH = std::numeric_limits<double>::quiet_NaN();
+    if (ground && std::isfinite(crashState_.latitudeRad) && std::isfinite(crashState_.longitudeRad)) {
+        terrainH = ground->terrainHeightAtM(crashState_.latitudeRad, crashState_.longitudeRad, crashState_.altitudeMslM);
+    }
+    if (std::isfinite(terrainH) && std::isfinite(crashState_.latitudeRad) && std::isfinite(crashState_.longitudeRad)) {
+        const double desiredAltM = std::isfinite(liftM) ? (crashState_.altitudeMslM + liftM) : terrainH;
+        const double targetAltM = std::clamp(desiredAltM, terrainH, terrainH + 25.0);
+        constexpr double kA = 6378137.0;
+        constexpr double kF = 1.0 / 298.257223563;
+        constexpr double kE2 = kF * (2.0 - kF);
+        const double sL = std::sin(crashState_.latitudeRad), cL = std::cos(crashState_.latitudeRad);
+        const double sO = std::sin(crashState_.longitudeRad), cO = std::cos(crashState_.longitudeRad);
+        const double N = kA / std::sqrt(1.0 - kE2 * sL * sL);
+        crashState_.positionEcef[0] = (N + targetAltM) * cL * cO;
+        crashState_.positionEcef[1] = (N + targetAltM) * cL * sO;
+        crashState_.positionEcef[2] = (N * (1.0 - kE2) + targetAltM) * sL;
+        crashState_.altitudeMslM = targetAltM;
+        crashState_.altitudeAglM = targetAltM - terrainH;
+    } else {
+        const double safeLiftM = std::clamp(std::isfinite(liftM) ? liftM : 0.0, 0.0, 25.0);
+        const double cl = std::cos(crashState_.latitudeRad);
+        const double up[3] = {cl * std::cos(crashState_.longitudeRad), cl * std::sin(crashState_.longitudeRad), std::sin(crashState_.latitudeRad)};
+        for (int i = 0; i < 3; ++i) crashState_.positionEcef[i] += up[i] * safeLiftM;
+        crashState_.altitudeMslM += safeLiftM;
+        crashState_.altitudeAglM += safeLiftM;
+    }
     for (int i = 0; i < 3; ++i) {
-        crashState_.positionEcef[i] += up[i] * liftM;
         crashState_.velocityBodyMs[i] = crashState_.velocityNedMs[i] = crashState_.angularRateBodyRadS[i] = 0.0;
         crashState_.accelerationBodyMs2[i] = 0.0;
     }
-    crashState_.altitudeMslM += liftM, crashState_.altitudeAglM += liftM;
     crashState_.airspeedTrueMs = crashState_.airspeedCalibratedMs = crashState_.mach = 0.0;
     crashState_.alphaRad = crashState_.betaRad = 0.0;
     crashState_.loadFactor = 1.0;

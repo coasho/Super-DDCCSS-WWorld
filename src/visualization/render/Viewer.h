@@ -248,6 +248,8 @@ private:
 
     double frameSeconds_ = 0.0;
     FrameTiming timing_;
+    vsg::clock::time_point lastPoolPrune_{};
+    std::uint64_t lastDeletedPagedLods_ = 0;
     vsg::clock::time_point frameEnd_{};
     double fps_ = 0.0;
     double fpsAccumulator_ = 0.0;

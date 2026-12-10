@@ -254,8 +254,13 @@ bool readElevatedDatabase(vsg::TileDatabase& database, vsg::ref_ptr<const vsg::O
 
     // The tile reader needs options that carry the extra readers too: the
     // subtiles it loads go through vsg::read(paths, options) with the options
-    // it was created with.
+    // it was created with. Disable SharedObjects for Earth tile reads: every
+    // (z,x,y) imagery/elevation tile is unique, and tile callbacks immediately
+    // convert raw RGB8 JPEG/PNG into new RGBA8/R32F arrays, so caching raw
+    // tile files in global SharedObjects doubles tile RAM and pins evicted
+    // leaf tiles across multi-hour flights without any sharing benefit.
     auto local = options ? vsg::clone(options) : vsg::Options::create();
+    local->sharedObjects = {};
     vsg::ref_ptr<const OfflineTiles> offline;
     for (auto it = extraReaders.rbegin(); it != extraReaders.rend(); ++it) {
         local->readerWriters.insert(local->readerWriters.begin(), *it);

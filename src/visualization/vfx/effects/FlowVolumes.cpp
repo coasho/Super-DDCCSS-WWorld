@@ -741,8 +741,10 @@ bool FlowVolumes::buildOffscreen(vsg::ref_ptr<vsg::ImageInfo> sceneDepth, std::u
     platform::screenSize(sw, sh);
     const std::uint32_t maxW = std::max({width, sw, 1u});
     const std::uint32_t maxH = std::max({height, sh, 1u});
-    allocHalfW_ = std::max((maxW + 1u) / 2u, std::min(maxW, 2048u));
-    allocHalfH_ = std::max((maxH + 1u) / 2u, std::min(maxH, 1152u));
+    // Genuine half-resolution offscreen raymarch targets (clamped at 2048x1152 for 4K displays),
+    // saving ~4x offscreen VRAM & fill-rate on 1080p/1440p 8 GB GPUs.
+    allocHalfW_ = std::clamp((maxW + 1u) / 2u, 1u, 2048u);
+    allocHalfH_ = std::clamp((maxH + 1u) / 2u, 1u, 1152u);
 
     const auto makeImage = [&](VkFormat format) {
         auto img = vsg::Image::create();
@@ -1005,6 +1007,7 @@ void FlowVolumes::add(const ipc::EngagementEvent& event, const vsg::EllipsoidMod
             pool.at[0] = surf.x, pool.at[1] = surf.y, pool.at[2] = surf.z;
             pool.luid = nextLuid_;
             nextLuid_ += 24;
+            if (pools_.size() >= 64u) pools_.erase(pools_.begin());
             pools_.push_back(pool);
         }
     }
@@ -1015,6 +1018,7 @@ void FlowVolumes::add(const ipc::EngagementEvent& event, const vsg::EllipsoidMod
         for (Leak& l : leaks_)
             if (l.slot == event.slot && l.component == component) leak = &l;
         if (!leak && event.rateKgS > 0.0) {
+            if (leaks_.size() >= 128u) leaks_.erase(leaks_.begin());
             leaks_.push_back(Leak{event.slot, component, 0.0, event.simTime, nextLuid_});
             nextLuid_ += 2;
             leak = &leaks_.back();
@@ -1042,6 +1046,7 @@ void FlowVolumes::add(const ipc::EngagementEvent& event, const vsg::EllipsoidMod
     b.motion[0] = motion.x, b.motion[1] = motion.y, b.motion[2] = motion.z;
     b.luid = nextLuid_;
     nextLuid_ += 24;
+    if (bursts_.size() >= 128u) bursts_.erase(bursts_.begin());
     bursts_.push_back(b);
     LOG_INFO("world") << "Flow: " << (fire ? "a fire's spill" : "a detonation") << " at t=" << event.simTime << " s, " << event.amountKg
                       << " kg" << (fire ? "" : " TNT") << " at " << altitude << " m";
@@ -1100,6 +1105,7 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
             pool.at[0] = surf.x; pool.at[1] = surf.y; pool.at[2] = surf.z;
             pool.luid = nextLuid_;
             nextLuid_ += 24;
+            if (pools_.size() >= 64u) pools_.erase(pools_.begin());
             pools_.push_back(pool);
         }
     }

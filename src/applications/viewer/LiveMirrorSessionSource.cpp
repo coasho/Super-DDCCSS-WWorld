@@ -417,20 +417,22 @@ void LiveMirrorSessionSource::syncWeaponDiagnostics(ui::WeaponDiagnosticsGui& gu
                                                     int selectedSlot,
                                                     bool paused) {
     ui::WeaponDiagnosticsGui::Source source;
-    std::uint64_t diagnosticPid = 0;
-    std::uint64_t completedFrame = 0;
-    std::uint32_t diagnosticIncarnation = 0;
-    if (mirror_.valid() &&
-        ipc::weaponDiagnosticWorldIdentityV1(mirror_.name(), diagnosticPid, diagnosticIncarnation, completedFrame) &&
-        diagnosticPid == mirror_.publisherPid() &&
-        !mirror_.replaced() &&
+    // Read publisher identity directly from the already-mapped WorldMirror header rather than
+    // opening/mapping/closing the world shared-memory segment via Win32 syscalls every frame.
+    const std::uint64_t diagnosticPid = mirror_.publisherPid();
+    const std::uint32_t diagnosticIncarnation = mirror_.incarnation();
+    const std::uint64_t completedFrame = mirror_.publishSequence();
+    const bool publisherAlive = mirror_.valid() && !mirror_.replaced() && mirror_.publisherAlive();
+    if (publisherAlive &&
+        diagnosticPid != 0u &&
+        diagnosticIncarnation != 0u &&
         completedFrame >= rawBatch_.sequence) {
         source.world = mirror_.name();
         source.publisherPid = diagnosticPid;
         source.publisherIncarnation = diagnosticIncarnation;
         source.worldFrame = rawBatch_.sequence;
         source.simTimeS = rawBatch_.simTime;
-        source.publisherAlive = mirror_.publisherAlive();
+        source.publisherAlive = true;
         source.publisherAgeS = mirror_.ageSeconds();
         source.paused = paused;
     } else {

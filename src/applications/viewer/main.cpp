@@ -1404,12 +1404,20 @@ std::uintptr_t imTextureIdToUintptr(T id) noexcept {
     }
 }
 
-void loadScenarioGalleryThumbnails(render::Viewer& viewer,
-                                   ui::ScenarioHubGui& scenarioHub,
-                                   const std::filesystem::path& repoRoot,
-                                   const std::filesystem::path& viewerBinDir,
-                                   const std::filesystem::path& assetsDir,
-                                   std::vector<vsg::ref_ptr<vsgImGui::Texture>>& texturesOut) {
+struct DecodedThumbnail {
+    std::string stem;
+    vsg::ref_ptr<vsg::ubvec4Array2D> pixels;
+};
+
+struct DecodedThumbnailBatch {
+    std::filesystem::path resolvedDir;
+    std::vector<DecodedThumbnail> items;
+};
+
+DecodedThumbnailBatch decodeScenarioGalleryThumbnailsCpu(const std::filesystem::path& repoRoot,
+                                                         const std::filesystem::path& viewerBinDir,
+                                                         const std::filesystem::path& assetsDir) {
+    DecodedThumbnailBatch out;
     std::vector<std::filesystem::path> candidates;
     if (!repoRoot.empty()) candidates.push_back(repoRoot / "assets" / "ui" / "thumbs");
     if (!viewerBinDir.empty()) {
@@ -1417,7 +1425,6 @@ void loadScenarioGalleryThumbnails(render::Viewer& viewer,
     }
     if (!assetsDir.empty()) candidates.push_back(assetsDir / "ui" / "thumbs");
 
-    std::filesystem::path resolvedDir;
     std::vector<std::filesystem::path> pngFiles;
     for (const auto& dir : candidates) {
         std::error_code ec;
@@ -1432,29 +1439,49 @@ void loadScenarioGalleryThumbnails(render::Viewer& viewer,
             }
         }
         if (!found.empty()) {
-            resolvedDir = dir;
+            out.resolvedDir = dir;
             pngFiles = std::move(found);
             break;
         }
     }
+    if (pngFiles.empty()) return out;
+    std::sort(pngFiles.begin(), pngFiles.end());
 
-    if (pngFiles.empty()) {
+    out.items.reserve(pngFiles.size());
+    for (const auto& pngPath : pngFiles) {
+        std::vector<std::uint8_t> rgba;
+        std::uint32_t w = 0u, h = 0u;
+        if (!io::readRgbaPng(pngPath, rgba, w, h) || w == 0u || h == 0u ||
+            rgba.size() < static_cast<std::size_t>(w) * h * 4u) {
+            LOG_WARN("app") << "scenario thumbnail decode failed: " << pngPath.string();
+            continue;
+        }
+        vsg::Data::Properties props{VK_FORMAT_R8G8B8A8_SRGB};
+        props.origin = vsg::TOP_LEFT;
+        auto pixels = vsg::ubvec4Array2D::create(w, h, props);
+        auto* dst = pixels->data();
+        const std::size_t pxCount = static_cast<std::size_t>(w) * h;
+        for (std::size_t i = 0u; i < pxCount; ++i) {
+            dst[i] = vsg::ubvec4(rgba[i * 4u], rgba[i * 4u + 1u], rgba[i * 4u + 2u], rgba[i * 4u + 3u]);
+        }
+        out.items.push_back(DecodedThumbnail{pngPath.stem().string(), std::move(pixels)});
+    }
+    return out;
+}
+
+void uploadScenarioGalleryThumbnails(render::Viewer& viewer,
+                                     ui::ScenarioHubGui& scenarioHub,
+                                     DecodedThumbnailBatch batch,
+                                     std::vector<vsg::ref_ptr<vsgImGui::Texture>>& texturesOut) {
+    if (batch.items.empty()) {
         scenarioHub.setScenarioThumbnails({}, 0u);
         LOG_INFO("app") << "scenario gallery thumbnails: none found (using atmospheric gradient fallback)";
         return;
     }
-
-    auto baseOpts = viewer.options();
-    if (!baseOpts || !viewer.window()) {
+    if (!viewer.window()) {
         scenarioHub.setScenarioThumbnails({}, 0u);
         return;
     }
-
-    std::sort(pngFiles.begin(), pngFiles.end());
-
-    auto readOpts = vsg::Options::create(*baseOpts);
-    readOpts->fileCache.clear();
-    readOpts->sharedObjects = {};
 
     auto sampler = vsg::Sampler::create();
     sampler->magFilter = VK_FILTER_LINEAR;
@@ -1464,74 +1491,36 @@ void loadScenarioGalleryThumbnails(render::Viewer& viewer,
     sampler->addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sampler->addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 
+    auto compileBatch = vsg::Group::create();
+    std::vector<std::pair<std::string, vsg::ref_ptr<vsgImGui::Texture>>> pending;
+    pending.reserve(batch.items.size());
+    for (auto& item : batch.items) {
+        auto tex = vsgImGui::Texture::create(item.pixels, sampler);
+        compileBatch->addChild(tex);
+        pending.emplace_back(std::move(item.stem), std::move(tex));
+    }
+
+    if (!viewer.compile(compileBatch)) {
+        LOG_WARN("app") << "scenario thumbnail batch GPU compile failed";
+        scenarioHub.setScenarioThumbnails({}, 0u);
+        return;
+    }
+
     const std::uint32_t deviceID = viewer.window()->getOrCreateDevice()->deviceID;
     std::unordered_map<std::string, std::uintptr_t> thumbMap;
     std::uintptr_t emptyEarthTexId = 0u;
-    texturesOut.reserve(texturesOut.size() + pngFiles.size());
-
-    for (const auto& pngPath : pngFiles) {
-        auto src = vsg::read_cast<vsg::Data>(vsg::Path(pngPath.string()), readOpts);
-        if (!src || src->width() == 0u || src->height() == 0u) {
-            LOG_WARN("app") << "scenario thumbnail decode failed: " << pngPath.string();
-            continue;
-        }
-        const std::uint32_t w = src->width();
-        const std::uint32_t h = src->height();
-        const bool flipY = (src->properties.origin == vsg::BOTTOM_LEFT);
-
-        vsg::Data::Properties props{VK_FORMAT_R8G8B8A8_SRGB};
-        props.origin = vsg::TOP_LEFT;
-        auto pixels = vsg::ubvec4Array2D::create(w, h, vsg::ubvec4(0, 0, 0, 255), props);
-
-        if (auto rgba = src.cast<vsg::ubvec4Array2D>()) {
-            for (std::uint32_t y = 0u; y < h; ++y) {
-                const std::uint32_t srcY = flipY ? (h - 1u - y) : y;
-                for (std::uint32_t x = 0u; x < w; ++x) {
-                    pixels->at(x, y) = rgba->at(x, srcY);
-                }
-            }
-        } else if (auto rgb = src.cast<vsg::ubvec3Array2D>()) {
-            for (std::uint32_t y = 0u; y < h; ++y) {
-                const std::uint32_t srcY = flipY ? (h - 1u - y) : y;
-                for (std::uint32_t x = 0u; x < w; ++x) {
-                    const auto& p = rgb->at(x, srcY);
-                    pixels->at(x, y) = vsg::ubvec4(p.r, p.g, p.b, 255);
-                }
-            }
-        } else if (auto gray = src.cast<vsg::ubyteArray2D>()) {
-            for (std::uint32_t y = 0u; y < h; ++y) {
-                const std::uint32_t srcY = flipY ? (h - 1u - y) : y;
-                for (std::uint32_t x = 0u; x < w; ++x) {
-                    const std::uint8_t v = gray->at(x, srcY);
-                    pixels->at(x, y) = vsg::ubvec4(v, v, v, 255);
-                }
-            }
-        } else {
-            LOG_WARN("app") << "scenario thumbnail unsupported pixel layout: " << pngPath.string();
-            continue;
-        }
-
-        auto tex = vsgImGui::Texture::create(pixels, sampler);
-        if (!viewer.compile(tex)) {
-            LOG_WARN("app") << "scenario thumbnail GPU compile failed: " << pngPath.string();
-            continue;
-        }
+    texturesOut.reserve(texturesOut.size() + pending.size());
+    for (auto& [stem, tex] : pending) {
         const std::uintptr_t texId = imTextureIdToUintptr(tex->id(deviceID));
-        if (texId == 0u) {
-            LOG_WARN("app") << "scenario thumbnail returned null ImTextureID: " << pngPath.string();
-            continue;
-        }
-        const std::string stem = pngPath.stem().string();
-        if (stem == "empty_earth") {
-            emptyEarthTexId = texId;
-        }
+        if (texId == 0u) continue;
+        if (stem == "empty_earth") emptyEarthTexId = texId;
         thumbMap[stem] = texId;
         texturesOut.push_back(std::move(tex));
     }
 
     scenarioHub.setScenarioThumbnails(std::move(thumbMap), emptyEarthTexId);
     LOG_INFO("app") << "loaded " << texturesOut.size() << " scenario gallery thumbnail(s) from "
-                    << resolvedDir.string()
+                    << batch.resolvedDir.string()
                     << (emptyEarthTexId != 0u ? " (with empty_earth fallback)" : "");
 }
 
@@ -2017,6 +2006,9 @@ int main(int argc, char** argv) {
         std::copy(pixels.begin(), pixels.end(), map->data());
         return map;
     });
+    auto thumbsFuture = std::async(std::launch::async, [repoRoot, viewerBinDir, assetsDir]() {
+        return decodeScenarioGalleryThumbnailsCpu(repoRoot, viewerBinDir, assetsDir);
+    });
 
     vsg::dvec3 sunDir = world::sunDirectionEcef(day, hours);
     world::SkyDome sky(viewer.options(), sunDir);
@@ -2437,7 +2429,9 @@ int main(int argc, char** argv) {
     if (showStartupSplash) {
         startupSplash.setProgress(0.78f, "正在编译 Vulkan 渲染与航电着色器...");
     }
+    LOG_INFO("boot") << "scene graph ready at +" << bootMs() << " ms";
     if (!viewer.setScene(scene, ellipsoid, imgui, beforePass, overGroup, betweenPass)) return 1;
+    LOG_INFO("boot") << "viewer.setScene done at +" << bootMs() << " ms";
     vapour.compiled();
     flow->compiled();
     debris.compiled();
@@ -2467,7 +2461,8 @@ int main(int argc, char** argv) {
         startupSplash.setProgress(0.92f, "正在加载实战推演场景库与缩略图...");
     }
     std::vector<vsg::ref_ptr<vsgImGui::Texture>> scenarioThumbTextures;
-    loadScenarioGalleryThumbnails(viewer, *scenarioHub, repoRoot, viewerBinDir, assetsDir, scenarioThumbTextures);
+    uploadScenarioGalleryThumbnails(viewer, *scenarioHub, thumbsFuture.get(), scenarioThumbTextures);
+    LOG_INFO("boot") << "thumbnails uploaded at +" << bootMs() << " ms";
 
     if (isDemo) {
         for (unsigned i = 0; i < opt.vehicles && i < slots; ++i) {
@@ -2630,7 +2625,9 @@ int main(int argc, char** argv) {
                 std::fflush(stdout);
             }
         }
-        flow->add(e, *ellipsoid);
+        if (controls->viewMode.load(std::memory_order_relaxed) != static_cast<int>(ui::ViewMode::Tacview)) {
+            flow->add(e, *ellipsoid);
+        }
         if (e.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Detonation) && e.amountKg > 0.0) {
             const vsg::dvec3 detPos(e.positionEcef[0], e.positionEcef[1], e.positionEcef[2]);
             combatParticles.addDetonationShockwave(

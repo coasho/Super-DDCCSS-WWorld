@@ -117,3 +117,43 @@ TEST_CASE("terrain strike: a wing started inside the terrain is stopped on its s
     CHECK_FALSE(w.vehicleState(v)->crashed);
     CHECK(w.vehicleState(v)->altitudeMslM > 600.0);
 }
+
+TEST_CASE("terrain strike: high-Mach missile flight stays free of false WGS-84 radius strikes and clamps genuine impacts to surface",
+          "[terrain_strike]") {
+    session::World w(walled("terrain-strike-missile"));
+    session::VehicleSpec ms;
+    ms.name = "pl15-1";
+    ms.type = "jsbsim:pl15";
+    ms.initial = kStart;
+    ms.initial.altitudeMslM = 9000.0;
+    ms.initial.headingDeg = 90.0;
+    ms.initial.airspeedTrueMs = 300.0;
+    const auto m = w.createVehicle(ms);
+    REQUIRE(m != 0);
+
+    // 25 s covers step 2731 (22.76 s @ 120 Hz) where high-Mach pl15/aim120d previously hit a false 6.378e6 m strike.
+    for (unsigned k = 0; k < stepsFor(w, 25.0); ++k) {
+        w.step();
+        const auto* st = w.vehicleState(m);
+        REQUIRE(st != nullptr);
+        if (st->crashed) break;
+    }
+    const sim::VehicleState high = *w.vehicleState(m);
+    CHECK_FALSE(high.crashed);
+    CHECK_FALSE(high.diverged);
+    CHECK(high.altitudeMslM > 1000.0);
+    CHECK(high.altitudeMslM < 100000.0);
+
+    // Genuine spawn deep underground must clamp onto the surface (401.5 m), never teleporting kilometers upward.
+    sim::InitialConditions buried = kStart;
+    buried.longitudeDeg += 3500.0 / (kR * std::cos(kLat0)) / kDeg;
+    buried.altitudeMslM = -50.0;
+    buried.headingDeg = 90.0;
+    buried.airspeedTrueMs = 300.0;
+    REQUIRE(w.resetVehicle(m, &buried));
+    const sim::VehicleState clamped = *w.vehicleState(m);
+    REQUIRE(clamped.crashed);
+    CHECK_FALSE(clamped.diverged);
+    CHECK(clamped.altitudeMslM >= 400.0);
+    CHECK(clamped.altitudeMslM <= 425.0);
+}

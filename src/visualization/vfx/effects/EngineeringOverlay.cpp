@@ -634,7 +634,18 @@ void EngineeringOverlay::update(std::uint32_t overlayMask,
 
     transform_->matrix = vsg::translate(eyeEcef);
     draw_->vertexCount = cursor_;
-    vertexStaging_->dirty();
+    std::uint64_t vHash = 14695981039346656037ull;
+    const auto* raw = reinterpret_cast<const std::uint64_t*>(vertexStaging_->data());
+    const std::size_t qwords = static_cast<std::size_t>(cursor_) * 4u;
+    for (std::size_t q = 0; q < qwords; ++q) {
+        vHash ^= raw[q];
+        vHash *= 1099511628211ull;
+    }
+    if (cursor_ != lastUploadedVertexCount_ || vHash != lastUploadedVertexHash_) {
+        vertexStaging_->dirty();
+        lastUploadedVertexCount_ = cursor_;
+        lastUploadedVertexHash_ = vHash;
+    }
     frameUbo_->dirty();
     switch_->setAllChildren(true);
 }

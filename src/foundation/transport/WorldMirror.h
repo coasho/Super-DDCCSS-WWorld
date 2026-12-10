@@ -48,6 +48,8 @@ public:
     double dt() const noexcept { return header_ ? header_->dt : 0.0; }
     int frameSkip() const noexcept { return header_ ? header_->frameSkip : 1; }
     std::uint64_t publisherPid() const noexcept { return header_ ? header_->publisherPid : 0; }
+    std::uint32_t incarnation() const noexcept { return incarnation_; }
+    std::uint64_t publishSequence() const noexcept { return header_ ? header_->publishSequence.load(std::memory_order_acquire) : 0; }
 
     /// Publisher still alive (flag + process check)?
     bool publisherAlive() const noexcept;
@@ -125,6 +127,18 @@ private:
     std::int64_t lastWallNs_ = 0;
     std::uint32_t incarnation_ = 0;
     bool attached_ = false;
+    bool finOpen_ = false;
+    std::int64_t finRetryNs_ = 0;
+    mutable bool fusionOpen_ = false;
+    mutable std::int64_t fusionRetryNs_ = 0;
+    bool debrisOpen_ = false;
+    std::int64_t debrisRetryNs_ = 0;
+    bool combatVfxOpen_ = false;
+    std::int64_t combatVfxRetryNs_ = 0;
+    bool tacticalOpen_ = false;
+    std::int64_t tacticalRetryNs_ = 0;
+    bool avionicsOpen_ = false;
+    std::int64_t avionicsRetryNs_ = 0;
 };
 
 } // namespace fsim::ipc

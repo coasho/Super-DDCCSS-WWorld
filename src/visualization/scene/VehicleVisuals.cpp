@@ -3584,6 +3584,7 @@ void VehicleVisuals::buildSlotTacviewNode(std::size_t index, const Model& m) {
     pose.tacviewNode.reset();
     pose.tacviewState.reset();
     pose.tacviewUbo.reset();
+    pose.tacviewUboValid = false;
     pose.tacviewJoints.clear();
     pose.tacviewTransforms.clear();
 
@@ -3610,8 +3611,16 @@ void VehicleVisuals::buildSlotTacviewNode(std::size_t index, const Model& m) {
             TacviewEntityShaderLibrary::writeEntityUbo(*slotTacviewUbo_[index], force, isSel, scale);
             pose.tacviewState = slotTacviewState_[index];
             pose.tacviewUbo = slotTacviewUbo_[index];
+            pose.tacviewUboValid = true;
+            pose.tacviewUboForce = force;
+            pose.tacviewUboSelected = isSel;
+            pose.tacviewUboScale = scale;
         } else {
             pose.tacviewState = tacviewShaders_->createEntityInstance(slotGeom, pose.tacviewUbo, force, isSel);
+            pose.tacviewUboValid = (pose.tacviewUbo != nullptr);
+            pose.tacviewUboForce = force;
+            pose.tacviewUboSelected = isSel;
+            pose.tacviewUboScale = 1.0f;
             if (index < slotTacviewState_.size()) {
                 slotTacviewState_[index] = pose.tacviewState;
                 slotTacviewUbo_[index] = pose.tacviewUbo;
@@ -3626,10 +3635,21 @@ void VehicleVisuals::buildSlotTacviewNode(std::size_t index, const Model& m) {
 
 void VehicleVisuals::updateTacviewUbo(std::size_t index) {
     if (index >= poses_.size() || !poses_[index].tacviewUbo) return;
+    auto& pose = poses_[index];
     const TacviewForce force = index < slotForce_.size() ? slotForce_[index] : TacviewForce::Neutral;
     const bool isSel = (static_cast<int>(index) == selected_);
     const float scale = static_cast<float>(index < slotVisualScale_.size() ? slotVisualScale_[index] : 1.0);
-    TacviewEntityShaderLibrary::writeEntityUbo(*poses_[index].tacviewUbo, force, isSel, scale);
+    if (pose.tacviewUboValid &&
+        pose.tacviewUboForce == force &&
+        pose.tacviewUboSelected == isSel &&
+        std::abs(pose.tacviewUboScale - scale) <= 1e-4f) {
+        return;
+    }
+    TacviewEntityShaderLibrary::writeEntityUbo(*pose.tacviewUbo, force, isSel, scale);
+    pose.tacviewUboValid = true;
+    pose.tacviewUboForce = force;
+    pose.tacviewUboSelected = isSel;
+    pose.tacviewUboScale = scale;
 }
 
 void VehicleVisuals::setTacviewMode(bool enabled, const TacviewCamera& camera) {

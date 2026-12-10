@@ -2199,7 +2199,19 @@ void TacticalVolumes::update(std::uint32_t overlayMask,
                                 static_cast<float>(camAltM)));
     frameUbo_->set(3, vsg::vec4(static_cast<float>(keyLight.x), static_cast<float>(keyLight.y), static_cast<float>(keyLight.z), 0.0f));
     frameUbo_->dirty();
-    vertexStaging_->dirty();
+    // Hash active vertex slice (2 vec4 per vertex = 32 B) to skip full 4 MB staging PCIe upload when unchanged.
+    std::uint64_t vHash = 14695981039346656037ull;
+    const auto* raw = reinterpret_cast<const std::uint64_t*>(vertexStaging_->data());
+    const std::size_t qwords = static_cast<std::size_t>(cursor_) * 4u;
+    for (std::size_t q = 0; q < qwords; ++q) {
+        vHash ^= raw[q];
+        vHash *= 1099511628211ull;
+    }
+    if (cursor_ != lastUploadedVertexCount_ || vHash != lastUploadedVertexHash_) {
+        vertexStaging_->dirty();
+        lastUploadedVertexCount_ = cursor_;
+        lastUploadedVertexHash_ = vHash;
+    }
 
     if (refuelDraw_) {
         refuelDraw_->firstVertex = 0u;
