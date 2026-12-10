@@ -9,6 +9,8 @@ add_library(fsim_ipc STATIC
     WorldRegistry.cpp
     Recording.h
     Recording.cpp
+    TacviewAcmiExporter.h
+    TacviewAcmiExporter.cpp
     VisionSegment.h
     VisionSegment.cpp)
 target_sources(fsim_ipc PRIVATE WeaponControlsSegment.h WeaponControlsSegment.cpp)

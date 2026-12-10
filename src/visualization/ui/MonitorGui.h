@@ -133,6 +133,8 @@ public:
     const DebriefTimeline& debriefTimeline() const noexcept { return debriefTimeline_; }
     void setEngineeringSummary(std::string summary) { engineeringSummary_ = std::move(summary); }
     void setAgentVisibleMask(std::vector<unsigned char> mask) { agentVisibleMask_ = std::move(mask); }
+    /// Display a brief status toast banner above the replay bar (e.g. Tacview ACMI export receipt).
+    void setReplayStatusToast(std::string message, double durationSeconds = 5.0, bool isError = false);
 
     void record(vsg::CommandBuffer&) const override;
 
@@ -165,6 +167,9 @@ private:
     mutable std::uint32_t lastLabelClickCarrierId_ = 0u;
     mutable bool lastLabelClickHasPos_ = false;
     mutable double lastLabelClickWorldPos_[3] = {0.0, 0.0, 0.0};
+    std::string replayToastMessage_;
+    double replayToastExpiresWallS_ = 0.0;
+    bool replayToastIsError_ = false;
 };
 
 } // namespace fsim::ui

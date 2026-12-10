@@ -11,6 +11,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "visualization/render/PacedDatabasePager.h"
+
 #include <cmath>
 #include <filesystem>
 #include <string>
@@ -214,4 +216,46 @@ TEST_CASE("Product glyph seed includes every Phase 2 & Phase 3 Simplified Chines
     CHECK(containsAllUtf8Codepoints(seed, "遥测曲线分析书签脱靶掠过交会几何接近信号能源"));
     CHECK(containsAllUtf8Codepoints(seed, "物理声学音效主音量静音座舱告警音多普勒传播延迟活跃声道"));
     CHECK(containsAllUtf8Codepoints(seed, "野鼬鼠防空压制阵地咆哮者反辐射静默冷发射"));
+    CHECK(containsAllUtf8Codepoints(seed, "一键导出标准复盘文件到录像同目录失败"));
+}
+
+TEST_CASE("PacedDatabasePager enforces per-frame tile merge/byte/eviction budgets and drops stale LODs", "[phase3][pager]") {
+    using namespace fsim::render;
+    TilePacingBudget budget{};
+    budget.maxMergesPerFrame = 2u;
+    budget.maxUploadBytesPerFrame = 2500u * 1024u; // 2.5 MiB
+    budget.staleGraceFrames = 4u;
+    budget.maxEvictionsPerFrame = 8u;
+
+    std::vector<TileMergeCandidate> candidates = {
+        {0, 1.0, 90, 1200u * 1024u}, // stale (90 + 4 < 100)
+        {1, 2.0, 98, 1200u * 1024u}, // active, medium priority
+        {2, 9.0, 99, 1200u * 1024u}, // active, highest priority
+        {3, 5.0, 99, 1200u * 1024u}, // active, second highest priority
+        {4, 3.0, 99, 1200u * 1024u}, // active, exceeds maxMergesPerFrame
+    };
+
+    const auto d = selectTileMergeBatch(candidates, 100u, budget);
+    REQUIRE(d.stale.size() == 1u);
+    CHECK(d.stale[0] == 0u);
+    REQUIRE(d.accepted.size() == 2u);
+    CHECK(d.accepted[0] == 2u); // priority 9.0 first
+    CHECK(d.accepted[1] == 3u); // priority 5.0 second (total 2.4 MiB <= 2.5 MiB)
+    REQUIRE(d.deferred.size() == 2u);
+
+    // Byte-budget cap: second tile pushes over 2.5 MiB -> only 1 merged this frame, second deferred
+    std::vector<TileMergeCandidate> heavy = {
+        {0, 8.0, 100, 2000u * 1024u},
+        {1, 6.0, 100, 2000u * 1024u},
+    };
+    const auto dHeavy = selectTileMergeBatch(heavy, 100u, budget);
+    REQUIRE(dHeavy.accepted.size() == 1u);
+    CHECK(dHeavy.accepted[0] == 0u);
+    REQUIRE(dHeavy.deferred.size() == 1u);
+    CHECK(dHeavy.deferred[0] == 1u);
+
+    // Smoothed eviction cap prevents single-frame GPU deletion spikes
+    CHECK(computePagedEvictionCount(340u, 2u, 320u, 100u, budget) == 8u);
+    CHECK(computePagedEvictionCount(420u, 2u, 320u, 100u, budget) == 24u); // accelerated drain under heavy backlog
+    CHECK(computePagedEvictionCount(300u, 2u, 320u, 50u, budget) == 0u);
 }

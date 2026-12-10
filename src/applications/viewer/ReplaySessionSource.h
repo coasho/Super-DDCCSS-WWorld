@@ -59,6 +59,8 @@ public:
     double currentReplayTime() const noexcept { return replayTime_; }
     std::size_t currentFrameIndex() const noexcept { return replayFrame_; }
     bool empty() const noexcept { return recording_.frames().empty(); }
+    const ipc::Recording& recording() const noexcept { return recording_; }
+    const std::string& replayPath() const noexcept { return replayPath_; }
     const std::vector<ui::DebriefEvent>& debriefEvents() const noexcept override { return debriefEvents_; }
 
 private:

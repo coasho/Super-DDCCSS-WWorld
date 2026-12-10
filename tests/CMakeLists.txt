@@ -1487,3 +1487,10 @@ add_custom_command(TARGET fsim_physics_realism_test POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:libJSBSim> $<TARGET_FILE_DIR:fsim_physics_realism_test>)
 add_test(NAME physics_realism_closures COMMAND fsim_physics_realism_test)
 set_tests_properties(physics_realism_closures PROPERTIES LABELS "physics;lgb;ir;gloc;dryden" TIMEOUT 120 RUN_SERIAL TRUE)
+
+# Priority #2 Recording Compression (FSZ1 + O(log C) Seek Index) & Tacview ACMI 2.2 Exporter.
+add_executable(fsim_recording_acmi_test foundation/test_recording_acmi.cpp)
+target_link_libraries(fsim_recording_acmi_test PRIVATE fsim::ipc Catch2::Catch2WithMain)
+fsim_set_warnings(fsim_recording_acmi_test)
+add_test(NAME recording_acmi COMMAND fsim_recording_acmi_test)
+set_tests_properties(recording_acmi PROPERTIES LABELS "ipc;recording;acmi" TIMEOUT 60)

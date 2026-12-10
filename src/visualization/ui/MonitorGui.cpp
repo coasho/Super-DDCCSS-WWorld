@@ -10,12 +10,18 @@
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
 namespace fsim::ui {
 
 namespace {
+
+double steadyNowSeconds() noexcept {
+    using clock = std::chrono::steady_clock;
+    return std::chrono::duration<double>(clock::now().time_since_epoch()).count();
+}
 
 struct Layout {
     float scale;
@@ -2877,6 +2883,13 @@ void MonitorGui::drawReplayBar() const {
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("在当前时刻添加复盘书签（一键回跳聚焦）");
 
+    // One-click Tacview ACMI 2.2 export button
+    ImGui::SameLine(0.0f, 4.0f * s);
+    if (ImGui::Button("导出 ACMI##rb_export_acmi")) {
+        controls_->exportAcmiRequested.store(true, std::memory_order_relaxed);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("一键导出 Tacview 2.2 标准复盘文件 (.txt.acmi) 到录像同目录");
+
     // Optional Debrief Event List Popover button when recording has chronological events
     const bool hasEvents = !debriefEvents_.empty();
     if (hasEvents) {
@@ -2981,10 +2994,45 @@ void MonitorGui::drawReplayBar() const {
     ImGui::TextDisabled("%s", tBuf);
     if (ImGui::IsItemHovered() && !aircraft_.empty()) ImGui::SetTooltip("%s", aircraft_.c_str());
 
-    controls_->bottomBarTopPx.store(ImGui::GetWindowPos().y, std::memory_order_relaxed);
+    const ImVec2 barPos = ImGui::GetWindowPos();
+    const ImVec2 barSize = ImGui::GetWindowSize();
+    controls_->bottomBarTopPx.store(barPos.y, std::memory_order_relaxed);
     ImGui::End();
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(4);
+
+    if (!replayToastMessage_.empty() && steadyNowSeconds() < replayToastExpiresWallS_) {
+        const ImVec2 txtSize = ImGui::CalcTextSize(replayToastMessage_.c_str());
+        const float padX = 12.0f * s;
+        const float padY = 6.0f * s;
+        const float toastW = txtSize.x + padX * 2.0f;
+        const float toastH = txtSize.y + padY * 2.0f;
+        const float toastX = std::max(8.0f * s, barPos.x + (barSize.x - toastW) * 0.5f);
+        const float toastY = std::max(8.0f * s, barPos.y - toastH - 8.0f * s);
+        ImGui::SetNextWindowPos(ImVec2(toastX, toastY), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(toastW, toastH), ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f * s);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padX, padY));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, replayToastIsError_ ? tint(0.32f, 0.08f, 0.08f, 0.94f)
+                                                                     : tint(0.07f, 0.24f, 0.16f, 0.94f));
+        ImGui::PushStyleColor(ImGuiCol_Border, replayToastIsError_ ? tint(0.95f, 0.36f, 0.32f, 0.85f)
+                                                                   : tint(0.26f, 0.86f, 0.56f, 0.85f));
+        const ImGuiWindowFlags tFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                                        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove |
+                                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
+        if (ImGui::Begin("##replay_export_toast", nullptr, tFlags)) {
+            ImGui::TextUnformatted(replayToastMessage_.c_str());
+        }
+        ImGui::End();
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
+    }
+}
+
+void MonitorGui::setReplayStatusToast(std::string message, double durationSeconds, bool isError) {
+    replayToastMessage_ = std::move(message);
+    replayToastExpiresWallS_ = steadyNowSeconds() + std::max(0.5, durationSeconds);
+    replayToastIsError_ = isError;
 }
 
 void MonitorGui::drawStatus(const sim::VehicleState& s, const ipc::FlightStatus& status, bool state) const {

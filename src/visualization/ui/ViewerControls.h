@@ -304,6 +304,7 @@ struct ViewerControls {
     std::atomic<float> audioFocusedDoppler{1.0f};///< Live Doppler frequency ratio for focused entity
     std::atomic<float> audioLastExplDelayS{0.0f};///< Speed-of-sound propagation delay of most recent explosion (s)
     std::atomic<bool> addBookmarkRequested{false}; ///< User clicked "+ 书签" in replay/debrief bar
+    std::atomic<bool> exportAcmiRequested{false};  ///< User clicked "导出 ACMI" in replay/debrief bar
     std::atomic<bool> quit{false};
 
     // Read-only telemetry written by the loop for the GUI.

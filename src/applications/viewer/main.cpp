@@ -34,6 +34,7 @@
 #include "foundation/platform/CrashHandler.h"
 #include "foundation/platform/Paths.h"
 #include "foundation/platform/Threads.h"
+#include "foundation/transport/TacviewAcmiExporter.h"
 #include "foundation/transport/WorldRegistry.h"
 #include "visualization/render/GpuTimer.h"
 #include "visualization/render/Viewer.h"
@@ -5505,6 +5506,26 @@ int main(int argc, char** argv) {
                     gui->appendDebriefEvent(ui::DebriefEvent{
                         uiSimTime, static_cast<std::uint32_t>(std::max(activeSlot, 0)),
                         ui::DebriefEventKind::UserBookmark, bLbl});
+                }
+
+                // One-click Tacview ACMI 2.2 export from replay toolbar
+                if (controls->exportAcmiRequested.exchange(false, std::memory_order_relaxed)) {
+                    if (auto* replaySrc = dynamic_cast<app::ReplaySessionSource*>(session.get());
+                        replaySrc && !replaySrc->empty()) {
+                        std::filesystem::path srcPath(replaySrc->replayPath());
+                        std::filesystem::path outPath = srcPath;
+                        outPath.replace_extension(".txt.acmi");
+                        ipc::TacviewAcmiExportOptions acmiOpt;
+                        ipc::TacviewAcmiExportStats acmiStats;
+                        std::string acmiErr;
+                        if (ipc::exportRecordingToTacviewAcmi(replaySrc->recording(), outPath, acmiOpt, &acmiStats, &acmiErr)) {
+                            gui->setReplayStatusToast("已导出 ACMI: " + outPath.filename().string(), 5.0, false);
+                        } else {
+                            gui->setReplayStatusToast("导出 ACMI 失败: " + acmiErr, 6.0, true);
+                        }
+                    } else {
+                        gui->setReplayStatusToast("导出 ACMI 失败: 当前回放未加载有效录像", 5.0, true);
+                    }
                 }
             }
 

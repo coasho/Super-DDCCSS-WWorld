@@ -213,10 +213,10 @@ void ReplaySessionSource::advance(const SessionAdvanceInput& input, SessionFrame
         resetPlayback(startTime, SessionResetReason::ReplayLoop, out);
     }
 
-    std::size_t target = (replayFrame_ == kNoFrame) ? 0 : replayFrame_;
-    while (target + 1 < frames.size() && frames[target + 1].simTime <= replayTime_) {
-        ++target;
-    }
+    // O(log N) binary search for target frame (especially fast on multi-thousand-frame timeline seeks).
+    std::size_t target = recording_.findFrameIndex(replayTime_);
+    if (target == ipc::Recording::kNoFrame) target = 0;
+    if (replayFrame_ != kNoFrame && target < replayFrame_) target = replayFrame_;
 
     if (target != replayFrame_) {
         const std::size_t from = (replayFrame_ == kNoFrame) ? 0 : replayFrame_ + 1;

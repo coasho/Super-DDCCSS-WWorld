@@ -1,4 +1,5 @@
 #include "visualization/render/Viewer.h"
+#include "visualization/render/PacedDatabasePager.h"
 
 #include <vsgImGui/RenderImGui.h>
 
@@ -1234,15 +1235,13 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
         hints->allocatedMemoryLimit = 0.78;
     }
 
-    const auto result = viewer_->compile(hints);
-    if (!result) {
-        LOG_ERROR("render") << "vsg::Viewer::compile failed";
-        return false;
-    }
-
     // Scale DatabasePager high-res PagedLOD cache cap to actual GPU DEVICE_LOCAL VRAM so
     // 8 GB GPUs (e.g. RTX 4060) never accumulate VSG's default 1500 PagedLODs (~3.4 GB VRAM)
-    // and thrash over WDDM PCIe shared memory during long flights.
+    // and thrash over WDDM PCIe shared memory during long flights, and install PacedDatabasePager
+    // BEFORE viewer_->compile() so VSG wires its CompileManager & ResourceScavenger directly to it.
+    double vramGiB = 0.0;
+    std::uint32_t maxPagedLods = 320u;
+    TilePacingBudget pacingBudget{};
     {
         auto physical = window_->getOrCreatePhysicalDevice();
         VkPhysicalDeviceMemoryProperties memProps{};
@@ -1253,8 +1252,22 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
                 deviceLocalBytes = std::max(deviceLocalBytes, memProps.memoryHeaps[hi].size);
             }
         }
-        const double vramGiB = static_cast<double>(deviceLocalBytes) / (1024.0 * 1024.0 * 1024.0);
-        const std::uint32_t maxPagedLods = (vramGiB <= 8.5) ? 320u : ((vramGiB <= 12.5) ? 480u : 720u);
+        vramGiB = static_cast<double>(deviceLocalBytes) / (1024.0 * 1024.0 * 1024.0);
+        maxPagedLods = (vramGiB <= 8.5) ? 320u : ((vramGiB <= 12.5) ? 480u : 720u);
+        auto pacedPager = PacedDatabasePager::create(pacingBudget);
+        pacedPager->targetMaxNumPagedLODWithHighResSubgraphs = maxPagedLods;
+        for (auto& task : viewer_->recordAndSubmitTasks) {
+            if (task) task->databasePager = pacedPager;
+        }
+    }
+
+    const auto result = viewer_->compile(hints);
+    if (!result) {
+        LOG_ERROR("render") << "vsg::Viewer::compile failed";
+        return false;
+    }
+
+    {
         for (auto& task : viewer_->recordAndSubmitTasks) {
             if (task && task->databasePager) {
                 task->databasePager->targetMaxNumPagedLODWithHighResSubgraphs = maxPagedLods;
@@ -1263,8 +1276,11 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
                 task->transferTask->minimumStagingBufferSize = 64ull * 1024ull * 1024ull;
             }
         }
-        LOG_INFO("render") << "Earth pager configured: vram=" << static_cast<int>(vramGiB * 1024.0 + 0.5)
+        LOG_INFO("render") << "Earth pager configured (paced): vram=" << static_cast<int>(vramGiB * 1024.0 + 0.5)
                            << " MiB, maxPagedLODs=" << maxPagedLods
+                           << ", maxMergesPerFrame=" << pacingBudget.maxMergesPerFrame
+                           << ", maxUploadKiB=" << (pacingBudget.maxUploadBytesPerFrame / 1024ull)
+                           << ", maxEvictPerFrame=" << pacingBudget.maxEvictionsPerFrame
                            << ", readThreads=" << hints->numDatabasePagerReadThreads
                            << ", stagingMiB=64, memBudget=" << (memoryBudgetSupported_ ? "0.78" : "off");
     }

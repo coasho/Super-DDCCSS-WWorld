@@ -1067,8 +1067,8 @@ names = [
 
 [[rule]]
 principal = "referee"
-note = "Recordings, read back"
-globs = ["fsim::Recording::*", "fsim_recording_*", "fsim.recording.Recording.*"]
+note = "Recordings, read back and Tacview ACMI 2.2 export"
+globs = ["fsim::Recording::*", "fsim_recording_*", "fsim.recording.Recording.*", "fsim.recording.export_acmi"]
 
 [[rule]]
 principal = "referee"

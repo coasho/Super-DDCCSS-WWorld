@@ -1,6 +1,8 @@
 # render: window, viewer, render graph, ImGui integration point. VSG/Vulkan
 # types live here and in the rest of visualization only (design rule 5.2).
 add_library(fsim_render STATIC
+    PacedDatabasePager.h
+    PacedDatabasePager.cpp
     Viewer.h
     Viewer.cpp
     Screenshot.cpp

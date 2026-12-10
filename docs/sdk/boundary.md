@@ -19,7 +19,7 @@ Use the [SDK access terminology](agents.md#sdk-access-terminology) for service b
 | agent | 178 | 242 | 239 |
 | ma_core | 2 | 2 | 2 |
 | range | 219 | 114 | 367 |
-| referee | 51 | 51 | 54 |
+| referee | 51 | 51 | 56 |
 | platform | 312 | 13 | 12 |
 | value | 88 | 173 | 165 |
 
@@ -263,10 +263,10 @@ Use the [SDK access terminology](agents.md#sdk-access-terminology) for service b
   - C++: `fsim::World::decoys`, `fsim::World::engagementEvents`
   - C: `fsim_world_decoy`, `fsim_world_decoy_count`, `fsim_world_engagement`, `fsim_world_engagement_count`
   - Python: `fsim.world.World.decoys`, `fsim.world.World.engagement_events`
-- **Recordings, read back**
+- **Recordings, read back and Tacview ACMI 2.2 export**
   - C++: `fsim::Recording::load`, `fsim::Recording::track`
   - C: `fsim_recording_destroy`, `fsim_recording_dt`, `fsim_recording_events`, `fsim_recording_frame_count`, `fsim_recording_frame_skip`, `fsim_recording_frame_time`, `fsim_recording_load`, `fsim_recording_samples`, `fsim_recording_world_name`
-  - Python: `fsim.recording.Recording.events`, `fsim.recording.Recording.frame_time`, `fsim.recording.Recording.samples`
+  - Python: `fsim.recording.Recording.events`, `fsim.recording.Recording.export_acmi`, `fsim.recording.Recording.frame_time`, `fsim.recording.Recording.samples`, `fsim.recording.export_acmi`
 - **Systems and nets (AB-4a): the entity behind a SystemID, each net's traffic, the C2 nodes; the entity behind a received track (AB-4b)**
   - C++: `fsim::Referee::c2Node`, `fsim::Referee::c2Nodes`, `fsim::Referee::entitySystem`, `fsim::Referee::linkTrackTruth`, `fsim::Referee::netStats`, `fsim::Referee::nets`, `fsim::Referee::systemEntity`, `fsim::Referee::tailNumber`
   - C: `fsim_world_entity_system`, `fsim_world_link_track_truth`, `fsim_world_net_count`, `fsim_world_net_stats`, `fsim_world_system_entity`
