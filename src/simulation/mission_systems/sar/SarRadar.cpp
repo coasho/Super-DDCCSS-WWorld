@@ -1,5 +1,6 @@
 #include "simulation/mission_systems/sar/SarRadar.h"
 #include "simulation/mission_systems/ea/Jammer.h"
+#include "simulation/mission_systems/rf/Rain.h"
 
 #include <algorithm>
 #include <cmath>
@@ -24,6 +25,20 @@ void geodeticToEcef(double latRad, double lonRad, double heightM, double out[3])
     out[0] = (n + heightM) * cl * co;
     out[1] = (n + heightM) * cl * so;
     out[2] = (n * (1.0 - kEarthE2) + heightM) * sl;
+}
+
+void ecefToGeodetic(const double p[3], double& latRad, double& lonRad, double& heightM) noexcept {
+    const double horiz = std::hypot(p[0], p[1]);
+    double lat = std::atan2(p[2], horiz * (1.0 - kEarthE2));
+    double n = kEarthA;
+    for (int k = 0; k < 5; ++k) {
+        const double sl = std::sin(lat);
+        n = kEarthA / std::sqrt(1.0 - kEarthE2 * sl * sl);
+        lat = std::atan2(p[2] + kEarthE2 * n * sl, horiz);
+    }
+    latRad = lat;
+    lonRad = std::atan2(p[1], p[0]);
+    heightM = horiz / std::max(std::cos(lat), 1e-9) - n;
 }
 
 class SarRadar final : public Model {
@@ -100,6 +115,26 @@ public:
             return;
         }
 
+        // Check intermediate terrain ridge shadowing along the 4/3-Earth refracted LOS ray
+        // (refracted ray arches +f*(1-f)*D^2 / (8*R_e) above the straight ECEF chord).
+        constexpr int kLosSamples = 16;
+        for (int i = 1; i <= kLosSamples; ++i) {
+            const double f = static_cast<double>(i) / static_cast<double>(kLosSamples + 1);
+            const double pt[3] = {
+                own.positionEcef[0] + f * (targetEcef[0] - own.positionEcef[0]),
+                own.positionEcef[1] + f * (targetEcef[1] - own.positionEcef[1]),
+                own.positionEcef[2] + f * (targetEcef[2] - own.positionEcef[2])};
+            double sLat = 0.0, sLon = 0.0, sHChord = 0.0;
+            ecefToGeodetic(pt, sLat, sLon, sHChord);
+            const double sHRefract = sHChord + (f * (1.0 - f) * slantRangeM * slantRangeM) / (8.0 * 6371000.0);
+            const double terrH = scene.surfaceHeightM(sLat, sLon);
+            if (std::isfinite(terrH) && terrH > sHRefract + 5.0) {
+                collecting_ = false;
+                finished_ = Reason::OutOfReach;
+                return;
+            }
+        }
+
         // Side-looking squint angle relative to aircraft velocity vector
         double velEcef[3];
         geom::velocityEcef(own, velEcef);
@@ -146,8 +181,32 @@ public:
         const double n0 = kBoltzmannT0 * std::pow(10.0, noiseFigureDb_ / 10.0);
         lastJamDegDb_ = (totalJ0 > 0.0) ? (10.0 * std::log10(1.0 + totalJ0 / n0)) : 0.0;
 
+        // Two-way ITU-R P.838-3 rain attenuation along the slant path below rainHeightM
+        double rainTwoWayDb = 0.0;
+        const auto& env = scene.environment();
+        if (std::isfinite(env.precipitation) && env.precipitation > 0.0) {
+            const double p = std::clamp(env.precipitation, 0.0, 1.0);
+            const double rainRateMmH = 50.0 * std::pow(p, 1.6);
+            const double cloudBaseM = std::isfinite(env.cloudBaseM) ? env.cloudBaseM : 2000.0;
+            const double rainHeightM = std::clamp(cloudBaseM + 1500.0, 1000.0, 8000.0);
+            const double hLow = std::min(own.altitudeMslM, targetH);
+            const double hHigh = std::max(own.altitudeMslM, targetH);
+            double rainFrac = 0.0;
+            if (hHigh <= rainHeightM) {
+                rainFrac = 1.0;
+            } else if (hLow < rainHeightM) {
+                rainFrac = std::clamp((rainHeightM - hLow) / std::max(hHigh - hLow, 1.0), 0.0, 1.0);
+            }
+            if (rainFrac > 0.0) {
+                const double grazingRad = std::asin(sinGrazing);
+                const double gammaDbKm =
+                    rf::rainSpecificDbPerKm(frequencyHz_ * 1e-9, rainRateMmH, grazingRad, 0.25 * kPi);
+                rainTwoWayDb = 2.0 * gammaDbKm * (slantRangeM * 1e-3 * rainFrac);
+            }
+        }
+
         lastNeszDb_ = neszDb(slantRangeM, speedMs, incidenceRad, avgPowerW_, antennaGainDbi_,
-                             frequencyHz_, resolutionM_, noiseFigureDb_, systemLossDb_, lastJamDegDb_);
+                             frequencyHz_, resolutionM_, noiseFigureDb_, systemLossDb_, lastJamDegDb_ + rainTwoWayDb);
         accumIntS_ += dt;
 
         if (accumIntS_ + 1e-9 >= requiredIntS_) {

@@ -941,6 +941,11 @@ private:
                 sim::PropertyHandle wow;
                 sim::PropertyHandle compVelFps;
                 sim::PropertyHandle muStatic, muDynamic, muRolling;
+                double baseMuStatic = -1.0;
+                double baseMuDynamic = -1.0;
+                double baseMuRolling = -1.0;
+                double lastFricScale = 1.0;
+                double lastRollScale = 1.0;
             };
             std::array<WheelHandles, sim::VehicleState::kMaxWheels> wheels;
             std::vector<AirframeExtremityProbe> probes;

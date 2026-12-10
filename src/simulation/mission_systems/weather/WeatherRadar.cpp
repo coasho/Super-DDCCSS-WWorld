@@ -177,18 +177,35 @@ public:
             for (int k = 0; k < cellCount; ++k) {
                 const double rangeM = (static_cast<double>(k) + 0.5) * cellDepthM;
                 if (rangeM > rangeScaleM_) break;
+                // Check leading edge of range bin as well as midpoint so narrow mountain ridges
+                // (e.g. 5 km wide inside a 10 km bin) cannot be skipped over by the X-band ray.
+                if (k > 0) {
+                    const double edgeRangeM = static_cast<double>(k) * cellDepthM;
+                    const double edgePt[3] = {
+                        own.positionEcef[0] + edgeRangeM * rayEcef[0],
+                        own.positionEcef[1] + edgeRangeM * rayEcef[1],
+                        own.positionEcef[2] + edgeRangeM * rayEcef[2]};
+                    double eLat = 0.0, eLon = 0.0, eHGeom = 0.0;
+                    ecefToGeodetic(edgePt, eLat, eLon, eHGeom);
+                    const double eBeamH = eHGeom - (edgeRangeM * edgeRangeM) / (8.0 * 6371000.0);
+                    const double eGroundH = scene.surfaceHeightM(eLat, eLon);
+                    const double eFloorH = std::isfinite(eGroundH) ? eGroundH : 0.0;
+                    if (eBeamH < eFloorH) break;
+                }
                 const double pt[3] = {
                     own.positionEcef[0] + rangeM * rayEcef[0],
                     own.positionEcef[1] + rangeM * rayEcef[1],
                     own.positionEcef[2] + rangeM * rayEcef[2]};
                 double lat = 0.0, lon = 0.0, hGeomM = 0.0;
                 ecefToGeodetic(pt, lat, lon, hGeomM);
-                // Doviak & Zrnic (1993) Eq. 2.28: 4/3 effective-Earth refracted radar beam height
-                const double beamHeightM = own.altitudeMslM + rangeM * sinEl +
-                                           (rangeM * rangeM) / (2.0 * kEffEarthRadiusM);
+                // Convert straight-ray world geodetic height (includes aircraft pitch/roll/heading)
+                // to Doviak & Zrnic (1993) Eq. 2.28 4/3-Earth refracted radar beam height:
+                //   h_4/3 = h_geom - R^2 / (8 * R_e)  (since 1/(2*R_e) - 1/(2*(4/3)*R_e) = 1/(8*R_e)).
+                const double beamHeightM = hGeomM - (rangeM * rangeM) / (8.0 * 6371000.0);
                 const double groundH = scene.surfaceHeightM(lat, lon);
                 const double floorH = std::isfinite(groundH) ? groundH : 0.0;
-                if (beamHeightM < floorH || beamHeightM > rainTopM) continue;
+                if (beamHeightM < floorH) break; // Terrain/mountain occlusion shadows all cells behind ridge
+                if (beamHeightM > rainTopM) continue;
 
                 const double localRainMmH = lastRainRateMmH_ * spatialConvectiveModulation(lat, lon);
                 if (!(localRainMmH > 0.05)) continue;

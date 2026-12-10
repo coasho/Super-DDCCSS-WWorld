@@ -1,4 +1,5 @@
 #include "simulation/mission_systems/ea/Dircm.h"
+#include "simulation/mission_systems/optical/OpticalSensor.h"
 
 #include <algorithm>
 #include <array>
@@ -120,9 +121,11 @@ public:
             const std::size_t n = scene.targets(ids, states, kMax);
             double vOwn[3];
             geom::velocityEcef(own, vOwn);
+            const std::uint32_t ownId = scene.ownEntity();
             for (std::size_t k = 0; k < n; ++k) {
                 const std::uint32_t id = ids[k];
                 if (id >= kDecoyIds || scene.role(id) != Role::Weapon) continue;
+                if (ownId != 0u && scene.launcher(id) == ownId) continue; // Never auto-track or jam own-ship launched missiles
                 const sim::VehicleState& t = *states[k];
                 if (t.crashed || t.diverged) continue;
                 double los[3];
@@ -136,6 +139,10 @@ public:
                 const bool burning = scene.weaponBurning(id);
                 if (!burning && closingMs < 35.0) continue;
                 if (scene.masked(id, range)) continue;
+                // Opaque cloud deck / heavy rain blocks MWIR fine-track camera acquisition and laser handover
+                const double weatherTau = optical::weatherOpticalTransmittance(
+                    range, own.altitudeMslM, t.altitudeMslM, scene.environment(), lowUm_, highUm_);
+                if (weatherTau < 0.05) continue;
                 double body[3];
                 geom::toBody(own, los, body);
                 double az = 0.0, el = 0.0;

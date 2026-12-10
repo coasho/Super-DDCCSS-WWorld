@@ -1,6 +1,7 @@
 #include "simulation/mission_systems/ground_map/GroundMapRadar.h"
 #include "simulation/mission_systems/ea/Jammer.h"
 #include "simulation/mission_systems/radar/Radar.h"
+#include "simulation/mission_systems/rf/Rain.h"
 
 #include <algorithm>
 #include <cmath>
@@ -108,11 +109,47 @@ public:
         const double ratio = std::pow(rMax / rMin, 1.0 / static_cast<double>(kRangeBins - 1));
         const double azStep = (kAzRays > 1) ? (2.0 * azLimitRad_ / static_cast<double>(kAzRays - 1)) : 0.0;
 
+        // Roll/pitch-stabilized local horizontal basis at ownship so azimuth ground scans stay
+        // level in Earth tangent plane during banked turns, climbs, and dives.
+        const double slOwn = std::sin(own.latitudeRad), clOwn = std::cos(own.latitudeRad);
+        const double soOwn = std::sin(own.longitudeRad), coOwn = std::cos(own.longitudeRad);
+        const double ownUp[3] = {clOwn * coOwn, clOwn * soOwn, slOwn};
+        const double bodyFwd[3] = {1.0, 0.0, 0.0};
+        double fwdEcef[3];
+        geom::toEcef(own, bodyFwd, fwdEcef);
+        const double fwdUpDot = fwdEcef[0] * ownUp[0] + fwdEcef[1] * ownUp[1] + fwdEcef[2] * ownUp[2];
+        double fwdHoriz[3] = {
+            fwdEcef[0] - fwdUpDot * ownUp[0],
+            fwdEcef[1] - fwdUpDot * ownUp[1],
+            fwdEcef[2] - fwdUpDot * ownUp[2]};
+        double fwdLen = std::sqrt(fwdHoriz[0] * fwdHoriz[0] + fwdHoriz[1] * fwdHoriz[1] + fwdHoriz[2] * fwdHoriz[2]);
+        if (fwdLen > 1e-6) {
+            fwdHoriz[0] /= fwdLen; fwdHoriz[1] /= fwdLen; fwdHoriz[2] /= fwdLen;
+        } else {
+            // Near-vertical pitch fallback: local geodetic North
+            fwdHoriz[0] = -slOwn * coOwn; fwdHoriz[1] = -slOwn * soOwn; fwdHoriz[2] = clOwn;
+        }
+        // Right-hand horizontal unit vector: fwdHoriz x ownUp
+        const double rightHoriz[3] = {
+            fwdHoriz[1] * ownUp[2] - fwdHoriz[2] * ownUp[1],
+            fwdHoriz[2] * ownUp[0] - fwdHoriz[0] * ownUp[2],
+            fwdHoriz[0] * ownUp[1] - fwdHoriz[1] * ownUp[0]};
+
+        const auto& env = scene.environment();
+        const double precip = (std::isfinite(env.precipitation) && env.precipitation > 0.0)
+                                  ? std::clamp(env.precipitation, 0.0, 1.0)
+                                  : 0.0;
+        const double rainRateMmH = (precip > 0.0) ? (50.0 * std::pow(precip, 1.6)) : 0.0;
+        const double cloudBaseM = std::isfinite(env.cloudBaseM) ? env.cloudBaseM : 2000.0;
+        const double rainHeightM = std::clamp(cloudBaseM + 1500.0, 1000.0, 8000.0);
+
         for (int ia = 0; ia < kAzRays; ++ia) {
             const double az = -azLimitRad_ + static_cast<double>(ia) * azStep;
-            const double rayBody[3] = {std::cos(az), std::sin(az), 0.0};
-            double rayEcef[3];
-            geom::toEcef(own, rayBody, rayEcef);
+            const double ca = std::cos(az), sa = std::sin(az);
+            const double rayEcef[3] = {
+                ca * fwdHoriz[0] + sa * rightHoriz[0],
+                ca * fwdHoriz[1] + sa * rightHoriz[1],
+                ca * fwdHoriz[2] + sa * rightHoriz[2]};
 
             // Track highest terrain grazing elevation seen so far along this azimuth ray for true ridge shadowing.
             double maxElevRad = -0.5 * kPi;
@@ -153,12 +190,31 @@ public:
                 const double gamma = isSea ? gammaSea : gammaLand;
                 const double sigma0 = gamma * sinPsi;
 
+                // Two-way ITU-R P.838-3 X-band rain attenuation along portion of slant path below rainHeightM
+                double rainLossLin = 1.0;
+                if (rainRateMmH > 0.0) {
+                    const double hLow = std::min(own.altitudeMslM, terrH);
+                    const double hHigh = std::max(own.altitudeMslM, terrH);
+                    double rainFrac = 0.0;
+                    if (hHigh <= rainHeightM) {
+                        rainFrac = 1.0;
+                    } else if (hLow < rainHeightM) {
+                        rainFrac = std::clamp((rainHeightM - hLow) / std::max(hHigh - hLow, 1.0), 0.0, 1.0);
+                    }
+                    if (rainFrac > 0.0) {
+                        const double gammaDbKm =
+                            rf::rainSpecificDbPerKm(frequencyHz_ * 1e-9, rainRateMmH, std::fabs(rayElevRad), 0.25 * kPi);
+                        const double twoWayRainDb = 2.0 * gammaDbKm * (slantRangeM * 1e-3 * rainFrac);
+                        rainLossLin = std::pow(10.0, twoWayRainDb / 10.0);
+                    }
+                }
+
                 // Monostatic area-clutter radar equation (Skolnik / Barton):
                 // A_cell = R * theta_az * dR / cos(psi); sigma_cell = sigma0 * A_cell
                 const double cellAreaM2 = slantRangeM * beamwidthRad_ * rangeResM_ / cosPsi;
                 const double sigmaCellM2 = sigma0 * cellAreaM2;
                 const double prW = (powerW_ * gLin * gLin * lambda * lambda * sigmaCellM2) /
-                                   (std::pow(4.0 * kPi, 3) * std::pow(slantRangeM, 4) * lossSysLin);
+                                   (std::pow(4.0 * kPi, 3) * std::pow(slantRangeM, 4) * lossSysLin * rainLossLin);
                 const double snrLin = (prW * dwellS_) / std::max(effNoiseEnergyJ, 1e-35);
                 if (snrLin < snrMinLin) continue;
 

@@ -4,6 +4,8 @@
 #include "foundation/core/Units.h"
 #include "simulation/flight/PilotPhysiology.h"
 #include "simulation/flight/SurfaceUnitModel.h"
+#include "simulation/mission_systems/Cards.h"
+#include "simulation/mission_systems/Model.h"
 #include "simulation/mission_systems/optical/OpticalSensor.h"
 #include "simulation/mission_systems/rf/Rain.h"
 #include "simulation/runtime/world/World.h"
@@ -1316,4 +1318,502 @@ TEST_CASE("Low-altitude flares extinguish on terrain/ocean impact instead of bur
     }
     CHECK(extinguishedEarly);
     CHECK((w.simTime() - releaseT) < 2.5);
+}
+
+TEST_CASE("WeatherRadar honors aircraft pitch attitude and stops behind solid mountain ridges",
+          "[physics][weather][terrain]") {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+    constexpr double kEarthM = 6371000.0;
+
+    struct MountainWallGround final : sim::GroundProvider {
+        double heightAboveEllipsoidM(double /*latRad*/, double lonRad) const override {
+            const double eastM = (lonRad - (122.0 * kDeg)) * kEarthM * std::cos(36.0 * kDeg);
+            // 4500 m tall north-south ridge between 15 km and 20 km east
+            if (eastM > 15000.0 && eastM < 20000.0) return 4500.0;
+            return 0.0;
+        }
+        double pointHeightAboveEllipsoidM(double latRad, double lonRad) const override {
+            return heightAboveEllipsoidM(latRad, lonRad);
+        }
+    };
+
+    auto scanMaxRangeM = [&](std::shared_ptr<sim::GroundProvider> gnd, double pitchDeg) -> double {
+        auto opts = makeOpts("wx-pitch-ridge", 9301);
+        opts.ground = std::move(gnd);
+        session::World w(opts);
+        sim::EnvironmentState stormy = w.environment();
+        stormy.cloudBaseM = 2000.0;
+        stormy.cloudCover = 0.85;
+        stormy.precipitation = 0.35; // Moderate rain (~6 mm/h) where X-band genuinely penetrates >60 km in open LOS
+        w.setEnvironment(stormy);
+
+        session::VehicleSpec c130Spec;
+        c130Spec.type = "jsbsim:c130j";
+        c130Spec.name = "wx-c130";
+        c130Spec.initial.latitudeDeg = 36.0;
+        c130Spec.initial.longitudeDeg = 122.0;
+        c130Spec.initial.altitudeMslM = 2800.0;
+        c130Spec.initial.headingDeg = 90.0;
+        c130Spec.initial.pitchDeg = pitchDeg;
+        c130Spec.initial.airspeedTrueMs = 150.0;
+        const std::uint32_t id = w.createVehicle(c130Spec);
+        REQUIRE(id != 0u);
+
+        const int wxIdx = findPayload(w, id, ms::Family::WeatherRadar);
+        REQUIRE(wxIdx >= 0);
+        setOperate(w, id, static_cast<std::uint16_t>(wxIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 40; ++k) {
+            w.step();
+            const auto* host = w.missionSystems(id);
+            if (host && host->payloads()[static_cast<std::size_t>(wxIdx)].state == ms::PayloadState::Operate) break;
+        }
+        // Reset pose right before scanning so pitch is exact (0 deg level vs -35 deg dive)
+        REQUIRE(w.resetVehicle(id, &c130Spec.initial));
+
+        ms::PayloadTask scan;
+        scan.payload = static_cast<std::uint16_t>(wxIdx);
+        scan.kind = ms::TaskKind::Search;
+        scan.azimuthCentreRad = 0.0;
+        scan.elevationCentreRad = 0.0;
+        scan.azimuthHalfWidthRad = 5.0 * kDeg; // narrow beam straight east toward the ridge
+        scan.rangeScaleM = 120000.0;
+        REQUIRE(w.submit(id, scan).status == control::CommandStatus::Accepted);
+        w.step(2);
+
+        double maxR = 0.0;
+        for (const auto& c : w.contacts(id, static_cast<std::uint16_t>(wxIdx))) {
+            maxR = std::max(maxR, c.rangeM);
+        }
+        return maxR;
+    };
+
+    const double openLevelMaxR = scanMaxRangeM(std::make_shared<sim::FlatGround>(0.0), 0.0);
+    const double ridgeBlockedMaxR = scanMaxRangeM(std::make_shared<MountainWallGround>(), 0.0);
+    const double steepDiveMaxR = scanMaxRangeM(std::make_shared<sim::FlatGround>(0.0), -35.0);
+
+    CHECK(openLevelMaxR > 60000.0);
+    // 4500 m ridge at 15 km east MUST block the radar beam from reporting storms behind the mountain!
+    CHECK(ridgeBlockedMaxR < 20000.0);
+    // Nose pitched down -35 deg with 0 deg tilt drives beam straight into terrain within ~5 km -> no distant cells!
+    CHECK(steepDiveMaxR < 15000.0);
+}
+
+TEST_CASE("GroundMapRadar stays horizon-stabilized in banked turns and attenuates under heavy X-band rain",
+          "[physics][ground_map][rain]") {
+    auto runGroundMap = [](double precip, double rollDeg, double pitchDeg) -> std::vector<ms::Contact> {
+        auto opts = makeOpts("gmap-stab-rain", 9305);
+        opts.ground = std::make_shared<sim::FlatGround>(0.0);
+        session::World w(opts);
+        sim::EnvironmentState env = w.environment();
+        env.cloudBaseM = 3500.0; // rainHeightM = 5000 m so entire 3000 m->0 m slant path is inside rain
+        env.precipitation = precip;
+        w.setEnvironment(env);
+
+        session::VehicleSpec b52Spec;
+        b52Spec.type = "jsbsim:b52h";
+        b52Spec.name = "b52-gmap";
+        b52Spec.initial.latitudeDeg = 36.0;
+        b52Spec.initial.longitudeDeg = 122.0;
+        b52Spec.initial.altitudeMslM = 3000.0;
+        b52Spec.initial.headingDeg = 90.0;
+        b52Spec.initial.rollDeg = rollDeg;
+        b52Spec.initial.pitchDeg = pitchDeg;
+        b52Spec.initial.airspeedTrueMs = 200.0;
+        const std::uint32_t id = w.createVehicle(b52Spec);
+        REQUIRE(id != 0u);
+
+        const int gmapIdx = findPayload(w, id, ms::Family::GroundMapRadar);
+        REQUIRE(gmapIdx >= 0);
+        setOperate(w, id, static_cast<std::uint16_t>(gmapIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 80; ++k) {
+            w.step();
+            const auto* host = w.missionSystems(id);
+            if (host && host->payloads()[static_cast<std::size_t>(gmapIdx)].state == ms::PayloadState::Operate) break;
+        }
+        if (std::abs(rollDeg) > 1.0 || std::abs(pitchDeg) > 1.0) {
+            w.resetVehicle(id, &b52Spec.initial);
+        }
+        w.step(35);
+        return w.contacts(id, static_cast<std::uint16_t>(gmapIdx));
+    };
+
+    const auto dryLevel = runGroundMap(0.0, 0.0, 0.0);
+    const auto dryBankedDive = runGroundMap(0.0, 45.0, -15.0);
+    const auto heavyRainLevel = runGroundMap(0.95, 0.0, 0.0);
+
+    REQUIRE(dryLevel.size() >= 20u);
+    // Banked 45 deg + pitched -15 deg must remain horizon-stabilized and map a full symmetric ground swath
+    CHECK(dryBankedDive.size() >= 15u);
+    double maxBankedRange = 0.0;
+    double minLatDeg = 90.0, maxLatDeg = -90.0;
+    for (const auto& c : dryBankedDive) {
+        maxBankedRange = std::max(maxBankedRange, c.rangeM);
+        minLatDeg = std::min(minLatDeg, c.latitudeRad * units::kRadiansToDegrees);
+        maxLatDeg = std::max(maxLatDeg, c.latitudeRad * units::kRadiansToDegrees);
+    }
+    CHECK(maxBankedRange > 32000.0);
+    CHECK(minLatDeg < 35.85);
+    CHECK(maxLatDeg > 36.15);
+
+    // Heavy thunderstorm rain (R ~ 46 mm/h at 9.4 GHz -> ~1.5 dB/km 2-way -> >100 dB at far bins) suppresses distant contacts!
+    CHECK(heavyRainLevel.size() < dryLevel.size());
+}
+
+TEST_CASE("DIRCM ignores own-ship launched missiles and cannot acquire threats through opaque overcast clouds",
+          "[physics][dircm][optical]") {
+    std::vector<std::string> errs;
+    const auto dircmPath = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "payloads" / "an-aaq-24.json";
+    const auto card = ms::readCard(dircmPath, errs);
+    REQUIRE(errs.empty());
+    REQUIRE(card != nullptr);
+
+    struct OwnVsEnemyScene final : public ms::Scene {
+        sim::VehicleState ownMissile{}, enemyMissile{};
+        std::vector<ms::Emission> ems;
+        sim::EnvironmentState env{};
+        std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+            if (max < 2) return 0;
+            ids[0] = 501; states[0] = &ownMissile;
+            ids[1] = 502; states[1] = &enemyMissile;
+            return 2;
+        }
+        double sigma(std::uint32_t, double, double, double& fl) const override { fl = 0.0; return 0.1; }
+        double pathLossDb(std::uint32_t, double) const override { return 100.0; }
+        const std::vector<ms::Emission>& emissions() const override { return ems; }
+        ms::Role role(std::uint32_t) const override { return ms::Role::Weapon; }
+        std::uint32_t ownEntity() const override { return 10u; }
+        std::uint32_t launcher(std::uint32_t id) const override { return (id == 501u) ? 10u : 99u; }
+        bool weaponBurning(std::uint32_t) const override { return true; }
+        bool masked(std::uint32_t, double) const override { return false; }
+        const sim::EnvironmentState& environment() const override { return env; }
+    };
+
+    sim::VehicleState own{};
+    own.positionEcef[0] = 6378000.0 + 1000.0;
+    own.altitudeMslM = 1000.0;
+    own.rotationBodyToEcef[0] = 1.0; own.rotationBodyToEcef[4] = 1.0; own.rotationBodyToEcef[8] = 1.0;
+
+    OwnVsEnemyScene sc;
+    // Closer burning missile 501 launched by ownEntity (10) at 1.2 km ahead; enemy missile 502 at 3.0 km ahead
+    sc.ownMissile.positionEcef[0] = own.positionEcef[0] + 1200.0;
+    sc.ownMissile.altitudeMslM = 1000.0;
+    sc.ownMissile.rotationBodyToEcef[0] = 1.0; sc.ownMissile.rotationBodyToEcef[4] = 1.0; sc.ownMissile.rotationBodyToEcef[8] = 1.0;
+    sc.ownMissile.velocityBodyMs[0] = 500.0;
+
+    sc.enemyMissile.positionEcef[0] = own.positionEcef[0] + 3000.0;
+    sc.enemyMissile.altitudeMslM = 4200.0;
+    sc.enemyMissile.rotationBodyToEcef[0] = -1.0; sc.enemyMissile.rotationBodyToEcef[4] = -1.0; sc.enemyMissile.rotationBodyToEcef[8] = 1.0;
+    sc.enemyMissile.velocityBodyMs[0] = 600.0;
+
+    // 1. Clear weather: single-turret DIRCM must ignore closer own-ship missile 501 and lock enemy missile 502!
+    auto dircm = ms::makeModel(*card, 1);
+    REQUIRE(dircm != nullptr);
+    Rng rng(707);
+    for (int i = 0; i <= 30; ++i) dircm->step(i * 0.05, own, sc, rng);
+    ms::DircmBeam beam{};
+    REQUIRE(dircm->dircmBeam(beam));
+    CHECK(beam.target == 502u);
+
+    // 2. Dense overcast cloud deck between own (1000 m) and enemy missile (4200 m): MWIR blocked -> no DIRCM lock!
+    sc.env.cloudCover = 1.0;
+    sc.env.cloudBaseM = 1800.0; // cloud deck [1800 m, 3300 m] fully interposed along LOS
+    auto cloudyDircm = ms::makeModel(*card, 1);
+    REQUIRE(cloudyDircm != nullptr);
+    for (int i = 0; i <= 30; ++i) cloudyDircm->step(i * 0.05, own, sc, rng);
+    ms::DircmBeam blocked{};
+    CHECK_FALSE(cloudyDircm->dircmBeam(blocked));
+}
+
+TEST_CASE("SarRadar rejects ridge-shadowed ground targets and degrades NESZ in heavy X-band rain",
+          "[physics][sar][rain][terrain]") {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+    constexpr double kEarthM = 6371000.0;
+
+    struct SarRidgeGround final : sim::GroundProvider {
+        double heightAboveEllipsoidM(double latRad, double /*lonRad*/) const override {
+            // Target is 35 km south of 36 deg N; place a 5200 m tall mountain wall at 18 km south
+            const double southM = (36.0 * kDeg - latRad) * kEarthM;
+            if (southM > 16000.0 && southM < 20000.0) return 5200.0;
+            return 0.0;
+        }
+        double pointHeightAboveEllipsoidM(double latRad, double lonRad) const override {
+            return heightAboveEllipsoidM(latRad, lonRad);
+        }
+    };
+
+    auto runSar = [&](std::shared_ptr<sim::GroundProvider> gnd, double precip,
+                      ms::Reason& outReason, double& outNeszDb) {
+        auto opts = makeOpts("sar-ridge-rain", 9311);
+        opts.ground = std::move(gnd);
+        session::World w(opts);
+        sim::EnvironmentState env = w.environment();
+        env.cloudBaseM = 3500.0; // rainHeightM = 5000 m
+        env.precipitation = precip;
+        w.setEnvironment(env);
+
+        session::VehicleSpec u2Spec;
+        u2Spec.type = "jsbsim:u2s";
+        u2Spec.name = "u2-sar";
+        u2Spec.initial.latitudeDeg = 36.0;
+        u2Spec.initial.longitudeDeg = 122.0;
+        u2Spec.initial.altitudeMslM = 7000.0;
+        u2Spec.initial.headingDeg = 90.0;
+        u2Spec.initial.airspeedTrueMs = 190.0;
+        const std::uint32_t id = w.createVehicle(u2Spec);
+        REQUIRE(id != 0u);
+        holdLevel(w, id, 90.0, 190.0);
+
+        const int sarIdx = findPayload(w, id, ms::Family::Sar);
+        REQUIRE(sarIdx >= 0);
+        setOperate(w, id, static_cast<std::uint16_t>(sarIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 150; ++k) {
+            w.step();
+            const auto* host = w.missionSystems(id);
+            if (host && host->payloads()[static_cast<std::size_t>(sarIdx)].state == ms::PayloadState::Operate) break;
+        }
+
+        ms::PayloadTask spot;
+        spot.payload = static_cast<std::uint16_t>(sarIdx);
+        spot.kind = ms::TaskKind::Image;
+        spot.latitudeRad = (36.0 - 35000.0 / kEarthM / kDeg) * kDeg; // 35 km south (broadside)
+        spot.longitudeRad = 122.0 * kDeg;
+        spot.resolutionM = 1.0;
+        const auto res = w.submit(id, spot);
+        REQUIRE(res.status == control::CommandStatus::Accepted);
+
+        w.step(180); // 6.0 s > ~3.0 s required integration
+        const auto* host = w.missionSystems(id);
+        REQUIRE(host != nullptr);
+        const auto* act = host->activity(res.activity);
+        REQUIRE(act != nullptr);
+        outReason = act->reason;
+        outNeszDb = std::numeric_limits<double>::quiet_NaN();
+        const auto imgs = w.contacts(id, static_cast<std::uint16_t>(sarIdx));
+        if (!imgs.empty()) outNeszDb = imgs.front().strengthDb;
+    };
+
+    ms::Reason cleanReason = ms::Reason::None, rainReason = ms::Reason::None, ridgeReason = ms::Reason::None;
+    double cleanNesz = 0.0, rainNesz = 0.0, ridgeNesz = 0.0;
+    runSar(std::make_shared<sim::FlatGround>(0.0), 0.0, cleanReason, cleanNesz);
+    runSar(std::make_shared<sim::FlatGround>(0.0), 0.90, rainReason, rainNesz);
+    runSar(std::make_shared<SarRidgeGround>(), 0.0, ridgeReason, ridgeNesz);
+
+    CHECK(cleanReason == ms::Reason::GoalReached);
+    CHECK(rainReason == ms::Reason::GoalReached);
+    REQUIRE(std::isfinite(cleanNesz));
+    REQUIRE(std::isfinite(rainNesz));
+    // Two-way 9.6 GHz rain attenuation along ~25 km below 5000 m rain height significantly worsens NESZ!
+    CHECK(rainNesz > cleanNesz + 4.0);
+    // 5200 m mountain ridge blocking LOS halfway to target must fail with OutOfReach!
+    CHECK(ridgeReason == ms::Reason::OutOfReach);
+    CHECK_FALSE(std::isfinite(ridgeNesz));
+}
+
+TEST_CASE("Wet runway hydroplaning reduces live JSBSim braking friction and lengthens rollout stopping distance",
+          "[physics][ground_contact][hydroplaning]") {
+    auto measureBrakingRollout = [](double precip, double& outEndSpeedMs, double& outDistM,
+                                    double& outActiveMu, double& outResetMu) {
+        session::WorldOptions opts;
+        opts.name = "hydroplaning-brake";
+        opts.jsbsimRoot = std::filesystem::path(FSIM_TEST_JSBSIM_ROOT);
+        opts.dt = 1.0 / 100.0;
+        opts.frameSkip = 2; // 50 Hz
+        opts.workers = 1;
+        opts.seed = 9401;
+        opts.terrain = false;
+        opts.publish = false;
+        opts.ground = std::make_shared<sim::FlatGround>(0.0);
+        session::World w(opts);
+        w.setGroundSurfaceV1(session::ContactSurfaceKind::PavedRunway);
+
+        sim::EnvironmentState env = w.environment();
+        env.precipitation = precip;
+        w.setEnvironment(env);
+
+        session::VehicleSpec spec;
+        spec.type = "jsbsim:f16c";
+        spec.name = "f16-rollout";
+        spec.aircraftDir = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR);
+        spec.initial.latitudeDeg = 34.905;
+        spec.initial.longitudeDeg = -117.884;
+        spec.initial.altitudeMslM = 0.0;
+        spec.initial.headingDeg = 90.0;
+        spec.initial.airspeedTrueMs = 66.0;
+        spec.initial.velocityNedMs[0] = 0.0;
+        spec.initial.velocityNedMs[1] = 66.0;
+        spec.initial.velocityNedMs[2] = 0.0;
+        spec.initial.onGround = true;
+        spec.initial.enginesRunning = true;
+        spec.initial.fuelFraction = 0.50;
+        const std::uint32_t id = w.createVehicle(spec);
+        REQUIRE(id != 0u);
+
+        const double startEcef[3] = {
+            w.vehicleState(id)->positionEcef[0],
+            w.vehicleState(id)->positionEcef[1],
+            w.vehicleState(id)->positionEcef[2],
+        };
+
+        outActiveMu = 0.0;
+        for (int step = 0; step < 250; ++step) { // 5.0 s full wheel braking
+            control::ActuatorCommand cmd{};
+            cmd.throttle = 0.0;
+            cmd.gearDown = 1.0;
+            cmd.brakeLeft = 1.0;
+            cmd.brakeRight = 1.0;
+            w.command(id, control::Command{cmd});
+            w.step(1);
+            if (step == 15) {
+                if (auto* m = w.model(id)) {
+                    auto p = m->property("gear/unit[1]/static_friction_coeff");
+                    if (p.valid()) outActiveMu = p.get();
+                }
+            }
+        }
+        const auto* st = w.vehicleState(id);
+        REQUIRE(st != nullptr);
+        outEndSpeedMs = std::hypot(st->velocityNedMs[0], st->velocityNedMs[1]);
+        outDistM = std::sqrt(std::pow(st->positionEcef[0] - startEcef[0], 2) +
+                             std::pow(st->positionEcef[1] - startEcef[1], 2) +
+                             std::pow(st->positionEcef[2] - startEcef[2], 2));
+
+        // Verify Vehicle::reset cleanly restores dry XML baseline friction coeff in JSBSim!
+        REQUIRE(w.resetVehicle(id, &spec.initial));
+        outResetMu = 0.0;
+        if (auto* m = w.model(id)) {
+            auto p = m->property("gear/unit[1]/static_friction_coeff");
+            if (p.valid()) outResetMu = p.get();
+        }
+    };
+
+    double drySpeed = 0.0, dryDist = 0.0, dryMu = 0.0, dryResetMu = 0.0;
+    double wetSpeed = 0.0, wetDist = 0.0, wetMu = 0.0, wetResetMu = 0.0;
+    measureBrakingRollout(0.0, drySpeed, dryDist, dryMu, dryResetMu);
+    measureBrakingRollout(0.95, wetSpeed, wetDist, wetMu, wetResetMu);
+
+    CHECK(dryMu > 0.6);
+    // Wet hydroplaning actively lowers JSBSim FGLGear static_friction_coeff by >40%
+    CHECK(wetMu < dryMu * 0.60);
+    // Reset restores exact dry baseline friction
+    CHECK(wetResetMu == Catch::Approx(dryMu).margin(1e-6));
+    // Wet runway rollout retains significantly higher residual speed and travels substantially farther!
+    CHECK(wetSpeed > drySpeed + 8.0);
+    CHECK(wetDist > dryDist + 12.0);
+}
+
+TEST_CASE("Crashed aircraft wrecks drop off DMS links and aircraft-into-SAM collisions physically destroy SurfaceUnitModel",
+          "[physics][dms][collision][sam]") {
+    // 1. Crashed aircraft wreck ceases delivering DMS Link-16 messages
+    {
+        session::World w(makeOpts("dms-wreck-silence", 9501));
+        session::VehicleSpec diverSpec;
+        diverSpec.type = "jsbsim:f16c";
+        diverSpec.name = "tx-diver";
+        diverSpec.initial.latitudeDeg = 36.0;
+        diverSpec.initial.longitudeDeg = 122.0;
+        diverSpec.initial.altitudeMslM = 120.0;
+        diverSpec.initial.headingDeg = 0.0;
+        diverSpec.initial.pitchDeg = -35.0;
+        diverSpec.initial.airspeedTrueMs = 180.0;
+        const std::uint32_t tx = w.createVehicle(diverSpec);
+        REQUIRE(tx != 0u);
+
+        session::VehicleSpec rxSpec;
+        rxSpec.type = "jsbsim:f16c";
+        rxSpec.name = "rx-wingman";
+        rxSpec.initial.latitudeDeg = 36.02;
+        rxSpec.initial.longitudeDeg = 122.0;
+        rxSpec.initial.altitudeMslM = 3000.0;
+        rxSpec.initial.headingDeg = 180.0;
+        rxSpec.initial.airspeedTrueMs = 220.0;
+        const std::uint32_t rx = w.createVehicle(rxSpec);
+        REQUIRE(rx != 0u);
+        holdLevel(w, rx, 180.0, 220.0);
+
+        comm::NetSpec netSpec;
+        netSpec.name = "link16-test";
+        netSpec.frequencyHz = 1.0e9;
+        netSpec.rangeM = 150000.0;
+        netSpec.latencyS = 0.05;
+        netSpec.jitterS = 0.0;
+        const auto netId = w.createNet(netSpec);
+        REQUIRE(w.joinNet(tx, netId));
+        REQUIRE(w.joinNet(rx, netId));
+        REQUIRE(w.dms().subscribeAll(rx, true));
+
+        comm::DmsMessage msg;
+        msg.topic = comm::topic::kFreeForm + 7;
+        msg.bytes = {'H', 'I'};
+        comm::DmsReason why = comm::DmsReason::None;
+        REQUIRE(w.dms().send(tx, msg, w.simTime(), why) != 0u);
+        w.step(10); // ~0.33 s: intact sender delivers cleanly
+        REQUIRE(w.dms().take(rx).size() == 1u);
+
+        // Step until tx impacts terrain and crashes
+        bool crashed = false;
+        for (int k = 0; k < 180; ++k) {
+            w.step(1);
+            if (w.vehicleState(tx)->crashed) {
+                crashed = true;
+                break;
+            }
+        }
+        REQUIRE(crashed);
+        (void)w.dms().take(rx); // drain anything delivered pre-crash
+
+        // Crashed wreck must NOT deliver DMS packets!
+        (void)w.dms().send(tx, msg, w.simTime(), why);
+        w.step(20);
+        CHECK(w.dms().take(rx).empty());
+    }
+
+    // 2. Low-flying aircraft colliding directly with a stationary Patriot SAM destroys SurfaceUnitModel
+    {
+        auto opts = makeOpts("aircraft-sam-collision", 9502);
+        opts.dt = 1.0 / 100.0;
+        opts.frameSkip = 2; // 50 Hz
+        opts.ground = std::make_shared<sim::FlatGround>(0.0);
+        session::World w(opts);
+
+        session::VehicleSpec samSpec;
+        samSpec.type = "surface:sam_patriot";
+        samSpec.name = "red-patriot";
+        samSpec.initial.latitudeDeg = 36.0010; // ~111 m north
+        samSpec.initial.longitudeDeg = 122.0;
+        samSpec.initial.altitudeMslM = 0.0;
+        samSpec.initial.headingDeg = 90.0;
+        samSpec.initial.onGround = true;
+        const std::uint32_t samId = w.createVehicle(samSpec);
+        REQUIRE(samId != 0u);
+        const int samRadarIdx = findPayload(w, samId, ms::Family::AirRadar);
+        REQUIRE(samRadarIdx >= 0);
+        setOperate(w, samId, static_cast<std::uint16_t>(samRadarIdx), ms::PayloadState::Operate);
+
+        session::VehicleSpec jetSpec;
+        jetSpec.type = "jsbsim:f16c";
+        jetSpec.name = "blue-kamikaze";
+        jetSpec.initial.latitudeDeg = 36.0;
+        jetSpec.initial.longitudeDeg = 122.0;
+        jetSpec.initial.altitudeMslM = 5.0; // straight into Patriot OBB (height 6 m, CG 3 m -> [0, 6 m])
+        jetSpec.initial.headingDeg = 0.0;
+        jetSpec.initial.airspeedTrueMs = 190.0;
+        const std::uint32_t jetId = w.createVehicle(jetSpec);
+        REQUIRE(jetId != 0u);
+        holdLevel(w, jetId, 0.0, 190.0);
+
+        for (int k = 0; k < 50; ++k) { // 1.0 s -> 190 m north, right through 111 m SAM
+            w.step(1);
+            if (!w.midairCollisions().empty()) break;
+        }
+        REQUIRE_FALSE(w.midairCollisions().empty());
+        const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(w.model(samId));
+        REQUIRE(surf != nullptr);
+        CHECK(surf->damageState().hullIntegrity < 0.15);
+        CHECK(surf->damageState().destroyed);
+        CHECK(surf->damageState().radarDisabled);
+        CHECK(w.vehicleState(samId)->crashed);
+        CHECK(w.missionSystems(samId)->payloads()[static_cast<std::size_t>(samRadarIdx)].state == ms::PayloadState::Failed);
+    }
 }

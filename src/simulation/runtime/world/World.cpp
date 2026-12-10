@@ -953,6 +953,18 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     e->engagementStates.clear();
     e->destruction = {};
     e->groundContact = {};
+    if (e->groundContactCache.bound) {
+        for (int i = 0; i < e->groundContactCache.boundWheelCount; ++i) {
+            auto& wh = e->groundContactCache.wheels[static_cast<std::size_t>(i)];
+            if (wh.lastFricScale != 1.0) {
+                if (wh.muStatic.valid() && wh.baseMuStatic > 0.0) wh.muStatic.set(wh.baseMuStatic);
+                if (wh.muDynamic.valid() && wh.baseMuDynamic > 0.0) wh.muDynamic.set(wh.baseMuDynamic);
+            }
+            if (wh.lastRollScale != 1.0 && wh.muRolling.valid() && wh.baseMuRolling > 0.0) {
+                wh.muRolling.set(wh.baseMuRolling);
+            }
+        }
+    }
     e->groundContactCache = {};
     e->lastSyncedHookCmd = false;
     e->slidePoseActive = false;
@@ -1244,6 +1256,10 @@ void World::stepDms() {
     // what each system's Data Dissemination Plan has due: its MA core publishes it from the platform's own reports
     comm::DmsReason why;
     for (const Dms::Due& d : dms_.due(simTime_)) {
+        if (const Entry* e = entryFast(d.entity)) {
+            const sim::VehicleState& st = pool_->states()[e->slot];
+            if (st.crashed || st.diverged) continue;
+        }
         if (d.status) publishNative(d.entity, comm::topic::kSystemStatus, 0, {}, why);
         if (d.position) publishNative(d.entity, comm::topic::kPositionReport, 0, {}, why);
         if (d.tracks) publishNative(d.entity, comm::topic::kEntity, 0xFFFFu, {}, why);
@@ -1277,6 +1293,7 @@ void World::stepDms() {
         bool locate(std::uint32_t entity, double& lat, double& lon, double& h) const override {
             if (const Entry* e = world.entryFast(entity)) {
                 const sim::VehicleState& s = world.pool_->states()[e->slot];
+                if (s.crashed || s.diverged) return false;
                 lat = s.latitudeRad, lon = s.longitudeRad, h = s.altitudeMslM;
                 return true;
             }

@@ -258,6 +258,17 @@ void World::stepGroundContacts(double dt) {
                 wh.muStatic = model.property(base + "/static_friction_coeff");
                 wh.muDynamic = model.property(base + "/dynamic_friction_coeff");
                 wh.muRolling = model.property(base + "/rolling_friction_coeff");
+                wh.baseMuStatic = (wh.muStatic.valid() && std::isfinite(wh.muStatic.get()) && wh.muStatic.get() > 0.0)
+                                      ? wh.muStatic.get()
+                                      : -1.0;
+                wh.baseMuDynamic = (wh.muDynamic.valid() && std::isfinite(wh.muDynamic.get()) && wh.muDynamic.get() > 0.0)
+                                       ? wh.muDynamic.get()
+                                       : -1.0;
+                wh.baseMuRolling = (wh.muRolling.valid() && std::isfinite(wh.muRolling.get()) && wh.muRolling.get() > 0.0)
+                                       ? wh.muRolling.get()
+                                       : -1.0;
+                wh.lastFricScale = 1.0;
+                wh.lastRollScale = 1.0;
                 ++idx;
             }
             cache.boundWheelCount = idx;
@@ -463,7 +474,7 @@ void World::stepGroundContacts(double dt) {
 
         for (int i = 0; i < wheelCount; ++i) {
             auto& w = gc.wheels[static_cast<std::size_t>(i)];
-            const auto& wh = cache.wheels[static_cast<std::size_t>(i)];
+            auto& wh = cache.wheels[static_cast<std::size_t>(i)];
             const ms::damage::V3& armBody = wheelArmBody[static_cast<std::size_t>(i)];
             const bool isNose = (armBody.x > 0.4 && std::abs(armBody.y) < 0.35);
 
@@ -534,6 +545,16 @@ void World::stepGroundContacts(double dt) {
             w.groundSpeedLatMs = vLat;
 
             if (!inContact) {
+                // Restore dry baseline tire friction coefficients in JSBSim upon liftoff
+                if (wh.lastFricScale != 1.0) {
+                    if (wh.muStatic.valid() && wh.baseMuStatic > 0.0) wh.muStatic.set(wh.baseMuStatic);
+                    if (wh.muDynamic.valid() && wh.baseMuDynamic > 0.0) wh.muDynamic.set(wh.baseMuDynamic);
+                    wh.lastFricScale = 1.0;
+                }
+                if (wh.lastRollScale != 1.0) {
+                    if (wh.muRolling.valid() && wh.baseMuRolling > 0.0) wh.muRolling.set(wh.baseMuRolling);
+                    wh.lastRollScale = 1.0;
+                }
                 const double spinDownTau = (after.gearPosition < 0.95) ? 0.55 : 3.5;
                 w.omegaRadS *= std::exp(-dt / spinDownTau);
                 if (std::abs(w.omegaRadS) < 1e-3) w.omegaRadS = 0.0;
@@ -562,15 +583,56 @@ void World::stepGroundContacts(double dt) {
             const ContactSurfaceKind surfW = onDeckW ? ContactSurfaceKind::CarrierDeck : surfaceKind;
             const double deckFricScale = onDeckW ? std::clamp(wheelDeck[static_cast<std::size_t>(i)].frictionScale, 0.2, 2.0) : 1.0;
             const double wetnessW = std::clamp(std::max(envWetness, (onDeckW && wheelDeck[static_cast<std::size_t>(i)].wet) ? 0.65 : 0.0), 0.0, 1.0);
+            // Non-rolling contacts (helicopter skids / multirotor legs have dry rolling_friction > 0.15)
+            const bool hasRubberTire = !(wh.baseMuRolling > 0.15);
 
-            double mu0 = 0.78;
-            if (wh.muStatic.valid() && std::isfinite(wh.muStatic.get()) && wh.muStatic.get() > 0.1) {
-                mu0 = std::clamp(wh.muStatic.get(), 0.25, 1.15);
+            const double baseMu0 = (wh.baseMuStatic > 0.1) ? std::clamp(wh.baseMuStatic, 0.25, 1.15) : 0.78;
+            double surfaceFricScale = 1.0;
+            double rollScale = 1.0;
+            double wetFactor = 1.0;
+            if (surfW == ContactSurfaceKind::CarrierDeck) {
+                // CarrierFleet frictionScale already incorporates wet vs dry non-skid deck friction.
+                surfaceFricScale = deckFricScale;
+            } else {
+                if (surfW == ContactSurfaceKind::UnpavedSoil) {
+                    surfaceFricScale = 0.65;
+                    rollScale = 2.4;
+                } else if (surfW == ContactSurfaceKind::Rock) {
+                    surfaceFricScale = 0.72;
+                    rollScale = 1.6;
+                } else if (surfW == ContactSurfaceKind::Water) {
+                    surfaceFricScale = 0.25;
+                    rollScale = 3.0;
+                }
+                if (wetnessW > 0.0) {
+                    wetFactor = 1.0 - 0.42 * wetnessW;
+                    // NASA TN D-2056 (Horne & Dreher) dynamic hydroplaning onset above ~70 kt on wet runways
+                    if (wetnessW > 0.25 && vGround > 35.0) {
+                        const double hydroSpeed01 = std::clamp((vGround - 35.0) / 40.0, 0.0, 1.0);
+                        const double hydroDepth01 = std::clamp((wetnessW - 0.25) / 0.75, 0.0, 1.0);
+                        wetFactor *= (1.0 - 0.55 * hydroDepth01 * hydroSpeed01 * hydroSpeed01);
+                    }
+                }
             }
-            if (surfW == ContactSurfaceKind::CarrierDeck) mu0 = std::max(mu0, 0.84) * deckFricScale;
-            else if (surfW == ContactSurfaceKind::UnpavedSoil) mu0 *= 0.65;
-            else if (surfW == ContactSurfaceKind::Rock) mu0 *= 0.72;
-            mu0 *= (1.0 - 0.42 * wetnessW); // Hydroplaning / wet film traction loss.
+            const double fricScale = std::clamp(surfaceFricScale * wetFactor, 0.16, 1.35);
+            const double mu0 = (surfW == ContactSurfaceKind::CarrierDeck)
+                                   ? (std::max(baseMu0, 0.84) * deckFricScale *
+                                      ((onDeckW && wheelDeck[static_cast<std::size_t>(i)].wet) ? 1.0 : (1.0 - 0.42 * envWetness)))
+                                   : (baseMu0 * fricScale);
+
+            // Feed live wet-runway / hydroplaning / unpaved-soil traction back into JSBSim FGLGear
+            // so actual aircraft braking distance & cornering grip respond physically (exact no-op on dry paved runway).
+            if (hasRubberTire) {
+                if (std::abs(fricScale - wh.lastFricScale) > 1e-4) {
+                    if (wh.muStatic.valid() && wh.baseMuStatic > 0.0) wh.muStatic.set(wh.baseMuStatic * fricScale);
+                    if (wh.muDynamic.valid() && wh.baseMuDynamic > 0.0) wh.muDynamic.set(wh.baseMuDynamic * fricScale);
+                    wh.lastFricScale = fricScale;
+                }
+                if (std::abs(rollScale - wh.lastRollScale) > 1e-4) {
+                    if (wh.muRolling.valid() && wh.baseMuRolling > 0.0) wh.muRolling.set(wh.baseMuRolling * rollScale);
+                    wh.lastRollScale = rollScale;
+                }
+            }
 
             // Brake command routed to this wheel (left main, right main, or symmetric centerline main).
             double brakeCmd = 0.0;
@@ -665,8 +727,7 @@ void World::stepGroundContacts(double dt) {
             w.peakTreadTempK = std::max(w.peakTreadTempK, w.treadTempK);
 
             // Emit physically grounded tire plumes (dry rubber smoke, wet water spray, or unpaved dust).
-            // Non-rolling contacts (helicopter skids / multirotor legs have rolling_friction > 0.15) never emit tire rubber smoke.
-            const bool hasRubberTire = !(wh.muRolling.valid() && std::isfinite(wh.muRolling.get()) && wh.muRolling.get() > 0.15);
+            // Non-rolling contacts (helicopter skids / multirotor legs have dry rolling_friction > 0.15) never emit tire rubber smoke.
             w.plumeCooldownS += dt;
             if (w.plumeCooldownS >= kPlumeEmitIntervalS) {
                 bool emitPlume = false;

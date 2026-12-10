@@ -20,22 +20,23 @@ import fsim_arena_cli  # noqa: E402
 
 def _try_import_native_arena():
     """Import python/fsim/arena.py backed by the staged native SDK if available."""
-    candidates = [
-        REPO_ROOT / "build" / "ucrt64-headless" / "python",
-        REPO_ROOT / "build" / "ucrt64-release" / "python",
-    ]
-    env_py_dir = os.environ.get("FSIM_PYTHON_DIR")
-    if env_py_dir:
-        candidates.insert(0, Path(env_py_dir))
-    for c in candidates:
-        pyd = c / "fsim" / "_native.pyd"
-        if pyd.is_file():
-            bin_dir = c.parent / "bin"
-            if bin_dir.is_dir() and not os.environ.get("FSIM_DLL_DIR"):
-                os.environ["FSIM_DLL_DIR"] = str(bin_dir)
-            if str(c) not in sys.path:
-                sys.path.append(str(c))
-            break
+    if "fsim" not in sys.modules:
+        candidates = [
+            REPO_ROOT / "build" / "ucrt64-release" / "python",
+            REPO_ROOT / "build" / "ucrt64-headless" / "python",
+        ]
+        env_py_dir = os.environ.get("FSIM_PYTHON_DIR")
+        if env_py_dir:
+            candidates.insert(0, Path(env_py_dir))
+        for c in candidates:
+            pyd = c / "fsim" / "_native.pyd"
+            if pyd.is_file():
+                bin_dir = c.parent / "bin"
+                if bin_dir.is_dir() and not os.environ.get("FSIM_DLL_DIR"):
+                    os.environ["FSIM_DLL_DIR"] = str(bin_dir)
+                if str(c) not in sys.path:
+                    sys.path.append(str(c))
+                break
 
     # Ensure worktree's python/fsim/arena.py is loaded cleanly even when _native lives in build/*/python/fsim
     try:

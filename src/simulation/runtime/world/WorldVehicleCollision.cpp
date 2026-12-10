@@ -5,6 +5,7 @@
 
 #include "simulation/runtime/world/World.h"
 #include "simulation/runtime/world/WorldDamageInternal.h"
+#include "simulation/flight/SurfaceUnitModel.h"
 #include "simulation/mission_systems/damage/Impact.h"
 #include "simulation/mission_systems/refuel/AerialRefuel.h"
 #include "foundation/core/Log.h"
@@ -1009,6 +1010,13 @@ void World::stepVehicleCollisions(double dt) {
             // Exact triangle-inequality upper bound on exact OBB boundRadiusM (||p - cg|| <= ||p|| + ||cg||),
             // with generous margin covering degenerate/separated fallback ellipsoids.
             c.conservativeBoundRadiusM = std::max(airframeMaxOriginRadiusM(c.frame) + length(c.cgBody) + 2.0, 2.0);
+        } else if (e->info.type.rfind("surface:", 0) == 0) {
+            if (const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(&model)) {
+                const auto& sp = surf->spec();
+                c.conservativeBoundRadiusM = 0.5 * std::hypot(sp.lengthM, sp.beamM, sp.heightM) + 2.0;
+            } else {
+                c.conservativeBoundRadiusM = 30.0;
+            }
         } else {
             c.conservativeBoundRadiusM = 80.0;
         }
@@ -1029,22 +1037,48 @@ void World::stepVehicleCollisions(double dt) {
         c.q0 = mat3ToQuat(st0.rotationBodyToEcef);
         c.q1 = mat3ToQuat(st1.rotationBodyToEcef);
 
-        if (const auto matter = captureMatter(*e, model)) {
+        const auto* surfUnit = (e->info.type.rfind("surface:", 0) == 0)
+                                   ? dynamic_cast<const sim::SurfaceUnitModel*>(&model)
+                                   : nullptr;
+        if (surfUnit) {
+            const auto& sp = surfUnit->spec();
+            c.massKg = std::max(sp.massKg, 500.0);
+            c.inertiaBody[0] = (c.massKg / 12.0) * (sp.beamM * sp.beamM + sp.heightM * sp.heightM);
+            c.inertiaBody[4] = (c.massKg / 12.0) * (sp.lengthM * sp.lengthM + sp.heightM * sp.heightM);
+            c.inertiaBody[8] = (c.massKg / 12.0) * (sp.lengthM * sp.lengthM + sp.beamM * sp.beamM);
+            c.scale = computeAirframeScale(nullptr, model, c.massKg);
+            c.scale.lengthM = sp.lengthM;
+            c.scale.spanM = sp.beamM;
+            c.scale.heightM = sp.heightM;
+        } else if (const auto matter = captureMatter(*e, model)) {
             c.massKg = (std::isfinite(matter->rigid.massKg) && matter->rigid.massKg > 0.05) ? matter->rigid.massKg : 8000.0;
             std::copy_n(matter->rigid.inertiaBodyKgM2, 9, c.inertiaBody);
             if (std::isfinite(matter->pressurePa) && matter->pressurePa > 100.0) c.pressurePa = matter->pressurePa;
+            c.scale = computeAirframeScale(c.frame, model, c.massKg);
         } else {
             const double aboard = model.energy().massKg;
             c.massKg = (std::isfinite(aboard) && aboard > 0.05) ? aboard : 8000.0;
             c.inertiaBody[0] = c.massKg * 1.5;
             c.inertiaBody[4] = c.massKg * 4.8;
             c.inertiaBody[8] = c.massKg * 5.8;
+            c.scale = computeAirframeScale(c.frame, model, c.massKg);
         }
-        c.scale = computeAirframeScale(c.frame, model, c.massKg);
 
-        // Build tight per-section OBBs from attached Airframe panels (or bounding ellipsoid fallback).
+        // Build tight per-section OBBs from attached Airframe panels (or authored SurfaceUnitSpec / ellipsoid fallback).
         double maxR = 0.0;
-        if (c.frame && !c.frame->panels.empty() && !c.frame->sections.empty()) {
+        if (surfUnit) {
+            const auto& sp = surfUnit->spec();
+            LocalObb box;
+            box.sectionIndex = -1;
+            box.sectionName = "centre";
+            box.centerFromCgBody = {};
+            box.halfExtents = {std::max(0.5 * sp.lengthM, 0.5),
+                               std::max(0.5 * sp.beamM, 0.5),
+                               std::max(0.5 * sp.heightM, 0.5)};
+            box.ellipsoidFallback = false;
+            maxR = length(box.halfExtents);
+            c.obbs.push_back(std::move(box));
+        } else if (c.frame && !c.frame->panels.empty() && !c.frame->sections.empty()) {
             const std::size_t nSec = c.frame->sections.size();
             std::vector<V3> sMin(nSec, {1e30, 1e30, 1e30});
             std::vector<V3> sMax(nSec, {-1e30, -1e30, -1e30});
@@ -1342,16 +1376,52 @@ void World::stepVehicleCollisions(double dt) {
                                                 bool& outSheared, bool& outFuelIgnited) {
                 Entry& e = *self.entry;
                 auto& model = pool_->vehicle(self.slot);
+                auto* surfModel = (e.info.type.rfind("surface:", 0) == 0)
+                                      ? dynamic_cast<sim::SurfaceUnitModel*>(&model)
+                                      : nullptr;
 
                 // Apply parent rigid-body linear & angular impulse in the exact TOI body frame (matching arm & impulse solve).
-                const V3 jBody = mulMat3T(toiRot, parentImpEcef);
-                const V3 armBody = contactOriginBody - self.cgBody;
-                const V3 lBody = cross(armBody, jBody);
-                const double jArr[3] = {jBody.x, jBody.y, jBody.z};
-                const double lArr[3] = {lBody.x, lBody.y, lBody.z};
-                model.applyImpulse(jArr, lArr);
-                pool_->refreshState(self.slot);
-                afterStates_[self.slot] = pool_->states()[self.slot];
+                if (!surfModel) {
+                    const V3 jBody = mulMat3T(toiRot, parentImpEcef);
+                    const V3 armBody = contactOriginBody - self.cgBody;
+                    const V3 lBody = cross(armBody, jBody);
+                    const double jArr[3] = {jBody.x, jBody.y, jBody.z};
+                    const double lArr[3] = {lBody.x, lBody.y, lBody.z};
+                    model.applyImpulse(jArr, lArr);
+                    pool_->refreshState(self.slot);
+                    afterStates_[self.slot] = pool_->states()[self.slot];
+                }
+
+                // Route physical impact energy directly into terrain-anchored SurfaceUnitModel hull/radar damage.
+                if (surfModel) {
+                    const auto& sp = surfModel->spec();
+                    const double directKillJ = std::max(sp.hullTntKillKg, 10.0) * 1.2e5;
+                    const double deltaDmg = catastrophic ? 1.0 : std::clamp(outcome.dissipatedJ / directKillJ, 0.05, 1.0);
+                    const bool disablesRadar = catastrophic || deltaDmg >= 0.35;
+                    const bool ignitesFire = catastrophic || deltaDmg >= 0.20;
+                    const bool newlyKilled = surfModel->applyHullDamage(deltaDmg, disablesRadar, ignitesFire);
+                    pool_->refreshState(self.slot);
+                    afterStates_[self.slot] = pool_->states()[self.slot];
+                    e.destruction.overallDamage =
+                        std::max(e.destruction.overallDamage, 1.0 - surfModel->damageState().hullIntegrity);
+                    e.destruction.scorchIntensity = std::clamp(e.destruction.overallDamage * 1.2, 0.0, 1.0);
+                    const auto& dm = surfModel->damageState();
+                    if (dm.radarDisabled || dm.launcherDisabled || dm.destroyed) {
+                        for (const auto& p : e.ms.payloads()) {
+                            if ((dm.radarDisabled || dm.destroyed) && p.family == ms::Family::AirRadar &&
+                                p.state != ms::PayloadState::Failed) {
+                                e.ms.setFailed(p.index, true, simTime_);
+                            }
+                            if ((dm.launcherDisabled || dm.destroyed) && p.family == ms::Family::StoreStation &&
+                                p.state != ms::PayloadState::Failed) {
+                                e.ms.setFailed(p.index, true, simTime_);
+                            }
+                        }
+                    }
+                    if (newlyKilled) {
+                        catastrophic = true;
+                    }
+                }
 
                 const sim::VehicleState& postState = afterStates_[self.slot];
                 const V3 postVelEcef = rotate(postState, v3(postState.velocityBodyMs));
@@ -1433,8 +1503,12 @@ void World::stepVehicleCollisions(double dt) {
                                                   : ms::damage::CatastrophicCause::StructuralCollapse;
                     e.destruction.overallDamage = 1.0;
                     e.destruction.scorchIntensity = ignites ? 1.0 : 0.65;
-                    if (destructionMode_ == DestructionModeV1::LightweightDebris) {
+                    if (!surfModel && destructionMode_ == DestructionModeV1::LightweightDebris) {
                         e.destruction.hullRetired = true;
+                    }
+                    if (surfModel && ignites) {
+                        e.wreckFireUntilS = std::max(e.wreckFireUntilS, simTime_ + 45.0);
+                        e.wreckFireName = "sam_fire";
                     }
 
                     CatastrophicSpawn spawn;
@@ -1451,7 +1525,7 @@ void World::stepVehicleCollisions(double dt) {
                     spawn.radiusM = std::clamp(0.5 * std::max(self.scale.lengthM, self.scale.spanM), 0.25, 28.0);
                     spawn.sizeScale = self.scale.sizeScale;
                     spawn.massScale = self.scale.massScale;
-                    spawn.availableSectionsMask = self.scale.availableSectionsMask;
+                    spawn.availableSectionsMask = surfModel ? 0u : self.scale.availableSectionsMask;
                     spawn.hasSectionOffsets = self.scale.hasSectionOffsets;
                     spawn.hasSectionHalfExtents = self.scale.hasSectionHalfExtents;
                     for (int si = 0; si < 5; ++si) {
