@@ -263,3 +263,12 @@ def on_step(sim, t, dt):
             sim.log(f"[T+{t:5.1f}s] 蓝方 F-16C 完成投弹脱离，F-35A 继续防区外激光照射直至命中。")
         elif not sim.user_state["egress_started"] and rng16 > 2500.0:
             sim.command_hsa("blue-f16-striker", heading_deg=brg16, altitude_m=5000.0, speed_ms=245.0)
+
+
+def on_command(sim, cmd):
+    if cmd.get("command") == "focus":
+        target = str(cmd.get("callsign", "blue-f16-striker"))
+        if target in ("blue-f16-striker", "blue-f35-desig", "red-patriot-1"):
+            sim.focus_camera(target)
+            return {"focused": target}
+    return None

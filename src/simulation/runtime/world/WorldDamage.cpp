@@ -1933,43 +1933,52 @@ void World::stepDamage() {
                 e->fireRates[tank] = leak;
             }
         }
-        // VIS-M11b: Persistent in-flight engine-bay fire draws real fuel from remaining tanks and extinguishes when dry/spent.
+        // VIS-M11b: Persistent in-flight engine-bay fire draws real fuel from remaining tanks and extinguishes when dry/spent or submerged.
+        const bool waterSubmerged = (e->destruction.tier == ms::damage::DestructionTier::WaterImpact);
         if (destructionMode_ == DestructionModeV1::LightweightDebris && e->info.role == ms::Role::Aircraft &&
             e->destruction.engineFireActive && !e->destruction.hullRetired) {
-            e->engineFireElapsedS += dt;
-            double burned = 0.0;
-            const double wantKg = e->destruction.engineFireRateKgS * dt;
-            double rem = wantKg;
-            for (auto& tankProp : e->damageReads.tanks) {
-                if (!(rem > 0.0) || !tankProp.valid()) continue;
-                const double curKg = std::max(0.0, tankProp.get() * kLbsToKg);
-                const double take = std::min(curKg, rem);
-                tankProp.set((curKg - take) / kLbsToKg);
-                rem -= take;
-                burned += take;
-            }
-            if (burned <= 1e-4 || e->engineFireElapsedS > 22.0) {
+            if (waterSubmerged) {
                 e->destruction.engineFireActive = false;
                 e->destruction.engineFireRateKgS = 0.0;
                 if (!e->engineFireComponent.empty()) {
                     engage(engagementEvent(*e, ipc::EngagementKind::Fire, e->engineFireComponent));
                 }
             } else {
-                activeFireRateKgS += e->destruction.engineFireRateKgS;
-                if (!haveEmberPos) {
-                    for (const auto& comp : e->damage->airframe().components) {
-                        if (comp.name == e->engineFireComponent) {
-                            emberBodyPos = comp.centre;
-                            haveEmberPos = true;
-                            break;
+                e->engineFireElapsedS += dt;
+                double burned = 0.0;
+                const double wantKg = e->destruction.engineFireRateKgS * dt;
+                double rem = wantKg;
+                for (auto& tankProp : e->damageReads.tanks) {
+                    if (!(rem > 0.0) || !tankProp.valid()) continue;
+                    const double curKg = std::max(0.0, tankProp.get() * kLbsToKg);
+                    const double take = std::min(curKg, rem);
+                    tankProp.set((curKg - take) / kLbsToKg);
+                    rem -= take;
+                    burned += take;
+                }
+                if (burned <= 1e-4 || e->engineFireElapsedS > 22.0) {
+                    e->destruction.engineFireActive = false;
+                    e->destruction.engineFireRateKgS = 0.0;
+                    if (!e->engineFireComponent.empty()) {
+                        engage(engagementEvent(*e, ipc::EngagementKind::Fire, e->engineFireComponent));
+                    }
+                } else {
+                    activeFireRateKgS += e->destruction.engineFireRateKgS;
+                    if (!haveEmberPos) {
+                        for (const auto& comp : e->damage->airframe().components) {
+                            if (comp.name == e->engineFireComponent) {
+                                emberBodyPos = comp.centre;
+                                haveEmberPos = true;
+                                break;
+                            }
                         }
                     }
                 }
             }
         }
-        // Shed periodic incandescent sparks/embers from in-flight burning engine or fuel bays (Grade 2-3).
+        // Shed periodic incandescent sparks/embers from in-flight burning engine or fuel bays (Grade 2-3; never underwater).
         if (destructionMode_ == DestructionModeV1::LightweightDebris && e->info.role == ms::Role::Aircraft &&
-            haveEmberPos && activeFireRateKgS > 0.25 && !e->destruction.hullRetired) {
+            haveEmberPos && activeFireRateKgS > 0.25 && !e->destruction.hullRetired && !waterSubmerged) {
             e->fireEmberAccumS += dt;
             if (e->fireEmberAccumS >= 0.09) {
                 e->fireEmberAccumS = 0.0;

@@ -120,6 +120,13 @@ public:
         const double freeSpace = 20.0 * std::log10(4.0 * 3.14159265358979323846 * std::max(rangeM, 1.0) * 10e9 / 299792458.0);
         return pathLossDb(other, 10e9) - freeSpace > 20.0;
     }
+    /// One-way basic transmission loss (dB) between two scene entities at `frequencyHz`
+    /// (including terrain/horizon diffraction and precipitation attenuation).
+    /// Returns NaN by default for synthetic scenes that only implement `pathLossDb(target, frequencyHz)`.
+    virtual double pairPathLossDb(std::uint32_t from, std::uint32_t to, double frequencyHz) const {
+        (void)from; (void)to; (void)frequencyHz;
+        return std::numeric_limits<double>::quiet_NaN();
+    }
 };
 
 /// A burst leaving a gun this step (MS-9c): the world flies its rounds.

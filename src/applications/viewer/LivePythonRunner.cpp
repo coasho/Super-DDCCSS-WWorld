@@ -693,7 +693,13 @@ bool LivePythonRunner::browseExternalEditorExecutable(std::string& outPath) {
 bool LivePythonRunner::openExternalEditor(const std::filesystem::path& targetPath,
                                           std::string& launchedEditorOut,
                                           std::string& errorOut) {
+    launchedEditorOut.clear();
+    errorOut.clear();
     std::error_code ec;
+    if (targetPath.empty() || !std::filesystem::exists(targetPath, ec)) {
+        errorOut = "scenario path not found on disk: " + targetPath.string();
+        return false;
+    }
     const bool isDir = std::filesystem::is_directory(targetPath, ec);
     const std::filesystem::path dir = isDir ? targetPath : targetPath.parent_path();
     const std::filesystem::path file = isDir ? std::filesystem::path{} : targetPath;

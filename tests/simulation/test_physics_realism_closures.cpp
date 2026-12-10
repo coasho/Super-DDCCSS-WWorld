@@ -2,10 +2,14 @@
 #include "fsim/Control.h"
 #include "fsim/MissionSystems.h"
 #include "foundation/core/Units.h"
+#include "simulation/communications/dms/Dms.h"
+#include "simulation/environment/Carrier.h"
 #include "simulation/flight/PilotPhysiology.h"
 #include "simulation/flight/SurfaceUnitModel.h"
 #include "simulation/mission_systems/Cards.h"
 #include "simulation/mission_systems/Model.h"
+#include "simulation/mission_systems/damage/Destruction.h"
+#include "simulation/mission_systems/esm/ComintReceiver.h"
 #include "simulation/mission_systems/optical/OpticalSensor.h"
 #include "simulation/mission_systems/rf/Rain.h"
 #include "simulation/runtime/world/World.h"
@@ -1816,4 +1820,466 @@ TEST_CASE("Crashed aircraft wrecks drop off DMS links and aircraft-into-SAM coll
         CHECK(w.vehicleState(samId)->crashed);
         CHECK(w.missionSystems(samId)->payloads()[static_cast<std::size_t>(samRadarIdx)].state == ms::PayloadState::Failed);
     }
+}
+
+TEST_CASE("Pass 6: CommTerminal 1030 MHz IFF jamming uses terrain/horizon pairPathLossDb and excludes crashed transponders",
+          "[physics][iff][comm]") {
+    std::vector<std::string> errors;
+    const auto cardPath = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "payloads" / "an-asq-242.json";
+    const auto card = ms::readCard(cardPath, errors);
+    REQUIRE(card != nullptr);
+    REQUIRE(errors.empty());
+    auto comm = ms::makeModel(*card, 1);
+    REQUIRE(comm != nullptr);
+
+    struct IffPairScene final : public ms::Scene {
+        sim::VehicleState tgt{};
+        sim::VehicleState jammer{};
+        std::vector<ms::Emission> ems;
+        sim::EnvironmentState env{};
+        double jamToTargetLossDb = 220.0;
+        double ownToTargetLossDb = 115.0;
+
+        std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+            if (max < 1) return 0;
+            ids[0] = 200;
+            states[0] = &tgt;
+            return 1;
+        }
+        double sigma(std::uint32_t, double, double, double& fluct) const override { fluct = 1.0; return 5.0; }
+        double pathLossDb(std::uint32_t target, double) const override {
+            // Jammer is masked from own interrogator (1090 MHz downlink clear), while target is in clear LOS.
+            return target == 300 ? 220.0 : ownToTargetLossDb;
+        }
+        double pairPathLossDb(std::uint32_t from, std::uint32_t to, double) const override {
+            if ((from == 300 && to == 200) || (from == 200 && to == 300)) return jamToTargetLossDb;
+            return ownToTargetLossDb;
+        }
+        const std::vector<ms::Emission>& emissions() const override { return ems; }
+        ms::Role role(std::uint32_t) const override { return ms::Role::Aircraft; }
+        bool masked(std::uint32_t, double) const override { return false; }
+        const sim::EnvironmentState& environment() const override { return env; }
+    };
+
+    sim::VehicleState own{};
+    own.positionEcef[0] = 6380000.0;
+    own.rotationBodyToEcef[0] = 1.0;
+    own.rotationBodyToEcef[4] = 1.0;
+    own.rotationBodyToEcef[8] = 1.0;
+
+    IffPairScene scene;
+    scene.tgt = own;
+    scene.tgt.positionEcef[1] = 20000.0; // 20 km east
+    scene.jammer = own;
+    scene.jammer.positionEcef[1] = 25000.0; // 5 km from target (strong FSPL if ridge ignored!)
+
+    ms::Emission jam{};
+    jam.entity = 300;
+    jam.mode = ms::EmitterMode::Jammer;
+    jam.deceptionMode = ms::EaDeceptionModeV1::Noise;
+    jam.frequencyHz = 1030.0e6;
+    jam.bandwidthHz = 10.0e6;
+    jam.powerW = 5000.0;
+    jam.peakGainDbi = 10.0;
+    jam.allRound = true;
+    jam.state = &scene.jammer;
+    scene.ems.push_back(jam);
+
+    auto readRep = [&](const char* key) {
+        std::vector<ms::PayloadValue> rep;
+        comm->report(rep);
+        for (const auto& kv : rep) {
+            if (kv.name && std::string(kv.name) == key) return kv.value;
+        }
+        return std::numeric_limits<double>::quiet_NaN();
+    };
+
+    Rng rng(6001);
+    // 1. Terrain ridge masks 1030 MHz jammer from target transponder (220 dB loss) -> IFF reply succeeds
+    scene.jamToTargetLossDb = 220.0;
+    comm->step(1.0, own, scene, rng);
+    CHECK(readRep("iff_in_range") == Catch::Approx(1.0));
+
+    // 2. Clear LOS between jammer and target transponder (105 dB loss) -> 1030 MHz uplink jammed -> no IFF reply
+    scene.jamToTargetLossDb = 105.0;
+    comm->step(2.0, own, scene, rng);
+    CHECK(readRep("iff_in_range") == Catch::Approx(0.0));
+
+    // 3. Crashed target aircraft must NEVER reply even when unjammed (even if iffTransponderActive defaults true)
+    scene.jamToTargetLossDb = 220.0;
+    scene.tgt.crashed = true;
+    comm->step(3.0, own, scene, rng);
+    CHECK(readRep("iff_in_range") == Catch::Approx(0.0));
+}
+
+TEST_CASE("Pass 6: Crashed DMS sender stops transmitting phantom COMINT carriers and in-flight packet to crashed receiver fails",
+          "[physics][dms][crashed]") {
+    struct ToggleLocator final : public session::Dms::Locator {
+        bool txAlive = true;
+        bool rxAlive = true;
+        bool locate(std::uint32_t entity, double& lat, double& lon, double& h) const override {
+            if (entity == 1u) {
+                if (!txAlive) return false;
+                lat = 0.6; lon = 2.0; h = 5000.0;
+                return true;
+            }
+            if (entity == 2u) {
+                if (!rxAlive) return false;
+                lat = 0.6005; lon = 2.0; h = 5000.0;
+                return true;
+            }
+            return false;
+        }
+    };
+
+    session::Dms dms;
+    comm::NetSpec spec;
+    spec.name = "link16-crash-guard";
+    spec.frequencyHz = 1.0e9;
+    spec.rangeM = 150000.0;
+    spec.latencyS = 0.20;
+    spec.jitterS = 0.0;
+    spec.retryS = 0.25;
+    spec.reliableTimeoutS = 2.0;
+    const auto net = dms.createNet(spec);
+    REQUIRE(dms.join(1u, net));
+    REQUIRE(dms.join(2u, net));
+    const comm::SystemId rxSys = dms.systemOf(2u);
+    REQUIRE(rxSys != comm::kNoSystem);
+
+    ToggleLocator loc;
+    Rng rng(6002);
+
+    // 1. Send reliable message at t = 0.0 (arrives at t ~ 0.20 s); receiver crashes at t = 0.10 s while packet is in flight.
+    comm::DmsMessage m1;
+    m1.topic = comm::topic::kFreeForm + 1;
+    m1.bytes = {'A', 'B'};
+    m1.destinations = {rxSys};
+    comm::DmsReason why = comm::DmsReason::None;
+    const auto id1 = dms.send(1u, m1, 0.0, why);
+    REQUIRE(id1 != 0u);
+    dms.step(0.05, loc, nullptr, rng);
+    std::vector<session::Dms::CarrierEmission> carriers;
+    dms.activeCarriers(0.05, 0.5, carriers);
+    REQUIRE(carriers.size() == 1u); // Alive sender radiated Link-16 carrier
+
+    // Receiver crashes before delivery at t = 0.25 s -> must NOT deliver into wreck inbox; status must fail.
+    loc.rxAlive = false;
+    dms.step(0.30, loc, nullptr, rng);
+    CHECK(dms.take(2u).empty());
+    const auto txStatus1 = dms.transmission(1u, id1);
+    REQUIRE(txStatus1.has_value());
+    REQUIRE(txStatus1->destinations.size() == 1u);
+    CHECK(txStatus1->destinations[0].second == comm::Delivery::Failed);
+
+    // 2. Sender crashes while another receiver is alive -> activeCarriers immediately drops to 0,
+    //    and sending from crashed sender never increments transmissions or radiates phantom carriers.
+    loc.txAlive = false;
+    loc.rxAlive = true;
+    const std::uint64_t txBefore = dms.stats(net).transmissions;
+    dms.step(0.35, loc, nullptr, rng);
+    carriers.clear();
+    dms.activeCarriers(0.35, 1.0, carriers);
+    CHECK(carriers.empty());
+
+    comm::DmsMessage m2 = m1;
+    const auto id2 = dms.send(1u, m2, 0.40, why);
+    REQUIRE(id2 != 0u);
+    dms.step(0.45, loc, nullptr, rng);
+    CHECK(dms.stats(net).transmissions == txBefore);
+    carriers.clear();
+    dms.activeCarriers(0.45, 1.0, carriers);
+    CHECK(carriers.empty());
+    const auto txStatus2 = dms.transmission(1u, id2);
+    REQUIRE(txStatus2.has_value());
+    REQUIRE(txStatus2->destinations.size() == 1u);
+    CHECK(txStatus2->destinations[0].second == comm::Delivery::Failed);
+}
+
+TEST_CASE("Pass 6: Live COMINT receiver classifies intercepted datalinks using observed bandwidth and power",
+          "[physics][comint][esm]") {
+    std::vector<std::string> errors;
+    const auto cardPath = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "payloads" / "rivet-joint.json";
+    const auto card = ms::readCard(cardPath, errors);
+    REQUIRE(card != nullptr);
+    REQUIRE(errors.empty());
+    auto comint = ms::makeModel(*card, 1);
+    REQUIRE(comint != nullptr);
+
+    struct ComintScene final : public ms::Scene {
+        sim::VehicleState emitter{};
+        std::vector<ms::Emission> ems;
+        sim::EnvironmentState env{};
+        std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+            if (max < 1) return 0;
+            ids[0] = 400;
+            states[0] = &emitter;
+            return 1;
+        }
+        double sigma(std::uint32_t, double, double, double& f) const override { f = 1.0; return 10.0; }
+        double pathLossDb(std::uint32_t, double freqHz) const override {
+            return 20.0 * std::log10(4.0 * 3.14159265358979323846 * 15000.0 * freqHz / 299792458.0);
+        }
+        const std::vector<ms::Emission>& emissions() const override { return ems; }
+        bool masked(std::uint32_t, double) const override { return false; }
+        const sim::EnvironmentState& environment() const override { return env; }
+    };
+
+    sim::VehicleState own{};
+    own.positionEcef[0] = 6380000.0;
+    own.rotationBodyToEcef[0] = 1.0;
+    own.rotationBodyToEcef[4] = 1.0;
+    own.rotationBodyToEcef[8] = 1.0;
+    own.airspeedTrueMs = 200.0;
+    own.velocityBodyMs[0] = 200.0;
+
+    ComintScene scene;
+    scene.emitter = own;
+    scene.emitter.positionEcef[1] = 15000.0;
+
+    auto readRep = [&](const char* key) {
+        std::vector<ms::PayloadValue> rep;
+        comint->report(rep);
+        for (const auto& kv : rep) {
+            if (kv.name && std::string(kv.name) == key) return kv.value;
+        }
+        return std::numeric_limits<double>::quiet_NaN();
+    };
+
+    Rng rng(6003);
+
+    // 1. Narrowband 50 kHz L-band (1.05 GHz) datalink -> MUST classify as UhfTactical, NOT Link16Tdma
+    ms::Emission nbLband{};
+    nbLband.entity = 400;
+    nbLband.mode = ms::EmitterMode::Datalink;
+    nbLband.frequencyHz = 1.05e9;
+    nbLband.bandwidthHz = 50.0e3;
+    nbLband.powerW = 50.0;
+    nbLband.peakGainDbi = 3.0;
+    nbLband.allRound = true;
+    nbLband.state = &scene.emitter;
+    scene.ems = {nbLband};
+    comint->step(1.0, own, scene, rng);
+    CHECK(readRep("comint_last_network") == Catch::Approx(static_cast<double>(ms::esm::ComintNetworkClass::UhfTactical)));
+    CHECK(readRep("comint_link16_nets") == Catch::Approx(0.0));
+    CHECK(readRep("comint_uhf_nets") == Catch::Approx(1.0));
+
+    // 2. Low-power (2 W) wideband (40 MHz) SHF (8.5 GHz) LPI link -> MUST classify as DirectionalLpi (not WidebandCdl)
+    comint->idle(2.0);
+    ms::Emission lpiShf = nbLband;
+    lpiShf.frequencyHz = 8.5e9;
+    lpiShf.bandwidthHz = 40.0e6;
+    lpiShf.powerW = 2.0;
+    lpiShf.peakGainDbi = 15.0;
+    scene.ems = {lpiShf};
+    comint->step(2.5, own, scene, rng);
+    CHECK(readRep("comint_last_network") == Catch::Approx(static_cast<double>(ms::esm::ComintNetworkClass::DirectionalLpi)));
+
+    // 3. After burst ends, cached waveform preserves DirectionalLpi while contact coasts in ESM memory
+    scene.ems.clear();
+    comint->step(3.0, own, scene, rng);
+    CHECK(readRep("comint_last_network") == Catch::Approx(static_cast<double>(ms::esm::ComintNetworkClass::DirectionalLpi)));
+}
+
+TEST_CASE("Pass 6: Water impact extinguishes active in-flight engine fire while preserving ground-wreck fire state",
+          "[physics][damage][water]") {
+    ms::damage::StrikeOutcome water{};
+    water.surface = ms::damage::SurfaceKind::Water;
+    water.speedMs = 45.0;
+    water.normalMs = 12.0;
+    water.tangentMs = 43.0;
+    water.angleRad = 0.27;
+    water.severityMs = 20.0;
+    water.decelMs2 = 80.0;
+
+    ms::damage::VehicleDestructionState waterState{};
+    waterState.engineFireActive = true;
+    waterState.engineFireRateKgS = 1.8;
+    ms::damage::applyGroundOrWaterDestruction(waterState, water, 1200.0, true, 12000.0);
+    CHECK(waterState.tier == ms::damage::DestructionTier::WaterImpact);
+    CHECK_FALSE(waterState.engineFireActive);
+    CHECK(waterState.engineFireRateKgS == 0.0);
+
+    ms::damage::StrikeOutcome ground = water;
+    ground.surface = ms::damage::SurfaceKind::Soil;
+    ms::damage::VehicleDestructionState groundState{};
+    groundState.engineFireActive = true;
+    groundState.engineFireRateKgS = 1.8;
+    ms::damage::applyGroundOrWaterDestruction(groundState, ground, 1200.0, true, 12000.0);
+    CHECK(groundState.tier == ms::damage::DestructionTier::GroundWreck);
+    CHECK(groundState.engineFireActive);
+}
+
+TEST_CASE("Pass 6: GBU-31 JDAM GNSS aiding and multi-worker BVR salvo lock-free path caching",
+          "[physics][weapons][gnss][mt]") {
+    // 1. GBU-31 JDAM dropped in clean sky receives GNSS aiding and loses GNSS lock under live L1/L2 jamming
+    {
+        auto opts = makeOpts("pass6-jdam-gnss", 6005);
+        opts.workers = 2;
+        session::World w(opts);
+
+        session::VehicleSpec f16Spec;
+        f16Spec.type = "jsbsim:f16c";
+        f16Spec.name = "blue-jdam";
+        f16Spec.initial.latitudeDeg = 36.0;
+        f16Spec.initial.longitudeDeg = 122.0;
+        f16Spec.initial.altitudeMslM = 8000.0;
+        f16Spec.initial.headingDeg = 0.0;
+        f16Spec.initial.airspeedTrueMs = 240.0;
+        const std::uint32_t bomber = w.createVehicle(f16Spec);
+        REQUIRE(bomber != 0u);
+        holdLevel(w, bomber, 0.0, 240.0);
+
+        const int sta = findPayload(w, bomber, ms::Family::StoreStation);
+        REQUIRE(sta >= 0);
+        REQUIRE(w.loadStore(bomber, static_cast<std::uint16_t>(sta), 3, "gbu-31", 1) == ms::Reason::None);
+        setOperate(w, bomber, static_cast<std::uint16_t>(sta), ms::PayloadState::Operate);
+
+        session::VehicleSpec jamSpec;
+        jamSpec.type = "jsbsim:ea18g";
+        jamSpec.name = "red-gnss-jammer";
+        jamSpec.initial.latitudeDeg = 36.08; // ~8.9 km north (~6.5 km after jammer warm-up)
+        jamSpec.initial.longitudeDeg = 122.0;
+        jamSpec.initial.altitudeMslM = 7000.0;
+        jamSpec.initial.headingDeg = 180.0;
+        jamSpec.initial.airspeedTrueMs = 210.0;
+        const std::uint32_t jammer = w.createVehicle(jamSpec);
+        REQUIRE(jammer != 0u);
+        holdLevel(w, jammer, 180.0, 210.0);
+
+        const int jamIdx = findPayload(w, jammer, ms::Family::ElectronicAttack);
+        REQUIRE(jamIdx >= 0);
+        setOperate(w, jammer, static_cast<std::uint16_t>(jamIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 250; ++k) {
+            w.step(1);
+            if (w.missionSystems(jammer)->payloads()[static_cast<std::size_t>(jamIdx)].state == ms::PayloadState::Operate &&
+                w.missionSystems(bomber)->payloads()[static_cast<std::size_t>(sta)].state == ms::PayloadState::Operate) {
+                break;
+            }
+        }
+        REQUIRE(w.missionSystems(jammer)->payloads()[static_cast<std::size_t>(jamIdx)].state == ms::PayloadState::Operate);
+
+        const int jdamStore = findStoreIndex(w, bomber, "gbu-31");
+        REQUIRE(jdamStore >= 0);
+        fireStore(w, bomber, static_cast<std::uint16_t>(sta), static_cast<std::uint16_t>(jdamStore), jammer);
+        w.step(10);
+
+        std::uint32_t jdamId = 0u;
+        for (const auto& wr : w.weapons()) {
+            if (wr.launcher == bomber && wr.store == "gbu-31") {
+                jdamId = wr.id;
+                break;
+            }
+        }
+        REQUIRE(jdamId != 0u);
+        REQUIRE(w.sensedState(jdamId) != nullptr);
+        CHECK(w.sensedState(jdamId)->gnssValid);
+
+        // Turn on directional GPS L1+L2 barrage jammer (1.40 GHz, 400 MHz BW, 14 dBi mainlobe) -> JDAM loses GNSS lock
+        ms::PayloadTask gpsJam;
+        gpsJam.payload = static_cast<std::uint16_t>(jamIdx);
+        gpsJam.kind = ms::TaskKind::Jam;
+        gpsJam.frequencyHz = 1.40e9;
+        gpsJam.bandwidthHz = 400.0e6;
+        gpsJam.azimuthCentreRad = 0.0;
+        gpsJam.elevationCentreRad = 0.0;
+        gpsJam.azimuthHalfWidthRad = 35.0 * units::kDegreesToRadians;
+        gpsJam.elevationHalfWidthRad = 25.0 * units::kDegreesToRadians;
+        REQUIRE(w.submit(jammer, gpsJam).status == control::CommandStatus::Accepted);
+        w.step(10);
+        REQUIRE(reportValue(w.payloadReport(jammer, static_cast<std::uint16_t>(jamIdx)), "active") == 1.0);
+        REQUIRE(w.sensedState(jdamId) != nullptr);
+        CHECK_FALSE(w.sensedState(jdamId)->gnssValid);
+    }
+
+    // 2. Multi-worker BVR 2-missile salvo exercises lock-free pendingPathMisses merge deterministically
+    auto runSalvo = [](unsigned workers) -> std::pair<std::uint32_t, double> {
+        auto opts = makeOpts("pass6-mt-salvo", 6006);
+        opts.workers = workers;
+        session::World w(opts);
+
+        session::VehicleSpec blueSpec;
+        blueSpec.type = "jsbsim:f16c";
+        blueSpec.name = "blue-shooter";
+        blueSpec.initial.latitudeDeg = 36.0;
+        blueSpec.initial.longitudeDeg = 122.0;
+        blueSpec.initial.altitudeMslM = 8000.0;
+        blueSpec.initial.headingDeg = 0.0;
+        blueSpec.initial.airspeedTrueMs = 260.0;
+        const std::uint32_t blue = w.createVehicle(blueSpec);
+        REQUIRE(blue != 0u);
+        holdLevel(w, blue, 0.0, 260.0);
+
+        const int sta = findPayload(w, blue, ms::Family::StoreStation);
+        REQUIRE(sta >= 0);
+        REQUIRE(w.loadStore(blue, static_cast<std::uint16_t>(sta), 1, "aim-120d", 1) == ms::Reason::None);
+        REQUIRE(w.loadStore(blue, static_cast<std::uint16_t>(sta), 2, "aim-120d", 1) == ms::Reason::None);
+        setOperate(w, blue, static_cast<std::uint16_t>(sta), ms::PayloadState::Operate);
+
+        session::VehicleSpec redSpec;
+        redSpec.type = "jsbsim:f16c";
+        redSpec.name = "red-target";
+        redSpec.initial.latitudeDeg = 36.22; // ~24 km north
+        redSpec.initial.longitudeDeg = 122.0;
+        redSpec.initial.altitudeMslM = 8000.0;
+        redSpec.initial.headingDeg = 180.0;
+        redSpec.initial.airspeedTrueMs = 250.0;
+        const std::uint32_t red = w.createVehicle(redSpec);
+        REQUIRE(red != 0u);
+        holdLevel(w, red, 180.0, 250.0);
+
+        const int radarIdx = findPayload(w, blue, ms::Family::AirRadar);
+        REQUIRE(radarIdx >= 0);
+        setOperate(w, blue, static_cast<std::uint16_t>(radarIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 250; ++k) {
+            w.step(1);
+            if (w.missionSystems(blue)->payloads()[static_cast<std::size_t>(radarIdx)].state == ms::PayloadState::Operate) break;
+        }
+        ms::AmtiCommand scan;
+        scan.payload = static_cast<std::uint16_t>(radarIdx);
+        scan.azimuthHalfWidthRad = 20.0 * units::kDegreesToRadians;
+        scan.bars = 2;
+        scan.rangeScaleM = 80000.0;
+        REQUIRE(w.submit(blue, scan).status == control::CommandStatus::Accepted);
+
+        std::uint64_t trackId = 0;
+        for (int k = 0; k < 90; ++k) {
+            w.step(1);
+            const auto tracks = w.amtiTracks(blue, static_cast<std::uint16_t>(radarIdx));
+            if (!tracks.empty()) {
+                trackId = tracks.front().id;
+                break;
+            }
+        }
+        REQUIRE(trackId != 0u);
+        const std::uint32_t desig = w.designate(blue, static_cast<std::uint16_t>(radarIdx), trackId);
+        REQUIRE(desig != 0u);
+
+        // Fire 2 AIM-120Ds so pool_->forEach runs parallel processWeapon across liveWeapons.size() == 2
+        int fired = 0;
+        for (int s = 0; s < 2; ++s) {
+            const int stIdx = findStoreIndex(w, blue, "aim-120d");
+            REQUIRE(stIdx >= 0);
+            fireStore(w, blue, static_cast<std::uint16_t>(sta), static_cast<std::uint16_t>(stIdx), desig);
+            ++fired;
+            w.step(5);
+        }
+        REQUIRE(fired == 2);
+        w.step(45); // 1.5 s parallel multi-missile flight
+        double sumAlt = 0.0;
+        std::uint32_t liveCount = 0;
+        for (const auto& wr : w.weapons()) {
+            if (wr.launcher == blue) {
+                ++liveCount;
+                if (const auto* ws = w.vehicleState(wr.id)) sumAlt += ws->altitudeMslM;
+            }
+        }
+        return {liveCount, sumAlt};
+    };
+
+    const auto [count1, alt1] = runSalvo(1u);
+    const auto [count2, alt2] = runSalvo(2u);
+    REQUIRE(count1 == 2u);
+    REQUIRE(count2 == 2u);
+    CHECK(alt2 == Catch::Approx(alt1).margin(1e-9));
 }

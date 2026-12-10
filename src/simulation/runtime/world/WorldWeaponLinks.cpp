@@ -105,9 +105,11 @@ void World::bindWeaponLinkV1(Entry& weapon,const Entry& launcher,const ms::Store
     ms::WeaponLinkProfileV1 profile;
     profile.directionSource="No modeled radio fitted/energized for this released store; no return capability inferred";
     const bool energized=weapon.guidance&&!weapon.origin.jettisoned;
-    if(energized&&spec.launcherUpdates) {
+    if(energized&&(spec.launcherUpdates||(card.storeClass=="sam"&&spec.seeker=="active_radar"))) {
         profile.direction=ms::WeaponLinkDirectionV1::Uplink;
-        profile.directionSource="Engineering receive fit: authored guidance_capabilities.launcher_updates; return capability unknown";
+        profile.directionSource=spec.launcherUpdates
+            ? "Engineering receive fit: authored guidance_capabilities.launcher_updates; return capability unknown"
+            : "Surface-to-air midcourse RF uplink: SAM battery radar-to-interceptor datalink";
     }
     // Exact variants and integrations only. Sources establish direction, not
     // proprietary payload fields, frequencies, rates or fitted performance.
@@ -135,7 +137,8 @@ void World::bindWeaponLinkV1(Entry& weapon,const Entry& launcher,const ms::Store
                 throw std::runtime_error("Own strapdown navigation initialization refused native release pose");
             b.navigationCapturesV2.reset(nativeNavigationInputV2(own,simTime_,releaseGnss));
         } else {
-            ms::weapon::NavigationConfigV1 navigationConfig;navigationConfig.gnssAiding=card.id=="aim-120d";
+            ms::weapon::NavigationConfigV1 navigationConfig;
+            navigationConfig.gnssAiding = (card.id == "aim-120d" || card.seeker == "ins_gps");
             b.navigation=std::make_unique<ms::weapon::NavigationV1>(navigationConfig,seed);
             const auto input=nativeNavigationInputV2(own,simTime_,releaseGnss);
             ms::weapon::NavigationInputV1 legacy;legacy.timeS=input.timeS;legacy.position=input.position;legacy.velocity=input.velocity;
@@ -150,6 +153,11 @@ ms::weapon::WeaponLinkPathV1 World::weaponLinkPathV1(const Entry& a,const Entry&
     const auto& x=states[a.slot];const auto& y=states[b.slot];
     const double d[3]={y.positionEcef[0]-x.positionEcef[0],y.positionEcef[1]-x.positionEcef[1],y.positionEcef[2]-x.positionEcef[2]};
     const double slantRangeM=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+    // A crashed/destroyed launching platform cannot transmit midcourse datalink guidance or receive weapon feedback.
+    if((a.info.role!=ms::Role::Weapon&&(x.crashed||x.diverged))||
+       (b.info.role!=ms::Role::Weapon&&(y.crashed||y.diverged))) {
+        return {slantRangeM,false};
+    }
     const double rangeClamped=std::max(1.0,slantRangeM);
     const double freeSpaceDb=20.0*std::log10(4.0*3.14159265358979323846*rangeClamped*profile.frequencyHz/299792458.0);
     const bool forward=a.info.id<b.info.id;
@@ -308,8 +316,8 @@ void World::evaluateWeaponGnssJamming() {
                         std::fill_n(stackProf,profN,0.0);
                         ground_->profile(txTerm.latitudeRad,txTerm.longitudeRad,rxTerm.latitudeRad,rxTerm.longitudeRad,profN,profSpacing,stackProf);
                         profPtr=stackProf;
-                    } else if(ground_&&dGround>0.0) {
-                        flatH=std::max(0.0,ground_->pointHeightAboveEllipsoidM(txTerm.latitudeRad,txTerm.longitudeRad));
+                    } else if(dGround>0.0) {
+                        flatH=ground_?std::max(0.0,ground_->pointHeightAboveEllipsoidM(txTerm.latitudeRad,txTerm.longitudeRad)):0.0;
                         profN=std::clamp(static_cast<int>(std::ceil(dGround/30.0))+1,3,2001);
                         profSpacing=dGround/static_cast<double>(profN-1);
                     }

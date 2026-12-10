@@ -408,8 +408,11 @@ double Dms::transmit(System& sender, std::size_t i, const Outgoing& m, double at
 }
 
 void Dms::activeCarriers(double now, double windowS, std::vector<CarrierEmission>& out) const {
-    for (const System& s : systems_) {
+    for (std::size_t si = 0; si < systems_.size(); ++si) {
+        const System& s = systems_[si];
         if (!s.present) continue;
+        // Do not emit lingering RF carriers from crashed/unlocated wrecks once stepLocs_ is populated.
+        if (si < stepLocs_.size() && !stepLocs_[si].valid) continue;
         const std::size_t count = std::min(s.nets.size(), s.lastTxS.size());
         for (std::size_t i = 0; i < count; ++i) {
             if (!std::isfinite(s.lastTxS[i]) || now - s.lastTxS[i] > windowS) continue;
@@ -525,7 +528,8 @@ void Dms::deliver(const InFlight& f, double now) {
     --m.inFlight;
     System& to = systems_[f.receiver];
     Net& n = nets_[f.net - 1];
-    if (!to.present) { // (gone while it travelled)
+    const bool receiverLocated = (f.receiver < stepLocs_.size()) ? stepLocs_[f.receiver].valid : true;
+    if (!to.present || !receiverLocated) { // (gone or destroyed while it travelled)
         for (auto& d : m.dests)
             if (d.system == to.id && d.state == comm::Delivery::Pending) d.state = comm::Delivery::Failed, d.inFlight = false;
         if (comm::DmsTransmission* t = status(systems_[m.sender], m.id))
@@ -704,8 +708,13 @@ void Dms::step(double now, const Locator& where, const sim::GroundProvider* grou
     for (auto& ptr : outgoing_) {
         Outgoing& m = *ptr;
         System& from = systems_[m.sender];
-        if (!from.present) {
-            for (auto& d : m.dests) d.state = d.state == comm::Delivery::Pending ? comm::Delivery::Failed : d.state;
+        const bool senderLocated = (m.sender < stepLocs_.size()) ? stepLocs_[m.sender].valid : true;
+        if (!from.present || !senderLocated) {
+            for (auto& d : m.dests)
+                if (d.state == comm::Delivery::Pending) d.state = comm::Delivery::Failed, d.inFlight = false;
+            if (comm::DmsTransmission* t = status(from, m.id))
+                for (auto& [system, state] : t->destinations)
+                    if (state == comm::Delivery::Pending) state = comm::Delivery::Failed;
             m.routed = true;
             continue;
         }

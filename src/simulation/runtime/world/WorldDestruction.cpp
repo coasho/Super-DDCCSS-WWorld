@@ -492,7 +492,11 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
 
     if (stays && e.info.role == ms::Role::Aircraft) {
         const bool lw = (destructionMode_ == DestructionModeV1::LightweightDebris);
+        const bool hadEngineFire = e.destruction.engineFireActive;
         dmg::applyGroundOrWaterDestruction(e.destruction, o, strike.fuelKg, lw, strike.massKg);
+        if (o.surface == dmg::SurfaceKind::Water && hadEngineFire && !e.engineFireComponent.empty()) {
+            engage(engagementEvent(e, ipc::EngagementKind::Fire, e.engineFireComponent));
+        }
         if (lw) {
             // Populate directional per-section plastic deformation weighting from impact attitude (pitch/bank)
             // so nose-down strikes crush the nose heavily and banked strikes bend the low wing.

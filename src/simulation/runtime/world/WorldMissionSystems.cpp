@@ -1114,7 +1114,7 @@ void World::sense() {
             }
             return false;
         }
-        double pairPathLossDb(std::uint32_t idA, std::uint32_t idB, double frequencyHz) const {
+        double pairPathLossDb(std::uint32_t idA, std::uint32_t idB, double frequencyHz) const override {
             double aEcef[3] = {0.0, 0.0, 0.0}, bEcef[3] = {0.0, 0.0, 0.0};
             double aLat = 0.0, aLon = 0.0, aAlt = 0.0, bLat = 0.0, bLon = 0.0, bAlt = 0.0;
             if (!resolveRfEndpoint(idA, aEcef, aLat, aLon, aAlt) ||

@@ -1382,6 +1382,7 @@ class TestEmbeddedCppViewerControlServer(unittest.TestCase):
                 "-lws2_32",
                 "-lwinmm",
                 "-lgdi32",
+                "-lcomdlg32",
             ]
             env = os.environ.copy()
             env.setdefault("TMP", str(tmp_path))

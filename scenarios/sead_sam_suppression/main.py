@@ -283,3 +283,12 @@ def on_step(sim, t, dt):
                         sim.log(f"[T+{t:5.1f}s] 蓝方 F-16CJ 进入滑翔包线 ({rng_m/1000:.1f} km)，投掷 GBU-31 JDAM 精确制导炸弹！")
                     except Exception:
                         pass
+
+
+def on_command(sim, cmd):
+    if cmd.get("command") == "focus":
+        target = str(cmd.get("callsign", "blue-weasel-1"))
+        if target in ("blue-weasel-1", "blue-growler-1", "red-s400-1"):
+            sim.focus_camera(target)
+            return {"focused": target}
+    return None

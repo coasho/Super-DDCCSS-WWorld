@@ -43,7 +43,11 @@ public:
         iffMode5_ = card.value("iff_mode5", def.iffMode5 ? 1.0 : 0.0) > 0.5;
     }
 
-    void step(double, const sim::VehicleState& own, const Scene& scene, Rng&) override {
+    void step(double now, const sim::VehicleState& own, const Scene& scene, Rng&) override {
+        if (own.crashed || own.diverged) {
+            idle(now);
+            return;
+        }
         active_ = true;
         const double centerHz = 0.5 * (bandMinHz_ + bandMaxHz_);
         const double bandBwHz = std::max(1.0e6, bandMaxHz_ - bandMinHz_);
@@ -92,26 +96,29 @@ public:
             const sim::VehicleState* targets[512];
             const std::size_t n = scene.targets(ids, targets, 512);
             for (std::size_t k = 0; k < n; ++k) {
-                if (!targets[k] || scene.role(ids[k]) != Role::Aircraft) continue;
+                if (!targets[k] || targets[k]->crashed || targets[k]->diverged || scene.role(ids[k]) != Role::Aircraft) continue;
                 if (!scene.iffTransponderActive(ids[k])) continue;
                 double los[3];
                 const double r = geom::lineOfSight(own, targets[k]->positionEcef, los);
                 if (!(r > 1.0) || scene.masked(ids[k], r)) continue;
 
-                // Evaluate 1030 MHz noise jamming at the target transponder
+                // Evaluate 1030 MHz noise jamming at the target transponder using full terrain/horizon + rain path loss
                 double tgtJ01030 = 0.0;
                 for (const Emission& e : scene.emissions()) {
                     if (e.mode != EmitterMode::Jammer || !e.state || e.entity == ids[k] ||
                         e.deceptionMode != EaDeceptionModeV1::Noise) continue;
                     const double ov1030 = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, kIffInterrogateHz, kIffBwHz);
                     if (!(ov1030 > 0.0)) continue;
-                    const double dx = targets[k]->positionEcef[0] - e.state->positionEcef[0];
-                    const double dy = targets[k]->positionEcef[1] - e.state->positionEcef[1];
-                    const double dz = targets[k]->positionEcef[2] - e.state->positionEcef[2];
-                    const double jr = std::max(1.0, std::sqrt(dx * dx + dy * dy + dz * dz));
-                    const double fsplDb = 20.0 * std::log10(4.0 * kPi * jr * kIffInterrogateHz / kLight);
+                    double loss1030JamDb = scene.pairPathLossDb(e.entity, ids[k], kIffInterrogateHz);
+                    if (!std::isfinite(loss1030JamDb)) {
+                        const double dx = targets[k]->positionEcef[0] - e.state->positionEcef[0];
+                        const double dy = targets[k]->positionEcef[1] - e.state->positionEcef[1];
+                        const double dz = targets[k]->positionEcef[2] - e.state->positionEcef[2];
+                        const double jr = std::max(1.0, std::sqrt(dx * dx + dy * dy + dz * dz));
+                        loss1030JamDb = 20.0 * std::log10(4.0 * kPi * jr * kIffInterrogateHz / kLight);
+                    }
                     const double txGain = e.gainTowardsDbi(targets[k]->positionEcef);
-                    tgtJ01030 += ea::receivedJammerDensityWHz(e.powerW, txGain, 0.0, fsplDb, e.bandwidthHz, ov1030);
+                    tgtJ01030 += ea::receivedJammerDensityWHz(e.powerW, txGain, 0.0, loss1030JamDb, e.bandwidthHz, ov1030);
                 }
                 const double tgtJamDeg1030Db = (tgtJ01030 > 0.0)
                                                    ? (10.0 * std::log10(1.0 + tgtJ01030 / (n0 * iffAjLin)))

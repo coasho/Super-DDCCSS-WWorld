@@ -316,6 +316,12 @@ void applyGroundOrWaterDestruction(VehicleDestructionState& state, const StrikeO
     state.surface = outcome.surface;
     state.tier = outcome.surface == SurfaceKind::Water ? DestructionTier::WaterImpact : DestructionTier::GroundWreck;
     state.grade = DamageGrade::SurfaceImpact;
+    if (outcome.surface == SurfaceKind::Water) {
+        // Submersion/dousing immediately extinguishes any in-flight engine-bay fire;
+        // any floating fuel slick fire is tracked separately via wreckFuelKg/wreckBurnRateKgS.
+        state.engineFireActive = false;
+        state.engineFireRateKgS = 0.0;
+    }
     const ImpactRegime regime = enableSlide ? classifyImpactRegime(outcome, massKg) : ImpactRegime::HighEnergyBreakup;
     const double postSpeed = length(outcome.after);
     const bool hasFire = (outcome.fireballKg > 0.0 || outcome.poolKg > 0.0);

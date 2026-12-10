@@ -829,6 +829,17 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
     const double lambda = kLight / spec_.frequencyHz;
     const double bwAz = pattern_.beamwidthRad(false), bwEl = pattern_.beamwidthRad(true);
     const double sy = beamBody[1], sz = beamBody[2];
+    // Hoist dwell-invariant jamming PSD and sector-stare boost once per dwell (matches Radar::dwell).
+    const double rxBwHz = std::max(1.0 / std::max(dwellS_, 1e-6), 0.5 * kLight / std::max(spec_.rangeResolutionM, 1.0));
+    const double j0WHz = scene.jammingDensityWHz(spec_.frequencyHz, rxBwHz, az, el, pattern_,
+                                                 spec_.azimuthFaces, spec_.aperture.electronic, own);
+    const double n0WHz = std::pow(10.0, (kKT0DbW + spec_.noiseFigureDb) / 10.0);
+    const double jamDegradationDb = (j0WHz > 0.0 && n0WHz > 0.0) ? (10.0 * std::log10(1.0 + j0WHz / n0WHz)) : 0.0;
+    const double stareBoostDb =
+        (search_.sectorStare && spec_.sectorStareBoostDb > 0.0 &&
+         std::fabs(std::remainder(az - search_.azimuthCentreRad, 2.0 * kPi)) <= search_.azimuthHalfWidthRad)
+            ? spec_.sectorStareBoostDb
+            : 0.0;
     // the targets as the dwell's samples carry them: their SNR the radar equation's (as the detection level's, without
     // its clutter penalties: the signal level's clutter is its own), their monopulse ratios from their offset
     std::vector<signal::Echo> echoes;
@@ -863,16 +874,6 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
         const double sigma = scene.sigma(ids[k], spec_.frequencyHz, spec_.polarizationRad, fluct);
         if (!(sigma > 0.0)) continue;
         const double loss = scene.pathLossDb(ids[k], spec_.frequencyHz);
-        const double rxBwHz = std::max(1.0 / std::max(dwellS_, 1e-6), 0.5 * kLight / std::max(spec_.rangeResolutionM, 1.0));
-        const double j0WHz = scene.jammingDensityWHz(spec_.frequencyHz, rxBwHz, az, el, pattern_,
-                                                     spec_.azimuthFaces, spec_.aperture.electronic, own);
-        const double n0WHz = std::pow(10.0, (kKT0DbW + spec_.noiseFigureDb) / 10.0);
-        const double jamDegradationDb = (j0WHz > 0.0 && n0WHz > 0.0) ? (10.0 * std::log10(1.0 + j0WHz / n0WHz)) : 0.0;
-        const double stareBoostDb =
-            (search_.sectorStare && spec_.sectorStareBoostDb > 0.0 &&
-             std::fabs(std::remainder(az - search_.azimuthCentreRad, 2.0 * kPi)) <= search_.azimuthHalfWidthRad)
-                ? spec_.sectorStareBoostDb
-                : 0.0;
         const double snr = 10.0 * std::log10(spec_.averagePowerW) + 2.0 * gain + 10.0 * std::log10(4.0 * kPi * sigma / (lambda * lambda)) - 2.0 * loss +
                            10.0 * std::log10(dwellS_) - kKT0DbW - spec_.noiseFigureDb - spec_.systemLossDb + spec_.classCalibrationDb + stareBoostDb - jamDegradationDb;
         signal::Echo e;
@@ -891,11 +892,6 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
     }
     // Coherent DRFM deception echoes into signal-level range-Doppler CFAR processing.
     {
-        const double rxBwHz = std::max(1.0 / std::max(dwellS_, 1e-6), 0.5 * kLight / std::max(spec_.rangeResolutionM, 1.0));
-        const double j0WHz = scene.jammingDensityWHz(spec_.frequencyHz, rxBwHz, az, el, pattern_,
-                                                     spec_.azimuthFaces, spec_.aperture.electronic, own);
-        const double n0WHz = std::pow(10.0, (kKT0DbW + spec_.noiseFigureDb) / 10.0);
-        const double jamDegradationDb = (j0WHz > 0.0 && n0WHz > 0.0) ? (10.0 * std::log10(1.0 + j0WHz / n0WHz)) : 0.0;
         std::vector<FalseEcho> drfm;
         scene.deceptionEchoes(spec_.frequencyHz, rxBwHz, spec_.averagePowerW, dwellS_,
                               spec_.noiseFigureDb, spec_.systemLossDb, spec_.classCalibrationDb,

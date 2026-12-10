@@ -136,6 +136,14 @@ double totalWeaponThrust(const sim::VehicleState& s) {
     for(int i=0;i<s.engineCount && i<sim::VehicleState::kMaxEngines;++i)sum+=s.thrustN[i];
     return sum;
 }
+double maxAfterburner(const sim::VehicleState& s) noexcept {
+    const int count = std::clamp(s.engineCount > 0 ? s.engineCount : 1, 1, sim::VehicleState::kMaxEngines);
+    double best = 0.0;
+    for (int i = 0; i < count; ++i) {
+        if (std::isfinite(s.afterburner[i]) && s.afterburner[i] > best) best = s.afterburner[i];
+    }
+    return best;
+}
 ms::rf::Terminal terminal(V p) {
     const double horizontal=std::hypot(p.x,p.y);
     double latitude=std::atan2(p.z,horizontal*(1-.00669437999014)), n=6378137;
@@ -694,6 +702,7 @@ void World::prepareEngagements() {
         std::uint32_t target = 0;
     };
     std::vector<std::vector<PendingEngagementEvent>> pendingEvents(liveWeapons.size());
+    std::vector<std::vector<std::pair<PathKey, PathExcess>>> pendingPathMisses(liveWeapons.size());
     const bool useParallel = liveWeapons.size() > 1u && pool_->workers() > 1u;
     const bool allowDualParallel = pool_->workers() > liveWeapons.size();
     std::atomic<unsigned> remainingWeapons{static_cast<unsigned>(liveWeapons.size())};
@@ -1066,6 +1075,7 @@ void World::prepareEngagements() {
         ms::components::DualBandParallelGuardV1 dualGuard(allowDualParallel);
         Entry* e = liveWeapons[wi];
         auto& eventsOut = pendingEvents[wi];
+        auto& pathMissesOut = pendingPathMisses[wi];
         const auto& s=pool_->states()[e->slot];
         const auto spec=e->guidance->spec();
         const bool heat=infrared(spec.seeker);
@@ -1141,15 +1151,6 @@ void World::prepareEngagements() {
         const bool passiveRf=spec.seeker=="passive_rf";
         const bool insGps=spec.seeker=="ins_gps";
         const bool semiLaser=spec.seeker=="semi_active_laser";
-        // For non-AAM tactical seekers (SAMs, ARMs) with a live launcher radar track designation,
-        // propagate genuine datalink midcourse updates from the launcher's current track estimate (not truth).
-        if(!in.supported && !deliveredInput && d && launcher && d->valid && !passiveRf && !insGps && !semiLaser) {
-            sim::VehicleState est{};
-            if(resolveWeaponTarget(launcher->info.id, e->origin.target, est)) {
-                in.supported = true;
-                in.estimate = ms::weapon::Observation{e->origin.target, point(est.positionEcef), velocity(est), false};
-            }
-        }
         // Genuine GNSS jamming impact on INS/GPS guided munitions (JDAM): deterministic INS drift on own navigation.
         if(insGps && e->pntCoupling.gnssDenied) {
             const double driftM = std::clamp(in.ageS * 1.4, 0.0, 45.0);
@@ -1200,7 +1201,7 @@ void World::prepareEngagements() {
             const double raw[3]={ray.x,ray.y,ray.z}; double body[3]; ms::geom::toBody(transmitter,raw,body);
             if (!e->seekerProvider->illuminated(body,illuminator->beamAzimuthRad(),illuminator->beamElevationRad(),
                     illuminator->pattern().beamwidthRad(false),illuminator->pattern().beamwidthRad(true))) return false;
-            ms::rf::PathOptions path; path.ground=ground_.get(); path.frequencyHz=illuminator->spec().frequencyHz;
+            ms::rf::PathOptions path; path.ground=ground_.get(); path.skipLossIfMasked=true; path.frequencyHz=illuminator->spec().frequencyHz;
             path.skipLossIfMasked=true;
             if (!std::isfinite(path.frequencyHz) || path.frequencyHz<=0) return false;
             return !ms::rf::computePath({transmitter.latitudeRad,transmitter.longitudeRad,transmitter.altitudeMslM},terminal(position),path).terrainMasked;
@@ -1216,6 +1217,13 @@ void World::prepareEngagements() {
                     outExcessDb=cached->excessDb;
                     return;
                 }
+                for(auto it=pathMissesOut.rbegin();it!=pathMissesOut.rend();++it) {
+                    if(it->first==key) {
+                        outMasked=it->second.terrainMasked;
+                        outExcessDb=it->second.excessDb;
+                        return;
+                    }
+                }
             }
             ms::rf::PathOptions po;po.ground=ground_.get();po.frequencyHz=freqHz;po.skipLossIfMasked=true;
             applyEnvironmentRain(po);
@@ -1223,7 +1231,8 @@ void World::prepareEngagements() {
             outMasked=pr.terrainMasked||!std::isfinite(pr.totalDb)||!std::isfinite(pr.freeSpaceDb);
             outExcessDb=outMasked?0.0:std::max(0.0,pr.totalDb-pr.freeSpaceDb);
             if(highAlt) {
-                pathExcess_.put(key,{simTime_,outExcessDb,outMasked,!outMasked});
+                // Buffer locally during parallel weapon evaluation and merge serially after pool_->forEach.
+                pathMissesOut.push_back({key,{simTime_,outExcessDb,outMasked,!outMasked}});
             }
         };
         const auto sceneFor=[&](V position,double rcs,std::uint32_t targetId=0u,double targetAglM=0.0)->std::optional<ms::components::SeekerSceneV3> {
@@ -1286,19 +1295,33 @@ void World::prepareEngagements() {
                 const std::uint32_t idLo = std::min(e->info.id, em.entity);
                 const std::uint32_t idHi = std::max(e->info.id, em.entity);
                 const PathKey pk{idLo, idHi, em.frequencyHz};
-                if (const PathExcess* hit = pathExcess_.find(pk); hit && hit->hasLoss && simTime_ - hit->timeS < 0.5) {
-                    masked = hit->terrainMasked;
+                bool armCacheHit = false;
+                if (const PathExcess* hit = pathExcess_.find(pk); hit && simTime_ - hit->timeS < 0.5) {
+                    masked = hit->terrainMasked || !hit->hasLoss;
                     excessDb = hit->excessDb;
+                    armCacheHit = true;
                 } else {
+                    for (auto it = pathMissesOut.rbegin(); it != pathMissesOut.rend(); ++it) {
+                        if (it->first == pk) {
+                            masked = it->second.terrainMasked || !it->second.hasLoss;
+                            excessDb = it->second.excessDb;
+                            armCacheHit = true;
+                            break;
+                        }
+                    }
+                }
+                if (!armCacheHit) {
                     ms::rf::PathOptions po;
                     po.ground = ground_.get();
                     po.frequencyHz = em.frequencyHz;
+                    po.skipLossIfMasked = true;
                     applyEnvironmentRain(po);
                     const auto pr = ms::rf::computePath(
                         {s.latitudeRad, s.longitudeRad, s.altitudeMslM},
                         {em.state->latitudeRad, em.state->longitudeRad, em.state->altitudeMslM}, po);
-                    masked = pr.terrainMasked || !std::isfinite(pr.totalDb);
+                    masked = pr.terrainMasked || !std::isfinite(pr.totalDb) || !std::isfinite(pr.freeSpaceDb);
                     excessDb = masked ? 0.0 : std::max(0.0, pr.totalDb - pr.freeSpaceDb);
+                    pathMissesOut.push_back({pk, {simTime_, excessDb, masked, !masked}});
                 }
                 if (masked) continue;
                 const double txGainDbi = em.gainTowardsDbi(s.positionEcef);
@@ -1364,7 +1387,7 @@ void World::prepareEngagements() {
                 const double aspect=finiteSensor?ms::components::EngineeringSeekerV3::sourceAspectCosineV3(r,targetForward):dot(r,tv)/(range*std::max(length(tv),seeker.aspectSpeedFloorMs));
                 if (thermalReceiver) {
                     // Physical FPA receiver applies exact per-band weather transmittance and 5778 K solar disc/glare in thermalScene.
-                    acquire=e->seekerProvider->infraredRange(spec.acquireM,aspect,target.afterburner[0]>seeker.afterburnerThreshold);
+                    acquire=e->seekerProvider->infraredRange(spec.acquireM,aspect,maxAfterburner(target)>seeker.afterburnerThreshold);
                     if(finiteSensor&&spec.acquireM>0)signal*=std::pow(acquire/spec.acquireM,2);
                 } else {
                     const double weatherTau=ms::optical::weatherOpticalTransmittance(range,s.altitudeMslM,target.altitudeMslM,environment_);
@@ -1372,7 +1395,7 @@ void World::prepareEngagements() {
                     const double upUnit[3]={in.up.x,in.up.y,in.up.z};
                     const double sunGlare=ms::optical::solarGlareNoiseFactor(losUnit,upUnit,s.altitudeMslM,3.0,5.0,environment_,simTime_);
                     const double optEff=weatherTau/sunGlare;
-                    acquire=e->seekerProvider->infraredRange(spec.acquireM,aspect,target.afterburner[0]>seeker.afterburnerThreshold)*std::sqrt(optEff);
+                    acquire=e->seekerProvider->infraredRange(spec.acquireM,aspect,maxAfterburner(target)>seeker.afterburnerThreshold)*std::sqrt(optEff);
                     if(finiteSensor&&spec.acquireM>0)signal*=std::pow(acquire/spec.acquireM,2);
                     else signal*=optEff;
                 }
@@ -1409,7 +1432,7 @@ void World::prepareEngagements() {
             if (!illuminatedCandidate(p)) continue;
             const V r=delta(p,physicalPosition); const double range=length(r);
             if (range<seeker.minimumRangeM || (!finiteSensor&&range>spec.acquireM) || (!heat&&!radioReceiver && e->seekerProvider->notched(dot(r,in.up)/range,dot(v,r)/range))) continue;
-            ms::rf::PathOptions path; path.ground=ground_.get();
+            ms::rf::PathOptions path; path.ground=ground_.get(); path.skipLossIfMasked=true;
             if (semi && illuminator) path.frequencyHz=illuminator->spec().frequencyHz;
             const double age=std::max(0.0,simTime_-decoy.launchTimeS);
             const double chaffFreq = (semi && illuminator) ? illuminator->spec().frequencyHz : seeker.engineering.frequencyHz;
@@ -1958,9 +1981,10 @@ void World::prepareEngagements() {
     } else {
         for (std::size_t wi = 0; wi < liveWeapons.size(); ++wi) processWeapon(wi);
     }
-    // Commit engagement events serially in deterministic weapon-slot order so
-    // combat serials and event order are bit-identical regardless of worker count.
+    // Commit path-cache misses and engagement events serially in deterministic weapon-slot order
+    // so cache state, combat serials and event order are bit-identical regardless of worker count.
     for (std::size_t wi = 0; wi < liveWeapons.size(); ++wi) {
+        for (const auto& miss : pendingPathMisses[wi]) pathExcess_.put(miss.first, miss.second);
         for (const auto& ev : pendingEvents[wi]) recordEngagement(ev.kind, *liveWeapons[wi], ev.target);
     }
     // Observe t0 first, then advance each decoy in its own local environment.
@@ -2766,7 +2790,7 @@ std::uint32_t World::onRailSeekerObservation(const Entry& launcher,const ms::Sto
         double body[3], raw[3]={r.x,r.y,r.z}; ms::geom::toBody(own,raw,body);
         const double off=std::acos(std::clamp(body[0]/range,-1.0,1.0));
         const double aspect=dot(r,tv)/(range*std::max(length(tv),seeker.aspectSpeedFloorMs));
-        const double reach=provider->infraredRange(configured->acquireM,aspect,target.afterburner[0]>seeker.afterburnerThreshold);
+        const double reach=provider->infraredRange(configured->acquireM,aspect,maxAfterburner(target)>seeker.afterburnerThreshold);
         if (off>=best || range>reach) continue;
         const auto path=radioPath(launcher.info.id,candidate->info.id,{});
         if (path && path->terrainMasked) continue;
@@ -2920,7 +2944,7 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
                 const double sGlare = ms::optical::solarGlareNoiseFactor(losUnit, ownUpUnit, own.altitudeMslM, 3.0, 5.0, environment_, simTime_);
                 return wTau / sGlare;
               }());
-        const auto reach=cached.provider->infraredRange(configured.acquireM,aspect,target.afterburner[0]>config.afterburnerThreshold)*std::sqrt(optEff);
+        const auto reach=cached.provider->infraredRange(configured.acquireM,aspect,maxAfterburner(target)>config.afterburnerThreshold)*std::sqrt(optEff);
         if(!finiteSensor&&range>reach)continue;
         if(physicalThermal){if(!opticalClear(frame.position,point(target.positionEcef),ground_.get()))continue;}
         else {const auto path=radioPath(launcher.info.id,candidate->info.id,{});if(path&&path->terrainMasked)continue;}

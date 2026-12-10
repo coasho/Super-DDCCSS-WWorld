@@ -1198,12 +1198,13 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
         ctx.addForceBody(fBodyOut[0], fBodyOut[1], fBodyOut[2]);
     };
 
-    // Total live engine thrust (N)
+    // Total live engine thrust (N) and maximum live throttle across all engines
     double totalThrustN = 0.0;
+    double throttleMax = 0.0;
     for (int i = 0; i < std::min(s.engineCount, sim::VehicleState::kMaxEngines); ++i) {
         if (std::isfinite(s.thrustN[i]) && s.thrustN[i] > 0.0) totalThrustN += s.thrustN[i];
+        if (std::isfinite(s.throttlePosition[i]) && s.throttlePosition[i] > throttleMax) throttleMax = s.throttlePosition[i];
     }
-    const double throttleMax = s.engineCount > 0 ? s.throttlePosition[0] : 0.0;
 
     // ------------------------------------------------------------------------
     // 2. Physical CATOBAR (Steam C-13 / EMALS) & STOBAR Wheel-Chock Launch

@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <unordered_map>
 #include <vector>
 
 namespace fsim::ms::esm {
@@ -20,11 +21,12 @@ public:
     void step(double now, const sim::VehicleState& own, const Scene& scene, Rng& rng) override {
         if (!base_) return;
         base_->step(now, own, scene, rng);
-        updateClassifications();
+        updateClassifications(scene);
     }
 
     void idle(double now) override {
         if (base_) base_->idle(now);
+        observedWaveforms_.clear();
         resetCounters();
     }
 
@@ -66,18 +68,47 @@ private:
         lastStrengthDbm_ = kNan;
     }
 
-    void updateClassifications() {
+    struct ObservedWaveform {
+        double bandwidthHz = 0.0;
+        double powerW = 0.0;
+    };
+
+    void updateClassifications(const Scene& scene) {
         resetCounters();
         if (!base_) return;
         std::vector<Contact> held;
         base_->contacts(held);
+        const auto& emissions = scene.emissions();
+        std::unordered_map<std::uint64_t, ObservedWaveform> nextCache;
+        nextCache.reserve(held.size());
         double bestStrength = -std::numeric_limits<double>::infinity();
         for (const Contact& c : held) {
             if (c.mode != EmitterMode::Datalink) continue;
             // Enforce receiver RF front-end passband [bandMinHz_, bandMaxHz_].
             if (!std::isfinite(c.frequencyHz) || c.frequencyHz < bandMinHz_ || c.frequencyHz > bandMaxHz_) continue;
+
+            // Resolve observed waveform bandwidth and power from matching live datalink emissions,
+            // preserving the last observed waveform while the contact coasts in ESM memory.
+            ObservedWaveform wf{};
+            if (const auto prev = observedWaveforms_.find(c.id); prev != observedWaveforms_.end()) {
+                wf = prev->second;
+            }
+            const double freqTolHz = std::max(1.0e6, 0.02 * c.frequencyHz);
+            double bestFreqDiff = std::numeric_limits<double>::infinity();
+            for (const Emission& e : emissions) {
+                if (e.mode != EmitterMode::Datalink || e.entity != c.truth) continue;
+                if (!std::isfinite(e.frequencyHz)) continue;
+                const double diff = std::fabs(e.frequencyHz - c.frequencyHz);
+                if (diff <= freqTolHz && diff < bestFreqDiff) {
+                    bestFreqDiff = diff;
+                    if (std::isfinite(e.bandwidthHz) && e.bandwidthHz > 0.0) wf.bandwidthHz = e.bandwidthHz;
+                    if (std::isfinite(e.powerW) && e.powerW > 0.0) wf.powerW = e.powerW;
+                }
+            }
+            nextCache.emplace(c.id, wf);
+
             const ComintBand band = classifyComintBand(c.frequencyHz);
-            const ComintNetworkClass net = classifyComintNetwork(c.frequencyHz, 0.0, 0.0);
+            const ComintNetworkClass net = classifyComintNetwork(c.frequencyHz, wf.bandwidthHz, wf.powerW);
             if (std::isfinite(c.latitudeRad) && std::isfinite(c.longitudeRad)) ++geolocatedCount_;
             switch (band) {
             case ComintBand::Vhf: ++vhfCount_; break;
@@ -107,9 +138,11 @@ private:
                 lastStrengthDbm_ = c.strengthDb;
             }
         }
+        observedWaveforms_ = std::move(nextCache);
     }
 
     std::unique_ptr<Model> base_;
+    std::unordered_map<std::uint64_t, ObservedWaveform> observedWaveforms_;
     double bandMinHz_ = 30.0e6;
     double bandMaxHz_ = 18.0e9;
     std::size_t vhfCount_ = 0;

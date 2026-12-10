@@ -31,6 +31,7 @@ SCENARIOS_DIR = REPO_ROOT / "scenarios"
 RUNNER_PATH = REPO_ROOT / "tools" / "arena" / "scenario_runner.py"
 
 FLAGSHIP_IDS = (
+    "buddy_lasing_lgb_strike",
     "bvr_awacs_combat",
     "bvr_coldwar_sarh",
     "bvr_ramjet_vs_dualpulse",
@@ -40,6 +41,7 @@ FLAGSHIP_IDS = (
     "missile_wvr_ir_eccm_test",
     "plan_carrier_group",
     "runway_and_midair_impact",
+    "sead_sam_suppression",
     "usn_dual_carriers",
     "vlraam_hvaa_intercept",
     "wvr_dogfight_acm",
@@ -190,10 +192,14 @@ class TestScenarioStoreAndValidation(unittest.TestCase):
             self.assertEqual(rec.files[0], rec.entry_file)
 
         by_id = {r.id: r for r in records}
-        # All 10 flagship scenarios are modular multi-file packages using main.py + domain helper modules
+        # Flagship scenarios all use main.py cleanly without leaking runs/ artifacts; multi-file packages keep >= 2 modules
+        single_file_flagships = {"buddy_lasing_lgb_strike", "sead_sam_suppression"}
         for upgraded in FLAGSHIP_IDS:
             self.assertEqual(by_id[upgraded].entry_file, "main.py")
-            self.assertGreaterEqual(len(by_id[upgraded].files), 2)
+            if upgraded in single_file_flagships:
+                self.assertGreaterEqual(len(by_id[upgraded].files), 1)
+            else:
+                self.assertGreaterEqual(len(by_id[upgraded].files), 2)
             self.assertFalse(any(f.startswith("runs/") for f in by_id[upgraded].files))
         self.assertIn("carriers/fleet.py", by_id["plan_carrier_group"].files)
         self.assertIn("agents/airwing.py", by_id["plan_carrier_group"].files)
