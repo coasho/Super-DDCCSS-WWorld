@@ -32,24 +32,100 @@ class HotUpdateAndLogReceiverTests(unittest.TestCase):
         pub = _load_module("fsim_publish_release", REPO_ROOT / "tools" / "launch" / "publish_release.py")
         prev = {
             "bin/flightsim-viewer.exe": "AAA",
+            "bin/libJSBSim.dll": "JSB1",
+            "share/flightsim/clouds/cumulus.bin": "CLD1",
             "share/flightsim/aircraft/f16c/f16c.glb": "BBB",
             "share/flightsim/aircraft/f22a/f22a.glb": "CCC",
             "runtime/python/python313.dll": "DDD",
         }
         cur = {
-            "bin/flightsim-viewer.exe": "AAA",
+            "bin/flightsim-viewer.exe": "AAA_NEW",
+            "bin/libJSBSim.dll": "JSB1",
+            "share/flightsim/clouds/cumulus.bin": "CLD1",
             "share/flightsim/aircraft/f16c/f16c.glb": "BBB_NEW",
             "share/flightsim/aircraft/f22a/f22a.glb": "CCC",
             "runtime/python/python313.dll": "DDD",
             "config/version.json": "EEE",
         }
+        # Changed binaries/assets and release metadata are included.
         self.assertTrue(pub.is_hotpatch_file("bin/flightsim-viewer.exe", prev, cur))
         self.assertTrue(pub.is_hotpatch_file("config/version.json", prev, cur))
-        # Changed aircraft model is automatically pulled into incremental hotpatch!
+        self.assertTrue(pub.is_hotpatch_file("config/file-index.json", prev, cur))
         self.assertTrue(pub.is_hotpatch_file("share/flightsim/aircraft/f16c/f16c.glb", prev, cur))
-        # Unchanged large assets stay out of hotpatch!
+        # Unchanged DLLs, clouds, aircraft, and Python runtime stay out of the delta!
+        self.assertFalse(pub.is_hotpatch_file("bin/libJSBSim.dll", prev, cur))
+        self.assertFalse(pub.is_hotpatch_file("share/flightsim/clouds/cumulus.bin", prev, cur))
         self.assertFalse(pub.is_hotpatch_file("share/flightsim/aircraft/f22a/f22a.glb", prev, cur))
         self.assertFalse(pub.is_hotpatch_file("runtime/python/python313.dll", prev, cur))
+
+    def test_file_sync_objects_dedup_and_manifest_integrity(self) -> None:
+        import gzip
+        import hashlib
+
+        pub = _load_module("fsim_publish_release", REPO_ROOT / "tools" / "launch" / "publish_release.py")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            stage = root / "stage"
+            objs = root / "objects"
+            out_dir = root / "rel"
+            out_dir.mkdir(parents=True)
+            (stage / "bin").mkdir(parents=True)
+            (stage / "dup").mkdir(parents=True)
+            (stage / "config").mkdir(parents=True)
+
+            (stage / "bin" / "app.bin").write_bytes(b"identical-binary-content" * 200)
+            (stage / "dup" / "copy.bin").write_bytes(b"identical-binary-content" * 200)
+            (stage / "config" / "version.json").write_text('{"version":"1.1.16"}\n', encoding="utf-8")
+
+            cur_index = {
+                f.relative_to(stage).as_posix(): pub.sha256_file(f)
+                for f in sorted(stage.rglob("*"))
+                if f.is_file()
+            }
+            meta = pub.build_file_sync_objects(
+                stage,
+                cur_index,
+                objs,
+                out_dir,
+                release_id="1.1.16-unit",
+                version="1.1.16",
+                build_number=2026121003,
+            )
+            # 3 files but only 2 unique content-addressed objects (deduplicated!).
+            self.assertEqual(meta["fileCount"], 3)
+            self.assertEqual(meta["uniqueObjectCount"], 2)
+            self.assertEqual(meta["compressedNew"], 2)
+
+            gz_manifest = out_dir / "file-manifest.json.gz"
+            self.assertEqual(pub.sha256_file(gz_manifest), meta["manifestSha256"])
+            doc = json.loads(gzip.decompress(gz_manifest.read_bytes()).decode("utf-8"))
+            self.assertEqual(doc["schemaVersion"], 2)
+            self.assertEqual(doc["objectBasePath"], "objects")
+            self.assertEqual(len(doc["files"]), 3)
+
+            for entry in doc["files"]:
+                low = entry["sha256"].lower()
+                obj_file = objs / low[:2] / f"{low}.gz"
+                self.assertTrue(obj_file.is_file())
+                self.assertEqual(obj_file.stat().st_size, entry["gzBytes"])
+                self.assertEqual(pub.sha256_file(obj_file), entry["gzSha256"])
+                raw = gzip.decompress(obj_file.read_bytes())
+                self.assertEqual(len(raw), entry["rawBytes"])
+                self.assertEqual(hashlib.sha256(raw).hexdigest().upper(), entry["sha256"])
+
+            # Second run reuses 100% of cached objects without recompressing.
+            meta2 = pub.build_file_sync_objects(
+                stage,
+                cur_index,
+                objs,
+                out_dir,
+                release_id="1.1.16-unit",
+                version="1.1.16",
+                build_number=2026121003,
+            )
+            self.assertEqual(meta2["compressedNew"], 0)
+            self.assertEqual(meta2["reusedCached"], 2)
+            self.assertEqual(meta2["manifestSha256"], meta["manifestSha256"])
 
     def test_log_receiver_auth_zip_and_index(self) -> None:
         recv = _load_module("fsim_log_receiver_test", REPO_ROOT / "tools" / "launch" / "fsim_log_receiver.py")

@@ -11,8 +11,12 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <sstream>
+#include <unordered_map>
 #include <vector>
+
+#include <zlib.h>
 
 #ifdef _WIN32
 #    ifndef WIN32_LEAN_AND_MEAN
@@ -123,6 +127,48 @@ std::string toUpperAscii(std::string s) {
         ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
     }
     return s;
+}
+
+std::string toLowerAscii(std::string s) {
+    for (char& ch : s) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return s;
+}
+
+bool isValidSha256Hex(const std::string& s) {
+    if (s.size() != 64u) return false;
+    for (char c : s) {
+        if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+    }
+    return true;
+}
+
+std::filesystem::path joinRelativePosixPath(const std::filesystem::path& root, const std::string& posixRel) {
+    std::filesystem::path out = root;
+    std::size_t start = 0;
+    while (start < posixRel.size()) {
+        const std::size_t slash = posixRel.find('/', start);
+        const std::size_t end = (slash == std::string::npos) ? posixRel.size() : slash;
+        if (end > start) {
+            out /= posixRel.substr(start, end - start);
+        }
+        if (slash == std::string::npos) break;
+        start = slash + 1;
+    }
+    return out;
+}
+
+bool endsWithIgnoreCase(const std::string& s, const std::string& suffix) {
+    if (s.size() < suffix.size()) return false;
+    const std::size_t off = s.size() - suffix.size();
+    for (std::size_t i = 0; i < suffix.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(s[off + i])) !=
+            std::tolower(static_cast<unsigned char>(suffix[i]))) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool readFileText(const std::filesystem::path& p, std::string& out) {
@@ -344,6 +390,345 @@ std::string HotUpdater::resolveUrl(const std::string& manifestUrl, const std::st
     return base + rel;
 }
 
+bool HotUpdater::isSafeRelativeUpdatePath(const std::string& rawPath, std::string& normalizedPosixOut) {
+    normalizedPosixOut.clear();
+    if (rawPath.empty()) return false;
+    if (rawPath.front() == '/' || rawPath.front() == '\\') return false;
+    if (rawPath.size() >= 2u && rawPath[1] == ':') return false;
+
+    std::string normalized;
+    normalized.reserve(rawPath.size());
+    std::size_t segStart = 0;
+    for (std::size_t i = 0; i <= rawPath.size(); ++i) {
+        const bool isEnd = (i == rawPath.size());
+        const char ch = isEnd ? '/' : rawPath[i];
+        if (!isEnd) {
+            const unsigned char uch = static_cast<unsigned char>(ch);
+            if (uch < 0x20u || ch == ':') return false;
+        }
+        if (isEnd || ch == '/' || ch == '\\') {
+            const std::size_t segLen = i - segStart;
+            if (segLen == 0) return false;
+            const std::string_view seg(rawPath.data() + segStart, segLen);
+            if (seg == "." || seg == "..") return false;
+            if (!normalized.empty()) normalized.push_back('/');
+            normalized.append(seg.data(), seg.size());
+            segStart = i + 1;
+        }
+    }
+    if (normalized.empty()) return false;
+    normalizedPosixOut = std::move(normalized);
+    return true;
+}
+
+bool HotUpdater::gunzipBytes(const void* gzData, std::size_t gzSize, std::string& outBytes, std::string* error) {
+    outBytes.clear();
+    if (!gzData || gzSize == 0) {
+        if (error) *error = "empty gzip buffer";
+        return false;
+    }
+
+    z_stream zs{};
+    if (inflateInit2(&zs, 16 + MAX_WBITS) != Z_OK) {
+        if (error) *error = "zlib inflateInit2 failed";
+        return false;
+    }
+
+    static constexpr std::size_t kMaxInflatedBytes = 64u * 1024u * 1024u;
+    const auto* src = static_cast<const std::uint8_t*>(gzData);
+    std::size_t offset = 0;
+    std::array<std::uint8_t, 65536> outBuf{};
+    int rc = Z_OK;
+
+    while (rc != Z_STREAM_END) {
+        if (zs.avail_in == 0 && offset < gzSize) {
+            const std::size_t chunk = std::min<std::size_t>(
+                gzSize - offset,
+                static_cast<std::size_t>(std::numeric_limits<uInt>::max()));
+            zs.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(src + offset));
+            zs.avail_in = static_cast<uInt>(chunk);
+            offset += chunk;
+        }
+        zs.next_out = reinterpret_cast<Bytef*>(outBuf.data());
+        zs.avail_out = static_cast<uInt>(outBuf.size());
+
+        rc = inflate(&zs, Z_NO_FLUSH);
+        if (rc != Z_OK && rc != Z_STREAM_END) {
+            inflateEnd(&zs);
+            outBytes.clear();
+            if (error) *error = "zlib inflate failed (code " + std::to_string(rc) + ")";
+            return false;
+        }
+        const std::size_t produced = outBuf.size() - static_cast<std::size_t>(zs.avail_out);
+        if (produced > 0) {
+            if (outBytes.size() + produced > kMaxInflatedBytes) {
+                inflateEnd(&zs);
+                outBytes.clear();
+                if (error) *error = "gzip stream exceeds in-memory safety limit";
+                return false;
+            }
+            outBytes.append(reinterpret_cast<const char*>(outBuf.data()), produced);
+        }
+        if (rc == Z_OK && zs.avail_in == 0 && offset >= gzSize && produced == 0) {
+            inflateEnd(&zs);
+            outBytes.clear();
+            if (error) *error = "truncated gzip stream";
+            return false;
+        }
+    }
+
+    inflateEnd(&zs);
+    return true;
+}
+
+bool HotUpdater::gunzipFileAndHash(const std::filesystem::path& gzPath,
+                                   const std::filesystem::path& outPath,
+                                   std::uint64_t& rawBytesOut,
+                                   std::string& rawSha256Out,
+                                   std::string* error) {
+    rawBytesOut = 0;
+    rawSha256Out.clear();
+
+    std::ifstream in(gzPath, std::ios::binary);
+    if (!in) {
+        if (error) *error = "cannot open gzip object: " + gzPath.string();
+        return false;
+    }
+
+    std::error_code ec;
+    if (outPath.has_parent_path()) {
+        std::filesystem::create_directories(outPath.parent_path(), ec);
+    }
+    std::filesystem::path tmpPath = outPath;
+    tmpPath += ".part";
+
+    std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        if (error) *error = "cannot open staging output file: " + tmpPath.string();
+        return false;
+    }
+
+    z_stream zs{};
+    if (inflateInit2(&zs, 16 + MAX_WBITS) != Z_OK) {
+        out.close();
+        std::filesystem::remove(tmpPath, ec);
+        if (error) *error = "zlib inflateInit2 failed";
+        return false;
+    }
+
+    Sha256 sha;
+    std::array<char, 65536> inBuf{};
+    std::array<std::uint8_t, 65536> outBuf{};
+    int rc = Z_OK;
+
+    while (rc != Z_STREAM_END) {
+        if (zs.avail_in == 0) {
+            in.read(inBuf.data(), static_cast<std::streamsize>(inBuf.size()));
+            const std::streamsize got = in.gcount();
+            if (got <= 0) {
+                inflateEnd(&zs);
+                out.close();
+                std::filesystem::remove(tmpPath, ec);
+                if (error) *error = "truncated gzip file: " + gzPath.string();
+                return false;
+            }
+            zs.next_in = reinterpret_cast<Bytef*>(inBuf.data());
+            zs.avail_in = static_cast<uInt>(got);
+        }
+
+        do {
+            zs.next_out = reinterpret_cast<Bytef*>(outBuf.data());
+            zs.avail_out = static_cast<uInt>(outBuf.size());
+            rc = inflate(&zs, Z_NO_FLUSH);
+            if (rc != Z_OK && rc != Z_STREAM_END) {
+                inflateEnd(&zs);
+                out.close();
+                std::filesystem::remove(tmpPath, ec);
+                if (error) *error = "corrupt gzip object (code " + std::to_string(rc) + ")";
+                return false;
+            }
+            const std::size_t produced = outBuf.size() - static_cast<std::size_t>(zs.avail_out);
+            if (produced > 0) {
+                out.write(reinterpret_cast<const char*>(outBuf.data()), static_cast<std::streamsize>(produced));
+                if (!out) {
+                    inflateEnd(&zs);
+                    out.close();
+                    std::filesystem::remove(tmpPath, ec);
+                    if (error) *error = "write error while staging: " + outPath.string();
+                    return false;
+                }
+                sha.update(outBuf.data(), produced);
+                rawBytesOut += static_cast<std::uint64_t>(produced);
+            }
+        } while (zs.avail_out == 0 && rc == Z_OK);
+    }
+
+    inflateEnd(&zs);
+    out.flush();
+    if (!out) {
+        out.close();
+        std::filesystem::remove(tmpPath, ec);
+        if (error) *error = "flush error while staging: " + outPath.string();
+        return false;
+    }
+    out.close();
+
+    std::filesystem::remove(outPath, ec);
+    ec.clear();
+    std::filesystem::rename(tmpPath, outPath, ec);
+    if (ec) {
+        std::filesystem::remove(tmpPath, ec);
+        if (error) *error = "rename staged file failed: " + outPath.string();
+        return false;
+    }
+
+    rawSha256Out = sha.finalHex();
+    return true;
+}
+
+bool HotUpdater::parseFileSyncManifest(const std::string& jsonText,
+                                       std::string& objectBasePathOut,
+                                       std::vector<HotUpdateFileEntry>& filesOut,
+                                       std::string* error) {
+    objectBasePathOut.clear();
+    filesOut.clear();
+    try {
+        const auto doc = core::Json::parse(jsonText, "file-manifest.json");
+        if (!doc.isObject()) {
+            if (error) *error = "file-manifest root is not a JSON object";
+            return false;
+        }
+        const int schemaVer = static_cast<int>(doc.number("schemaVersion", 0));
+        if (schemaVer < 2) {
+            if (error) *error = "unsupported file-manifest schemaVersion: " + std::to_string(schemaVer);
+            return false;
+        }
+        objectBasePathOut = doc.string("objectBasePath", "objects");
+        if (objectBasePathOut.empty()) objectBasePathOut = "objects";
+
+        const auto& filesNode = doc.child("files");
+        if (!filesNode.isArray() || filesNode.asArray().empty()) {
+            if (error) *error = "file-manifest has empty files array";
+            return false;
+        }
+        const auto& arr = filesNode.asArray();
+        filesOut.reserve(arr.size());
+        for (const auto& item : arr) {
+            if (!item.isObject()) {
+                if (error) *error = "file-manifest entry is not an object";
+                filesOut.clear();
+                return false;
+            }
+            std::string normPath;
+            const std::string rawPath = item.string("path", "");
+            if (!isSafeRelativeUpdatePath(rawPath, normPath)) {
+                if (error) *error = "unsafe path in file-manifest: " + rawPath;
+                filesOut.clear();
+                return false;
+            }
+            const std::string sha = toUpperAscii(item.string("sha256", ""));
+            if (!isValidSha256Hex(sha)) {
+                if (error) *error = "invalid sha256 in file-manifest for: " + normPath;
+                filesOut.clear();
+                return false;
+            }
+            const std::string gzSha = toUpperAscii(item.string("gzSha256", ""));
+            if (!gzSha.empty() && !isValidSha256Hex(gzSha)) {
+                if (error) *error = "invalid gzSha256 in file-manifest for: " + normPath;
+                filesOut.clear();
+                return false;
+            }
+            HotUpdateFileEntry e;
+            e.path = std::move(normPath);
+            e.sha256 = sha;
+            e.rawBytes = static_cast<std::uint64_t>(std::max(0.0, item.number("rawBytes", 0.0)));
+            e.gzBytes = static_cast<std::uint64_t>(std::max(0.0, item.number("gzBytes", 0.0)));
+            e.gzSha256 = gzSha;
+            filesOut.push_back(std::move(e));
+        }
+        return true;
+    } catch (const std::exception& e) {
+        filesOut.clear();
+        if (error) *error = e.what();
+        return false;
+    }
+}
+
+std::vector<HotUpdateFileEntry> HotUpdater::computeFileSyncDelta(
+    const std::filesystem::path& installRoot,
+    const std::string& localReleaseId,
+    const std::vector<HotUpdateFileEntry>& remoteFiles,
+    std::uint64_t* totalGzBytesOut) {
+    // Load local cached file index if present and bound to the exact localReleaseId.
+    std::unordered_map<std::string, std::string> cachedIndex;
+    {
+        std::error_code ec;
+        const auto indexPath = installRoot / "config" / "file-index.json";
+        std::string txt;
+        if (!localReleaseId.empty() &&
+            std::filesystem::is_regular_file(indexPath, ec) &&
+            readFileText(indexPath, txt)) {
+            try {
+                const auto doc = core::Json::parse(txt, indexPath.string());
+                if (doc.isObject() && doc.string("releaseId", "") == localReleaseId) {
+                    const auto& filesNode = doc.child("files");
+                    if (filesNode.isObject()) {
+                        cachedIndex.reserve(filesNode.asObject().size());
+                        for (const auto& [k, v] : filesNode.asObject()) {
+                            if (v.isString()) {
+                                cachedIndex.emplace(k, toUpperAscii(v.asString()));
+                            }
+                        }
+                    }
+                }
+            } catch (const std::exception& e) {
+                LOG_WARN("updater") << "ignoring malformed local file-index.json: " << e.what();
+            }
+        }
+    }
+
+    std::vector<HotUpdateFileEntry> delta;
+    std::uint64_t totalGz = 0;
+
+    for (const auto& rf : remoteFiles) {
+        std::string safeRel;
+        if (!isSafeRelativeUpdatePath(rf.path, safeRel)) continue;
+
+        const auto localPath = joinRelativePosixPath(installRoot, safeRel);
+        std::error_code ec;
+        const bool exists = std::filesystem::is_regular_file(localPath, ec);
+
+        // Preserve existing user config/viewer.json (mirrors launchApplyScript).
+        if (safeRel == "config/viewer.json" && exists) {
+            continue;
+        }
+
+        bool matches = false;
+        if (exists) {
+            const std::uint64_t localSize = std::filesystem::file_size(localPath, ec);
+            if (!ec && localSize == rf.rawBytes) {
+                const auto it = cachedIndex.find(safeRel);
+                if (it != cachedIndex.end() && it->second == rf.sha256) {
+                    matches = true;
+                } else {
+                    std::string actualSha;
+                    if (sha256FileHex(localPath, actualSha) && toUpperAscii(actualSha) == rf.sha256) {
+                        matches = true;
+                    }
+                }
+            }
+        }
+
+        if (!matches) {
+            totalGz += (rf.gzBytes > 0 ? rf.gzBytes : rf.rawBytes);
+            delta.push_back(rf);
+        }
+    }
+
+    if (totalGzBytesOut) *totalGzBytesOut = totalGz;
+    return delta;
+}
+
 void HotUpdater::configure(const HotUpdaterConfig& cfg) {
     std::lock_guard<std::mutex> lock(mu_);
     cfg_ = cfg;
@@ -418,11 +803,15 @@ void HotUpdater::checkWorker(bool isAuto) {
     std::string url;
     std::int64_t localBuild = 0;
     std::string localReleaseId;
+    std::filesystem::path installRoot;
+    bool isStandalone = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
         url = cfg_.manifestUrl;
         localBuild = snap_.localBuildNumber;
         localReleaseId = snap_.localReleaseId;
+        installRoot = cfg_.installRoot;
+        isStandalone = snap_.isStandaloneInstall;
     }
 
     if (isAuto) {
@@ -494,6 +883,79 @@ void HotUpdater::checkWorker(bool isAuto) {
 
         const bool newer = isRemoteNewer(localBuild, localReleaseId, rBuild, rId);
 
+        // Try true per-file content-addressed incremental sync (v2) when advertised by manifest.
+        bool useFileSync = false;
+        std::string syncManifestUrl;
+        std::string syncManifestSha;
+        std::string syncObjectBaseUrl;
+        std::vector<HotUpdateFileEntry> syncDelta;
+        std::vector<HotUpdateFileEntry> remoteFiles;
+        std::uint64_t syncDeltaGzBytes = 0;
+
+        const auto& syncObj = latest->child("fileSync");
+        if (newer && isStandalone && syncObj.isObject() && !syncObj.string("manifestPath", "").empty()) {
+            const std::string syncManifestPath = syncObj.string("manifestPath", "");
+            syncManifestUrl = resolveUrl(url, syncManifestPath);
+            syncManifestSha = toUpperAscii(syncObj.string("manifestSha256", ""));
+
+            std::vector<std::uint8_t> syncRaw;
+            std::string syncErr;
+            if (platform::httpGet(syncManifestUrl, syncRaw, &syncErr, 15000)) {
+                bool shaOk = true;
+                if (!syncManifestSha.empty()) {
+                    const std::string gotSha = sha256BytesHex(syncRaw.data(), syncRaw.size());
+                    if (gotSha != syncManifestSha) {
+                        shaOk = false;
+                        syncErr = "file-manifest sha256 mismatch";
+                    }
+                }
+
+                std::string syncJsonText;
+                bool decodedOk = shaOk;
+                if (decodedOk) {
+                    const bool isGzip =
+                        endsWithIgnoreCase(syncManifestPath, ".gz") ||
+                        (syncRaw.size() >= 2u && syncRaw[0] == 0x1Fu && syncRaw[1] == 0x8Bu);
+                    if (isGzip) {
+                        decodedOk = gunzipBytes(syncRaw.data(), syncRaw.size(), syncJsonText, &syncErr);
+                    } else {
+                        syncJsonText.assign(reinterpret_cast<const char*>(syncRaw.data()), syncRaw.size());
+                    }
+                }
+
+                std::string objBaseRel;
+                if (decodedOk && parseFileSyncManifest(syncJsonText, objBaseRel, remoteFiles, &syncErr)) {
+                    syncDelta = computeFileSyncDelta(installRoot, localReleaseId, remoteFiles, &syncDeltaGzBytes);
+
+                    // Always include config/version.json when present in remote manifest so release metadata updates cleanly.
+                    const bool hasVersionInDelta = std::any_of(
+                        syncDelta.begin(), syncDelta.end(),
+                        [](const HotUpdateFileEntry& e) { return e.path == "config/version.json"; });
+                    if (!hasVersionInDelta) {
+                        for (const auto& rf : remoteFiles) {
+                            if (rf.path == "config/version.json") {
+                                syncDeltaGzBytes += (rf.gzBytes > 0 ? rf.gzBytes : rf.rawBytes);
+                                syncDelta.push_back(rf);
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!syncDelta.empty() && (pkgBytes == 0 || syncDeltaGzBytes < pkgBytes || pkgUrl.empty())) {
+                        useFileSync = true;
+                        syncObjectBaseUrl = resolveUrl(url, objBaseRel);
+                        while (!syncObjectBaseUrl.empty() && syncObjectBaseUrl.back() == '/') {
+                            syncObjectBaseUrl.pop_back();
+                        }
+                    }
+                } else if (!syncErr.empty()) {
+                    LOG_WARN("updater") << "fileSync fallback to archive: " << syncErr;
+                }
+            } else {
+                LOG_WARN("updater") << "fileSync manifest fetch failed, falling back to archive: " << syncErr;
+            }
+        }
+
         std::lock_guard<std::mutex> lock(mu_);
         snap_.remoteVersion = rVer;
         snap_.remoteReleaseId = rId;
@@ -501,18 +963,29 @@ void HotUpdater::checkWorker(bool isAuto) {
         snap_.remoteGitCommit = rCommit;
         snap_.remotePublishedAtUtc = rPub;
         snap_.remoteNotes = rNotes;
-        snap_.usingHotpatch = useHot;
-        snap_.packageBytes = pkgBytes;
-        snap_.packageSha256 = pkgSha;
-        snap_.packageUrl = pkgUrl;
+        snap_.usingHotpatch = useFileSync || useHot;
+        snap_.usingFileSync = useFileSync;
+        snap_.deltaFileCount = useFileSync ? syncDelta.size() : 0u;
+        snap_.packageBytes = useFileSync ? syncDeltaGzBytes : pkgBytes;
+        snap_.packageSha256 = useFileSync ? syncManifestSha : pkgSha;
+        snap_.packageUrl = useFileSync ? syncManifestUrl : pkgUrl;
+        syncObjectBaseUrl_ = useFileSync ? std::move(syncObjectBaseUrl) : std::string();
+        pendingSyncFiles_ = useFileSync ? std::move(syncDelta) : std::vector<HotUpdateFileEntry>{};
+        remoteFileIndex_ = useFileSync ? std::move(remoteFiles) : std::vector<HotUpdateFileEntry>{};
         snap_.errorMessage.clear();
 
-        if (newer && !pkgUrl.empty()) {
+        if (newer && !snap_.packageUrl.empty()) {
             snap_.state = HotUpdateState::UpdateAvailable;
             snap_.statusMessage = "发现新版本 v" + rVer;
-            LOG_INFO("updater") << "update available: local=" << snap_.localVersion << " (" << localBuild
-                                << ") -> remote=" << rVer << " (" << rBuild << ", "
-                                << (useHot ? "hotpatch" : "full") << ", " << pkgBytes << " B)";
+            if (useFileSync) {
+                LOG_INFO("updater") << "update available: local=" << snap_.localVersion << " (" << localBuild
+                                    << ") -> remote=" << rVer << " (" << rBuild << ", file-sync, "
+                                    << snap_.deltaFileCount << " files, " << snap_.packageBytes << " B)";
+            } else {
+                LOG_INFO("updater") << "update available: local=" << snap_.localVersion << " (" << localBuild
+                                    << ") -> remote=" << rVer << " (" << rBuild << ", "
+                                    << (useHot ? "hotpatch" : "full") << ", " << pkgBytes << " B)";
+            }
         } else {
             snap_.state = HotUpdateState::UpToDate;
             snap_.statusMessage = "当前已是最新版本";
@@ -549,7 +1022,9 @@ bool HotUpdater::startDownloadAndStageAsync() {
         snap_.totalBytes = snap_.packageBytes;
         snap_.speedBytesPerSec = 0.0;
         snap_.errorMessage.clear();
-        snap_.statusMessage = snap_.usingHotpatch ? "正在下载增量热更新包..." : "正在下载完整更新包...";
+        snap_.statusMessage = snap_.usingFileSync
+            ? "正在按文件增量同步..."
+            : (snap_.usingHotpatch ? "正在下载增量热更新包..." : "正在下载完整更新包...");
     }
     worker_ = std::thread([this]() { downloadWorker(); });
     return true;
@@ -560,8 +1035,11 @@ void HotUpdater::cancelDownload() {
 }
 
 void HotUpdater::downloadWorker() {
-    std::string pkgUrl, expectedSha, releaseId;
+    std::string pkgUrl, expectedSha, releaseId, syncBaseUrl;
     std::filesystem::path installRoot, pythonExe;
+    bool useFileSync = false;
+    std::vector<HotUpdateFileEntry> syncFiles;
+    std::vector<HotUpdateFileEntry> allRemoteFiles;
     {
         std::lock_guard<std::mutex> lock(mu_);
         pkgUrl = snap_.packageUrl;
@@ -569,9 +1047,244 @@ void HotUpdater::downloadWorker() {
         releaseId = snap_.remoteReleaseId.empty() ? "latest" : snap_.remoteReleaseId;
         installRoot = cfg_.installRoot;
         pythonExe = cfg_.pythonExecutable;
+        useFileSync = snap_.usingFileSync && !syncObjectBaseUrl_.empty() && !pendingSyncFiles_.empty();
+        if (useFileSync) {
+            syncBaseUrl = syncObjectBaseUrl_;
+            syncFiles = pendingSyncFiles_;
+            allRemoteFiles = remoteFileIndex_;
+        }
     }
 
     const auto stagingDir = installRoot / ".update" / "staging";
+
+    if (useFileSync) {
+        std::error_code ec;
+        const std::string syncDirName = "sync-" + releaseId;
+        const auto extractDir = stagingDir / syncDirName;
+        const auto objTmpDir = stagingDir / "obj_tmp";
+
+        // Remove stale staging directories from prior releases while keeping current release for resume.
+        if (std::filesystem::is_directory(stagingDir, ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(stagingDir, ec)) {
+                const std::string name = entry.path().filename().string();
+                if (name != syncDirName) {
+                    std::filesystem::remove_all(entry.path(), ec);
+                }
+            }
+        }
+        std::filesystem::create_directories(extractDir, ec);
+        std::filesystem::create_directories(objTmpDir, ec);
+
+        std::uint64_t totalBytes = 0;
+        for (const auto& rf : syncFiles) {
+            totalBytes += (rf.gzBytes > 0 ? rf.gzBytes : rf.rawBytes);
+        }
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            snap_.downloadedBytes = 0;
+            snap_.totalBytes = totalBytes;
+            snap_.speedBytesPerSec = 0.0;
+        }
+
+        const auto tStart = std::chrono::steady_clock::now();
+        std::uint64_t completedBytes = 0;
+        std::string err;
+
+        for (std::size_t idx = 0; idx < syncFiles.size(); ++idx) {
+            if (cancelFlag_.load(std::memory_order_relaxed)) {
+                std::filesystem::remove_all(objTmpDir, ec);
+                std::lock_guard<std::mutex> lock(mu_);
+                snap_.state = HotUpdateState::UpdateAvailable;
+                snap_.statusMessage = "已取消下载";
+                snap_.errorMessage.clear();
+                busy_.store(false, std::memory_order_release);
+                return;
+            }
+
+            const auto& rf = syncFiles[idx];
+            const std::uint64_t entryWeight = (rf.gzBytes > 0 ? rf.gzBytes : rf.rawBytes);
+            std::string safeRel;
+            if (!isSafeRelativeUpdatePath(rf.path, safeRel)) {
+                std::filesystem::remove_all(objTmpDir, ec);
+                std::lock_guard<std::mutex> lock(mu_);
+                snap_.state = HotUpdateState::Error;
+                snap_.statusMessage = "增量清单包含非法路径";
+                snap_.errorMessage = rf.path;
+                busy_.store(false, std::memory_order_release);
+                return;
+            }
+
+            const auto dstFile = joinRelativePosixPath(extractDir, safeRel);
+            const std::string shortName = dstFile.filename().string();
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                snap_.statusMessage = "增量同步 (" + std::to_string(idx + 1) + "/" +
+                                      std::to_string(syncFiles.size()) + "): " + shortName;
+            }
+
+            // Resume support: skip re-downloading objects already staged and SHA-256 verified.
+            if (std::filesystem::is_regular_file(dstFile, ec) &&
+                std::filesystem::file_size(dstFile, ec) == rf.rawBytes) {
+                std::string existingSha;
+                if (sha256FileHex(dstFile, existingSha) && toUpperAscii(existingSha) == rf.sha256) {
+                    completedBytes += entryWeight;
+                    std::lock_guard<std::mutex> lock(mu_);
+                    snap_.downloadedBytes = completedBytes;
+                    continue;
+                }
+            }
+
+            const std::string lowSha = toLowerAscii(rf.sha256);
+            const std::string objUrl = syncBaseUrl + "/" + lowSha.substr(0, 2) + "/" + lowSha + ".gz";
+            const auto tmpGz = objTmpDir / (lowSha + ".gz");
+
+            bool dlOk = false;
+            err.clear();
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                if (cancelFlag_.load(std::memory_order_relaxed)) break;
+                err.clear();
+                dlOk = platform::httpDownloadToFile(
+                    objUrl,
+                    tmpGz,
+                    [&](std::uint64_t got, std::uint64_t /*total*/) {
+                        const std::uint64_t overall = completedBytes + std::min(got, entryWeight);
+                        const double sec = std::max(
+                            0.05,
+                            std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count());
+                        std::lock_guard<std::mutex> lock(mu_);
+                        snap_.downloadedBytes = overall;
+                        snap_.totalBytes = totalBytes;
+                        snap_.speedBytesPerSec = static_cast<double>(overall) / sec;
+                    },
+                    &cancelFlag_,
+                    &err,
+                    15000,
+                    45000);
+                if (dlOk) break;
+                if (cancelFlag_.load(std::memory_order_relaxed)) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(400 * (attempt + 1)));
+            }
+
+            if (!dlOk) {
+                std::filesystem::remove(tmpGz, ec);
+                std::filesystem::remove_all(objTmpDir, ec);
+                std::lock_guard<std::mutex> lock(mu_);
+                if (cancelFlag_.load(std::memory_order_relaxed)) {
+                    snap_.state = HotUpdateState::UpdateAvailable;
+                    snap_.statusMessage = "已取消下载";
+                    snap_.errorMessage.clear();
+                } else {
+                    snap_.state = HotUpdateState::Error;
+                    snap_.statusMessage = "增量文件下载失败: " + shortName;
+                    snap_.errorMessage = err;
+                    LOG_ERROR("updater") << "file-sync download failed (" << objUrl << "): " << err;
+                }
+                busy_.store(false, std::memory_order_release);
+                return;
+            }
+
+            if (!rf.gzSha256.empty()) {
+                std::string actualGzSha;
+                if (!sha256FileHex(tmpGz, actualGzSha, &err) || toUpperAscii(actualGzSha) != rf.gzSha256) {
+                    std::filesystem::remove(tmpGz, ec);
+                    std::filesystem::remove_all(objTmpDir, ec);
+                    std::lock_guard<std::mutex> lock(mu_);
+                    snap_.state = HotUpdateState::Error;
+                    snap_.statusMessage = "压缩对象 SHA-256 校验失败: " + shortName;
+                    snap_.errorMessage = err.empty() ? "gzSha256 mismatch" : err;
+                    LOG_ERROR("updater") << "file-sync gzSha256 mismatch for " << safeRel;
+                    busy_.store(false, std::memory_order_release);
+                    return;
+                }
+            }
+
+            std::uint64_t actualRawBytes = 0;
+            std::string actualRawSha;
+            if (!gunzipFileAndHash(tmpGz, dstFile, actualRawBytes, actualRawSha, &err)) {
+                std::filesystem::remove(tmpGz, ec);
+                std::filesystem::remove_all(objTmpDir, ec);
+                std::lock_guard<std::mutex> lock(mu_);
+                snap_.state = HotUpdateState::Error;
+                snap_.statusMessage = "增量文件解压失败: " + shortName;
+                snap_.errorMessage = err;
+                LOG_ERROR("updater") << "file-sync gunzip failed for " << safeRel << ": " << err;
+                busy_.store(false, std::memory_order_release);
+                return;
+            }
+            std::filesystem::remove(tmpGz, ec);
+
+            if (actualRawBytes != rf.rawBytes || toUpperAscii(actualRawSha) != rf.sha256) {
+                std::filesystem::remove(dstFile, ec);
+                std::filesystem::remove_all(objTmpDir, ec);
+                std::lock_guard<std::mutex> lock(mu_);
+                snap_.state = HotUpdateState::Error;
+                snap_.statusMessage = "增量文件 SHA-256 校验不匹配: " + shortName;
+                snap_.errorMessage = "expected " + rf.sha256.substr(0, 16) + "... got " + actualRawSha.substr(0, 16) + "...";
+                LOG_ERROR("updater") << "file-sync raw SHA-256 mismatch for " << safeRel
+                                     << ": expected=" << rf.sha256 << " actual=" << actualRawSha;
+                busy_.store(false, std::memory_order_release);
+                return;
+            }
+
+            completedBytes += entryWeight;
+            const double sec = std::max(
+                0.05,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count());
+            std::lock_guard<std::mutex> lock(mu_);
+            snap_.downloadedBytes = completedBytes;
+            snap_.speedBytesPerSec = static_cast<double>(completedBytes) / sec;
+        }
+
+        std::filesystem::remove_all(objTmpDir, ec);
+
+        // Persist authoritative config/file-index.json inside staging so future checks use the O(1) fast path.
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            snap_.state = HotUpdateState::Verifying;
+            snap_.statusMessage = "正在生成本地文件校验索引...";
+        }
+        {
+            core::Json::Object filesObj;
+            filesObj.reserve(allRemoteFiles.size());
+            for (const auto& rf : allRemoteFiles) {
+                filesObj.emplace_back(rf.path, core::Json(rf.sha256));
+            }
+            core::Json::Object idxObj;
+            idxObj.emplace_back("releaseId", core::Json(releaseId));
+            idxObj.emplace_back("files", core::Json(std::move(filesObj)));
+            const core::Json idxDoc(std::move(idxObj));
+
+            const auto idxPath = extractDir / "config" / "file-index.json";
+            std::filesystem::create_directories(idxPath.parent_path(), ec);
+            std::ofstream idxOut(idxPath, std::ios::binary | std::ios::trunc);
+            if (idxOut) {
+                const std::string dumped = idxDoc.dump();
+                idxOut.write(dumped.data(), static_cast<std::streamsize>(dumped.size()));
+            }
+        }
+
+        if (!std::filesystem::is_regular_file(extractDir / "config" / "version.json", ec)) {
+            std::lock_guard<std::mutex> lock(mu_);
+            snap_.state = HotUpdateState::Error;
+            snap_.statusMessage = "增量更新缺少 version.json，已拒绝应用";
+            snap_.errorMessage = "missing config/version.json";
+            busy_.store(false, std::memory_order_release);
+            return;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            stagedExtractedRoot_ = extractDir;
+            snap_.state = HotUpdateState::ReadyToApply;
+            snap_.statusMessage = "增量同步校验就绪，点击重启并应用更新";
+            snap_.errorMessage.clear();
+        }
+        LOG_INFO("updater") << "file-sync staged & verified (" << syncFiles.size() << " files, "
+                            << completedBytes << " B) at " << extractDir.string();
+        busy_.store(false, std::memory_order_release);
+        return;
+    }
+
     const auto zipDest = stagingDir / (releaseId + ".zip");
     const auto extractDir = stagingDir / "extracted";
 

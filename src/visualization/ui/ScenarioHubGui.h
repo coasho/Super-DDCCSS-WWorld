@@ -147,6 +147,8 @@ struct UpdateUiState {
     std::string remotePublishedAtUtc;
     std::string remoteNotes;
     bool usingHotpatch = false;
+    bool usingFileSync = false;
+    std::size_t deltaFileCount = 0;
     std::uint64_t packageBytes = 0;
     std::uint64_t downloadedBytes = 0;
     std::uint64_t totalBytes = 0;

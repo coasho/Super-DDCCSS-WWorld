@@ -43,8 +43,9 @@ target_compile_definitions(flightsim-viewer PRIVATE FSIM_VERSION_STRING="${PROJE
 if(FSIM_PYTHON_EXECUTABLE)
     target_compile_definitions(flightsim-viewer PRIVATE FSIM_PYTHON_EXECUTABLE_HINT="${FSIM_PYTHON_EXECUTABLE}")
 endif()
+find_package(ZLIB REQUIRED)
 target_link_libraries(flightsim-viewer PRIVATE fsim::ui fsim::world fsim::render fsim::ipc fsim::io fsim::core
-    fsim::platform)
+    fsim::platform ZLIB::ZLIB)
 if(WIN32)
     target_link_libraries(flightsim-viewer PRIVATE gdiplus comdlg32)
 endif()

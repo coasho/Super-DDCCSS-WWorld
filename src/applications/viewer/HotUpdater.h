@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace fsim::app {
 
@@ -31,6 +32,14 @@ enum class HotUpdateState : int {
     Error,
 };
 
+struct HotUpdateFileEntry {
+    std::string path;       ///< Safe POSIX relative path inside install root
+    std::string sha256;     ///< Uppercase SHA-256 of uncompressed file bytes
+    std::uint64_t rawBytes = 0;
+    std::uint64_t gzBytes = 0;
+    std::string gzSha256;   ///< Optional uppercase SHA-256 of compressed .gz object
+};
+
 struct HotUpdateSnapshot {
     HotUpdateState state = HotUpdateState::Idle;
 
@@ -49,6 +58,8 @@ struct HotUpdateSnapshot {
     std::string remotePublishedAtUtc;
     std::string remoteNotes;
     bool usingHotpatch = false;
+    bool usingFileSync = false;
+    std::size_t deltaFileCount = 0;
     std::uint64_t packageBytes = 0;
     std::string packageSha256;
     std::string packageUrl;
@@ -112,6 +123,32 @@ public:
     /// Resolve relative manifest asset path against manifestUrl.
     static std::string resolveUrl(const std::string& manifestUrl, const std::string& relativeOrAbsPath);
 
+    /// True iff `rawPath` is a safe relative POSIX file path inside the install root (blocks Zip-Slip / drive prefixes).
+    static bool isSafeRelativeUpdatePath(const std::string& rawPath, std::string& normalizedPosixOut);
+
+    /// Inflate a gzip buffer in memory (RFC 1952 via zlib).
+    static bool gunzipBytes(const void* gzData, std::size_t gzSize, std::string& outBytes, std::string* error = nullptr);
+
+    /// Stream-inflate a gzip file to `outPath` while computing its uncompressed size and uppercase SHA-256.
+    static bool gunzipFileAndHash(const std::filesystem::path& gzPath,
+                                  const std::filesystem::path& outPath,
+                                  std::uint64_t& rawBytesOut,
+                                  std::string& rawSha256Out,
+                                  std::string* error = nullptr);
+
+    /// Parse `file-manifest.json` (schemaVersion >= 2) into validated file entries.
+    static bool parseFileSyncManifest(const std::string& jsonText,
+                                      std::string& objectBasePathOut,
+                                      std::vector<HotUpdateFileEntry>& filesOut,
+                                      std::string* error = nullptr);
+
+    /// Compute the exact subset of remote files missing or differing from `installRoot`.
+    /// Uses `config/file-index.json` fast path when matching `localReleaseId` + file size, falling back to real SHA-256.
+    static std::vector<HotUpdateFileEntry> computeFileSyncDelta(const std::filesystem::path& installRoot,
+                                                                const std::string& localReleaseId,
+                                                                const std::vector<HotUpdateFileEntry>& remoteFiles,
+                                                                std::uint64_t* totalGzBytesOut = nullptr);
+
 private:
     void loadLocalVersionLocked();
     void checkWorker(bool isAuto);
@@ -122,6 +159,9 @@ private:
     mutable std::mutex mu_;
     HotUpdateSnapshot snap_{};
     std::filesystem::path stagedExtractedRoot_;
+    std::string syncObjectBaseUrl_;
+    std::vector<HotUpdateFileEntry> pendingSyncFiles_;
+    std::vector<HotUpdateFileEntry> remoteFileIndex_;
     std::atomic<bool> cancelFlag_{false};
     std::atomic<bool> busy_{false};
     std::thread worker_;

@@ -1407,6 +1407,17 @@ if(TARGET flightsim-viewer)
     fsim_relax_third_party_warnings(fsim_scenario_package_test)
     add_test(NAME scenario_package COMMAND fsim_scenario_package_test)
     set_tests_properties(scenario_package PROPERTIES LABELS "render;viewer;scenario-package" TIMEOUT 60)
+
+    find_package(ZLIB REQUIRED)
+    add_executable(fsim_hot_updater_test
+        visualization/test_hot_updater_sync.cpp
+        ${CMAKE_SOURCE_DIR}/src/applications/viewer/HotUpdater.cpp)
+    target_include_directories(fsim_hot_updater_test PRIVATE $<TARGET_PROPERTY:flightsim-viewer,FSIM_INCLUDE_VIEW>)
+    target_link_libraries(fsim_hot_updater_test PRIVATE fsim::core fsim::platform ZLIB::ZLIB Catch2::Catch2WithMain)
+    fsim_set_warnings(fsim_hot_updater_test)
+    fsim_relax_third_party_warnings(fsim_hot_updater_test)
+    add_test(NAME hot_updater_sync COMMAND fsim_hot_updater_test)
+    set_tests_properties(hot_updater_sync PROPERTIES LABELS "render;viewer;hot-updater" TIMEOUT 60)
 endif()
 
 # VIS-M15: Native AvionicsShowcaseLayoutV1 wire contracts, SHM/.m15 transport, B-37 RCS, SMS/CG & signal-level R-D parity.

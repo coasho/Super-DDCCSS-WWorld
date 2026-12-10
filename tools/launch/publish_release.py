@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import gzip
 import hashlib
 import json
 import os
@@ -21,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.request
 import zipfile
@@ -52,25 +54,12 @@ WIN_SYS_DLLS = {
 
 DLL_NAME_RE = re.compile(r"DLL Name:\s*(\S+)", re.IGNORECASE)
 
-# Always included in fast incremental hotpatch archives (typical code/UI/scenario/shader delta).
+# Always included in legacy cumulative hotpatch ZIPs (for clients prior to file-sync v2).
+# All other files (binaries, DLLs, Python, scenarios, assets) are included strictly when
+# their SHA-256 differs from any eligible baseline release.
 HOTPATCH_ALWAYS_PREFIXES = (
-    "bin/flightsim-viewer.exe",
-    "bin/flightsim-demo.exe",
-    "bin/libfsim.dll",
-    "bin/libfsim_vision.dll",
-    "bin/libJSBSim.dll",
-    "python/fsim/",
-    "scenarios/",
-    "tools/arena/",
-    "share/flightsim/clouds/",
-    "share/flightsim/ui/",
-    "share/flightsim/config/",
-    "share/flightsim/payloads/",
-    "share/flightsim/stores/",
-    "share/flightsim/equipment_models.json",
     "config/version.json",
-    "config/ca-bundle.crt",
-    "Super-DDCCSS-WWorld.exe",
+    "config/file-index.json",
     "README.txt",
 )
 
@@ -325,21 +314,218 @@ def stage_online_package(stage_dir: Path, *, version: str, release_id: str, buil
         if f.is_file():
             rel = f.relative_to(stage_dir).as_posix()
             file_index[rel] = sha256_file(f)
+
+    # Persist local content index inside the package so clients can perform O(1) per-file sync checks.
+    # Written AFTER computing `file_index` so `config/file-index.json` is not self-referential.
+    local_index_doc = {
+        "releaseId": release_id,
+        "files": file_index,
+    }
+    (stage_dir / "config" / "file-index.json").write_text(
+        json.dumps(local_index_doc, separators=(",", ":"), sort_keys=True),
+        encoding="utf-8",
+    )
     return file_index
 
 
-def is_hotpatch_file(rel_posix: str, baseline_indexes: list[dict[str, str]], cur_index: dict[str, str]) -> bool:
+def is_hotpatch_file(
+    rel_posix: str,
+    baseline_indexes: list[dict[str, str]] | dict[str, str],
+    cur_index: dict[str, str],
+) -> bool:
     for pref in HOTPATCH_ALWAYS_PREFIXES:
         if pref.endswith("/"):
             if rel_posix.startswith(pref):
                 return True
         elif rel_posix == pref:
             return True
+    if isinstance(baseline_indexes, dict):
+        indexes = [baseline_indexes]
+    else:
+        indexes = list(baseline_indexes)
+    if not indexes:
+        return rel_posix.startswith(("bin/", "python/fsim/", "scenarios/", "tools/arena/"))
     cur_sha = cur_index.get(rel_posix)
-    for idx in baseline_indexes:
+    for idx in indexes:
         if idx.get(rel_posix) != cur_sha:
             return True
     return False
+
+
+def _gzip_file_deterministic(src_path: Path, dst_gz: Path) -> tuple[int, str]:
+    dst_gz.parent.mkdir(parents=True, exist_ok=True)
+    tmp_gz = dst_gz.with_suffix(".gz.tmp")
+    with tmp_gz.open("wb") as raw_out:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, compresslevel=6, mtime=0) as gz:
+            with src_path.open("rb") as src_f:
+                while True:
+                    chunk = src_f.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    gz.write(chunk)
+    gz_bytes = tmp_gz.stat().st_size
+    gz_sha = sha256_file(tmp_gz)
+    tmp_gz.replace(dst_gz)
+    return gz_bytes, gz_sha
+
+
+def build_file_sync_objects(
+    stage_dir: Path,
+    cur_index: dict[str, str],
+    objects_cache_dir: Path,
+    rel_out_dir: Path,
+    *,
+    release_id: str,
+    version: str,
+    build_number: int,
+) -> dict:
+    """Build deduplicated content-addressed `.gz` objects and `file-manifest.json[.gz]`
+    for true per-file incremental OTA (`fileSync` schema v2)."""
+    objects_cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_meta_path = objects_cache_dir / ".cache.json"
+    cache_meta: dict[str, dict] = {}
+    if cache_meta_path.is_file():
+        try:
+            cache_meta = json.loads(cache_meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            cache_meta = {}
+
+    entries: list[dict] = []
+    compressed_new = 0
+    reused_cached = 0
+    seen_in_build: dict[str, tuple[int, str]] = {}
+
+    for rel in sorted(cur_index.keys()):
+        raw_sha = cur_index[rel].upper()
+        src_path = stage_dir / Path(*rel.split("/"))
+        raw_bytes = src_path.stat().st_size
+
+        if raw_sha in seen_in_build:
+            gz_bytes, gz_sha = seen_in_build[raw_sha]
+        else:
+            low_sha = raw_sha.lower()
+            obj_path = objects_cache_dir / low_sha[:2] / f"{low_sha}.gz"
+            cached = cache_meta.get(raw_sha)
+            if (
+                obj_path.is_file()
+                and isinstance(cached, dict)
+                and cached.get("gzBytes") == obj_path.stat().st_size
+                and isinstance(cached.get("gzSha256"), str)
+                and len(cached["gzSha256"]) == 64
+            ):
+                gz_bytes = int(cached["gzBytes"])
+                gz_sha = cached["gzSha256"].upper()
+                reused_cached += 1
+            elif obj_path.is_file():
+                gz_bytes = obj_path.stat().st_size
+                gz_sha = sha256_file(obj_path)
+                cache_meta[raw_sha] = {"gzBytes": gz_bytes, "gzSha256": gz_sha}
+                reused_cached += 1
+            else:
+                gz_bytes, gz_sha = _gzip_file_deterministic(src_path, obj_path)
+                cache_meta[raw_sha] = {"gzBytes": gz_bytes, "gzSha256": gz_sha}
+                compressed_new += 1
+            seen_in_build[raw_sha] = (gz_bytes, gz_sha)
+
+        entries.append({
+            "path": rel,
+            "sha256": raw_sha,
+            "rawBytes": raw_bytes,
+            "gzBytes": gz_bytes,
+            "gzSha256": gz_sha,
+        })
+
+    cache_meta_path.write_text(json.dumps(cache_meta, separators=(",", ":")), encoding="utf-8")
+
+    manifest_doc = {
+        "schemaVersion": 2,
+        "releaseId": release_id,
+        "version": version,
+        "buildNumber": build_number,
+        "objectBasePath": "objects",
+        "files": entries,
+    }
+    manifest_json_path = rel_out_dir / "file-manifest.json"
+    manifest_gz_path = rel_out_dir / "file-manifest.json.gz"
+    manifest_bytes_raw = json.dumps(manifest_doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    manifest_json_path.write_bytes(manifest_bytes_raw)
+
+    with manifest_gz_path.open("wb") as raw_out:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, compresslevel=6, mtime=0) as gz:
+            gz.write(manifest_bytes_raw)
+
+    manifest_gz_sha = sha256_file(manifest_gz_path)
+    manifest_gz_bytes = manifest_gz_path.stat().st_size
+
+    return {
+        "schemaVersion": 2,
+        "manifestPath": f"releases/{release_id}/{manifest_gz_path.name}",
+        "manifestSha256": manifest_gz_sha,
+        "manifestBytes": manifest_gz_bytes,
+        "objectBasePath": "objects",
+        "fileCount": len(entries),
+        "uniqueObjectCount": len(seen_in_build),
+        "compressedNew": compressed_new,
+        "reusedCached": reused_cached,
+        "manifestJsonPath": manifest_json_path,
+        "manifestGzPath": manifest_gz_path,
+    }
+
+
+def upload_missing_objects(
+    ssh_target: str,
+    remote_dir: str,
+    objects_cache_dir: Path,
+    cur_index: dict[str, str],
+    work_dir: Path,
+    release_id: str,
+) -> tuple[int, int]:
+    """Upload only `.gz` objects absent from `<remote_dir>/objects/` in a single tar transfer."""
+    res = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", ssh_target,
+         f"mkdir -p {remote_dir}/objects && find {remote_dir}/objects -type f -name '*.gz'"],
+        capture_output=True, text=True, check=True,
+    )
+    remote_shas: set[str] = set()
+    for line in res.stdout.splitlines():
+        fn = line.strip().rsplit("/", 1)[-1]
+        if fn.endswith(".gz") and len(fn) == 67:
+            remote_shas.add(fn[:-3].lower())
+
+    unique_shas = sorted({sha.lower() for sha in cur_index.values()})
+    missing = [s for s in unique_shas if s not in remote_shas]
+    if not missing:
+        print(f"  All {len(unique_shas)} content-addressed objects already present on server (0 B uploaded).")
+        return 0, len(unique_shas)
+
+    tar_local = work_dir / f"objects_delta_{release_id}.tar"
+    if tar_local.exists():
+        tar_local.unlink()
+    total_missing_bytes = 0
+    with tarfile.open(tar_local, "w") as tf:
+        for s in missing:
+            obj_p = objects_cache_dir / s[:2] / f"{s}.gz"
+            total_missing_bytes += obj_p.stat().st_size
+            tf.add(obj_p, arcname=f"{s[:2]}/{s}.gz", recursive=False)
+
+    print(
+        f"  Uploading {len(missing)}/{len(unique_shas)} new deduplicated objects "
+        f"({total_missing_bytes / (1024 * 1024):.1f} MB) via single tar..."
+    )
+    remote_tar = f"{remote_dir}/objects/_incoming_{release_id}.tar"
+    subprocess.run(
+        ["scp", "-o", "BatchMode=yes", str(tar_local), f"{ssh_target}:{remote_tar}"],
+        check=True,
+    )
+    unpack_cmd = (
+        f"tar -xf {remote_tar} -C {remote_dir}/objects && rm -f {remote_tar} && "
+        f"chown -R root:caddy {remote_dir}/objects && "
+        f"find {remote_dir}/objects -type d -exec chmod 755 {{}} + && "
+        f"find {remote_dir}/objects -type f -exec chmod 644 {{}} +"
+    )
+    subprocess.run(["ssh", "-o", "BatchMode=yes", ssh_target, unpack_cmd], check=True)
+    tar_local.unlink(missing_ok=True)
+    return len(missing), len(unique_shas)
 
 
 def build_zip_full(stage_dir: Path, zip_path: Path) -> None:
@@ -397,9 +583,12 @@ def fetch_eligible_baseline_indexes(
     oldest_eligible_id = ""
     oldest_eligible_build: int | None = None
 
+    release_builds: dict[str, int] = {}
     for r in manifest.get("releases", []):
         rid = str(r.get("releaseId") or "")
         bnum = int(r.get("buildNumber", 0))
+        if rid:
+            release_builds[rid] = bnum
         if not rid or bnum < min_hotpatch_build:
             continue
         if rid not in ordered_ids:
@@ -409,10 +598,12 @@ def fetch_eligible_baseline_indexes(
             oldest_eligible_id = rid
 
     saved_base = str(manifest.get("hotpatchBaselineReleaseId") or "")
-    if saved_base and saved_base not in ordered_ids:
-        ordered_ids.append(saved_base)
-    if saved_base:
-        oldest_eligible_id = saved_base
+    saved_base_build = release_builds.get(saved_base, 0)
+    if saved_base and saved_base_build >= min_hotpatch_build:
+        if saved_base not in ordered_ids:
+            ordered_ids.append(saved_base)
+        if oldest_eligible_build is None or saved_base_build < oldest_eligible_build:
+            oldest_eligible_id = saved_base
 
     indexes: list[dict[str, str]] = []
     for rid in ordered_ids:
@@ -436,6 +627,8 @@ def main() -> int:
     ap.add_argument("--notes", default="常规功能更新与体验优化", help="Release notes shown to users")
     ap.add_argument("--require-full", action="store_true",
                     help="Force older clients below this buildNumber to download the full package instead of hotpatch")
+    ap.add_argument("--hotpatch-from-build", type=int, default=0,
+                    help="Advance minHotpatchBuild for legacy ZIP hotpatch to at least this buildNumber (keeps hotpatch ZIP tiny)")
     ap.add_argument("--host", default="45.62.126.137")
     ap.add_argument("--user", default="root")
     ap.add_argument("--remote-dir", default="/srv/fsim-releases")
@@ -463,7 +656,12 @@ def main() -> int:
 
     default_build = int(now_utc.strftime("%Y%m%d")) * 100 + 1
     build_number = args.build_number if args.build_number > 0 else max(default_build, prev_max_build + 1)
-    min_hotpatch_build = build_number if args.require_full else (prev_min_hot if prev_min_hot > 0 else (default_build - 1))
+    if args.require_full:
+        min_hotpatch_build = build_number
+    elif args.hotpatch_from_build > 0:
+        min_hotpatch_build = max(prev_min_hot, args.hotpatch_from_build)
+    else:
+        min_hotpatch_build = prev_min_hot if prev_min_hot > 0 else (default_build - 1)
     release_id = f"{args.version}-{now_utc.strftime('%Y%m%d-%H%M%S')}-{git_commit}"
 
     baseline_indexes: list[dict[str, str]] = []
@@ -499,7 +697,24 @@ def main() -> int:
     index_json = rel_out_dir / "file-index.json"
     index_json.write_text(json.dumps(cur_index, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    print("=== Building full standalone ZIP & cumulative hotpatch ZIP ===")
+    print("=== Building content-addressed per-file sync objects (fileSync v2) ===")
+    objects_cache_dir = out_root / "objects"
+    sync_meta = build_file_sync_objects(
+        stage_dir,
+        cur_index,
+        objects_cache_dir,
+        rel_out_dir,
+        release_id=release_id,
+        version=args.version,
+        build_number=build_number,
+    )
+    print(
+        f"  FileSync v2 : {sync_meta['fileCount']} files ({sync_meta['uniqueObjectCount']} unique objects, "
+        f"{sync_meta['compressedNew']} new / {sync_meta['reusedCached']} cached), "
+        f"manifest={sync_meta['manifestBytes'] / 1024:.1f} KB"
+    )
+
+    print("=== Building full standalone ZIP & lean legacy hotpatch ZIP ===")
     build_zip_full(stage_dir, full_zip)
     hot_count = build_zip_hotpatch(stage_dir, hot_zip, baseline_indexes, cur_index)
 
@@ -522,6 +737,14 @@ def main() -> int:
         "gitCommit": git_commit,
         "notes": args.notes,
         "minHotpatchBuild": min_hotpatch_build,
+        "fileSync": {
+            "schemaVersion": sync_meta["schemaVersion"],
+            "manifestPath": sync_meta["manifestPath"],
+            "manifestSha256": sync_meta["manifestSha256"],
+            "manifestBytes": sync_meta["manifestBytes"],
+            "objectBasePath": sync_meta["objectBasePath"],
+            "fileCount": sync_meta["fileCount"],
+        },
         "hotpatch": {
             "path": f"releases/{release_id}/{hot_zip.name}",
             "sha256": hot_sha,
@@ -555,9 +778,17 @@ def main() -> int:
         return 0
 
     print(f"=== Uploading release {release_id} to {ssh_target}:{args.remote_dir} ===")
+    upload_missing_objects(
+        ssh_target,
+        args.remote_dir,
+        objects_cache_dir,
+        cur_index,
+        rel_out_dir,
+        release_id,
+    )
     remote_rel_dir = f"{args.remote_dir}/releases/{release_id}"
     subprocess.run(["ssh", "-o", "BatchMode=yes", ssh_target, f"mkdir -p {remote_rel_dir}"], check=True)
-    for local_f in (hot_zip, full_zip, index_json):
+    for local_f in (hot_zip, full_zip, index_json, sync_meta["manifestJsonPath"], sync_meta["manifestGzPath"]):
         print(f"  scp -> {local_f.name} ({local_f.stat().st_size / (1024*1024):.1f} MB)...")
         subprocess.run(
             ["scp", "-o", "BatchMode=yes", str(local_f), f"{ssh_target}:{remote_rel_dir}/{local_f.name}"],
@@ -575,15 +806,30 @@ def main() -> int:
     )
     subprocess.run(["ssh", "-o", "BatchMode=yes", ssh_target, finalize_cmd], check=True)
 
-    # Verify live HTTPS endpoint
-    print(f"=== Verifying public HTTPS manifest: {args.manifest_url} ===")
+    # Verify live HTTPS endpoints (manifest + file-manifest.json.gz + sample object)
+    base_url = args.manifest_url.rsplit("/", 1)[0]
+    print(f"=== Verifying public HTTPS manifest & fileSync objects: {args.manifest_url} ===")
     with urllib.request.urlopen(args.manifest_url, timeout=15) as resp:
         live_doc = json.loads(resp.read().decode("utf-8"))
         assert live_doc.get("latestReleaseId") == release_id, f"manifest mismatch: {live_doc.get('latestReleaseId')}"
 
-    base_url = args.manifest_url.rsplit("/", 1)[0]
+    sync_manifest_url = f"{base_url}/{release_entry['fileSync']['manifestPath']}"
+    with urllib.request.urlopen(sync_manifest_url, timeout=15) as resp:
+        raw_gz = resp.read()
+        got_sha = hashlib.sha256(raw_gz).hexdigest().upper()
+        assert got_sha == release_entry["fileSync"]["manifestSha256"], "live file-manifest.json.gz SHA mismatch"
+        live_sync = json.loads(gzip.decompress(raw_gz).decode("utf-8"))
+        assert live_sync.get("releaseId") == release_id and len(live_sync.get("files", [])) == len(cur_index)
+
+    ver_sha = cur_index["config/version.json"].lower()
+    sample_obj_url = f"{base_url}/objects/{ver_sha[:2]}/{ver_sha}.gz"
+    with urllib.request.urlopen(sample_obj_url, timeout=15) as resp:
+        obj_raw = gzip.decompress(resp.read())
+        assert hashlib.sha256(obj_raw).hexdigest().upper() == ver_sha.upper(), "live object SHA mismatch"
+
     print(f"=== Published successfully in {time.perf_counter() - t0:.1f}s ===")
     print(f"  Manifest    : {args.manifest_url}")
+    print(f"  FileSync v2 : {sync_manifest_url} ({len(cur_index)} files)")
     print(f"  Hotpatch URL: {base_url}/{release_entry['hotpatch']['path']}")
     print(f"  Full ZIP URL: {base_url}/{release_entry['full']['path']}")
     print(f"  Latest Alias: {base_url}/Super-DDCCSS-WWorld-win64-online-latest.zip")

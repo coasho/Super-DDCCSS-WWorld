@@ -5654,6 +5654,8 @@ int main(int argc, char** argv) {
                 uUi.remotePublishedAtUtc = uSnap.remotePublishedAtUtc;
                 uUi.remoteNotes = uSnap.remoteNotes;
                 uUi.usingHotpatch = uSnap.usingHotpatch;
+                uUi.usingFileSync = uSnap.usingFileSync;
+                uUi.deltaFileCount = uSnap.deltaFileCount;
                 uUi.packageBytes = uSnap.packageBytes;
                 uUi.downloadedBytes = uSnap.downloadedBytes;
                 uUi.totalBytes = uSnap.totalBytes;

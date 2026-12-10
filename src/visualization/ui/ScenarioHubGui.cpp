@@ -1842,7 +1842,7 @@ const char* ScenarioHubGui::productGlyphSeedText() noexcept {
            "不个为于仍供匹坏备容并情或所持按损提支有析盖看缩至获设详读足需链接直"
            "超远程拦截自定义查找替换跳行全部上一个下一个区分大小写匹配无匹配外部编辑器配置浏览可执行程序启动参数模板光标行号"
            "推荐恢复检测记事本初始化引擎进程大气云海实体模型初始视角取消返回推演加载请稍候正在准备就绪缩进空格"
-           "导出入拖拽放包压缩档支持享覆盖松开鼠标文件夹仅效归档批重名冲突编号跳过项总计字节限超拦截符号链接缺口也";
+           "导出入拖拽放包压缩档支持享覆盖松开鼠标文件夹仅效归档批重名冲突编号跳过项总计字节限超拦截符号链接缺口也方式变更同步索引对象非法拒绝少";
 }
 
 ProductFonts ScenarioHubGui::installProductFonts(ImGuiIO& io,
@@ -4426,8 +4426,19 @@ void ScenarioHubGui::recordPlan2Shell() const {
                             }
                             if (updateUi_.packageBytes > 0) {
                                 const double mb = static_cast<double>(updateUi_.packageBytes) / (1024.0 * 1024.0);
-                                ImGui::TextDisabled("更新包类型: %s (%.1f MB)",
-                                                    updateUi_.usingHotpatch ? "增量热更新包" : "完整更新包", mb);
+                                if (updateUi_.usingFileSync && updateUi_.deltaFileCount > 0) {
+                                    if (mb < 1.0) {
+                                        ImGui::TextDisabled("更新方式: 按文件增量同步 (%zu 个变更文件, %.0f KB)",
+                                                            updateUi_.deltaFileCount,
+                                                            static_cast<double>(updateUi_.packageBytes) / 1024.0);
+                                    } else {
+                                        ImGui::TextDisabled("更新方式: 按文件增量同步 (%zu 个变更文件, %.1f MB)",
+                                                            updateUi_.deltaFileCount, mb);
+                                    }
+                                } else {
+                                    ImGui::TextDisabled("更新包类型: %s (%.1f MB)",
+                                                        updateUi_.usingHotpatch ? "增量热更新包" : "完整更新包", mb);
+                                }
                             }
                             if (!updateUi_.remoteNotes.empty()) {
                                 ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 350.0f * s);
