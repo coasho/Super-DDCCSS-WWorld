@@ -1362,6 +1362,7 @@ class LiveSimulation:
         terrain: bool = True,
         terrain_offline: bool = True,
         destruction_mode: str = "lightweight_debris",
+        workers: int = 0,
         auto_start: bool = True,
     ) -> LiveSimulation:
         store = ScenarioStore(scenarios_dir)
@@ -1385,6 +1386,7 @@ class LiveSimulation:
             terrain=terrain,
             terrain_offline=terrain_offline,
             destruction_mode=destruction_mode,
+            workers=workers,
         )
         sim._setup_hook = getattr(module, "setup")
         sim._on_start_hook = getattr(module, "on_start", None)
@@ -2383,6 +2385,8 @@ class LiveSimulation:
                 "empty_globe": True,
                 "entity_count": 0,
                 "carrier_count": 0,
+                "side_summary": {},
+                "weapons_by_type": {},
                 "entities": [],
                 "carriers": [],
                 "events": list(self._events[-16:]),
@@ -2435,13 +2439,31 @@ class LiveSimulation:
                     self._damaged_weapon_ids.add(ent_id)
         damaged_weapons = self._damaged_weapon_ids
         hits = 0
+        weapons_by_type: dict[str, dict[str, int]] = {}
         for w in weapons:
-            if int(getattr(w, "id", 0)) in damaged_weapons:
-                hits += 1
-                continue
+            w_type = str(getattr(w, "store", "") or getattr(w, "type", "") or "unknown")
+            bucket = weapons_by_type.setdefault(w_type, {"released": 0, "hits": 0, "in_flight": 0})
+            bucket["released"] += 1
             end_state = str(getattr(w, "end", "") or getattr(w, "end_reason", "")).lower()
-            if end_state in ("detonated", "hit", "proximity_detonation") and int(getattr(w, "holding", 0)) < 0x70000000:
+            if end_state == "in_flight":
+                bucket["in_flight"] += 1
+            is_hit = False
+            if int(getattr(w, "id", 0)) in damaged_weapons:
+                is_hit = True
+            elif end_state in ("detonated", "hit", "proximity_detonation") and int(getattr(w, "holding", 0)) < 0x70000000:
+                is_hit = True
+            if is_hit:
                 hits += 1
+                bucket["hits"] += 1
+        side_summary: dict[str, dict[str, int]] = {}
+        for ent in entities:
+            side_key = str(ent.get("side") or "neutral").lower()
+            s_row = side_summary.setdefault(side_key, {"total": 0, "alive": 0, "losses": 0})
+            s_row["total"] += 1
+            if ent.get("alive"):
+                s_row["alive"] += 1
+            else:
+                s_row["losses"] += 1
         empty_globe = (len(entities) == 0 and len(carriers) == 0)
         return {
             "scenario_id": self.scenario_id,
@@ -2457,6 +2479,8 @@ class LiveSimulation:
             "record_path": str(self._record_path) if self._record_path else None,
             "weapons_released": len(weapons),
             "weapon_hits": hits,
+            "side_summary": side_summary,
+            "weapons_by_type": weapons_by_type,
             "entities": entities,
             "carriers": carriers,
             "events": list(self._events[-16:]),

@@ -418,6 +418,19 @@ TEST_CASE("Unpowered GBU-31 JDAM and GBU-12 LGB glide in JSBSim and impact surfa
     setOperate(w, ftrId, static_cast<std::uint16_t>(sta), ms::PayloadState::Operate);
 
     for (int i = 0; i < 6; ++i) w.step();
+    const auto reportVal = [](const std::vector<ms::PayloadValue>& rep, const char* key) -> double {
+        for (const auto& kv : rep) {
+            if (kv.name && std::string(kv.name) == key) return kv.value;
+        }
+        return -1.0;
+    };
+    const auto repBefore = w.payloadReport(ftrId, static_cast<std::uint16_t>(sta));
+    CHECK(reportVal(repBefore, "station_count") >= 1.0);
+    CHECK(reportVal(repBefore, "stores_total") == 1.0);
+    CHECK(reportVal(repBefore, "stores_available") == 1.0);
+    CHECK(reportVal(repBefore, "stores_released") == 0.0);
+    CHECK(reportVal(repBefore, "carried_mass_kg") > 800.0);
+
     const int idx = findStoreIndex(w, ftrId, "gbu-31");
     REQUIRE(idx >= 0);
     fireStore(w, ftrId, static_cast<std::uint16_t>(sta), static_cast<std::uint16_t>(idx), samId);
@@ -443,6 +456,10 @@ TEST_CASE("Unpowered GBU-31 JDAM and GBU-12 LGB glide in JSBSim and impact surfa
         if (surf->damageState().hullIntegrity < 0.5) targetDamaged = true;
         if (bombDetonated && targetDamaged) break;
     }
+    const auto repAfter = w.payloadReport(ftrId, static_cast<std::uint16_t>(sta));
+    CHECK(reportVal(repAfter, "stores_available") == 0.0);
+    CHECK(reportVal(repAfter, "stores_released") == 1.0);
+    CHECK(reportVal(repAfter, "carried_mass_kg") == 0.0);
     CHECK(confirmedUnpowered);
     CHECK(bombDetonated);
     CHECK(targetDamaged);

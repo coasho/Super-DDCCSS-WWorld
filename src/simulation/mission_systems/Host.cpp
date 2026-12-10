@@ -1172,6 +1172,53 @@ std::vector<PayloadValue> Host::report(std::uint16_t payload) const {
     std::vector<PayloadValue> out;
     if (payload < models_.size() && models_[payload]) models_[payload]->report(out);
     if (payload < radars_.size() && radars_[payload]) radars_[payload]->payloadReport(out);
+    if (payload < payloads_.size() && payloads_[payload].family == Family::StoreStation) {
+        std::size_t total = 0;
+        std::size_t available = 0;
+        std::size_t releasing = 0;
+        std::size_t released = 0;
+        std::size_t jettisoned = 0;
+        std::size_t lost = 0;
+        double carriedMassKg = 0.0;
+        for (const auto& s : stores_) {
+            if (s.payload != payload) continue;
+            ++total;
+            switch (s.status) {
+            case StoreStatus::Loaded:
+            case StoreStatus::PoweringUp:
+            case StoreStatus::Ready:
+                ++available;
+                carriedMassKg += massOf(s);
+                break;
+            case StoreStatus::PoweringDown:
+                carriedMassKg += massOf(s);
+                break;
+            case StoreStatus::Releasing:
+                ++releasing;
+                carriedMassKg += massOf(s);
+                break;
+            case StoreStatus::Released:
+                ++released;
+                break;
+            case StoreStatus::Jettisoned:
+                ++jettisoned;
+                break;
+            case StoreStatus::Lost:
+                ++lost;
+                break;
+            }
+        }
+        const std::size_t stationCount =
+            (payload < cards_.size() && cards_[payload]) ? cards_[payload]->stations.size() : 0;
+        out.push_back({"station_count", static_cast<double>(stationCount), "1"});
+        out.push_back({"stores_total", static_cast<double>(total), "1"});
+        out.push_back({"stores_available", static_cast<double>(available), "1"});
+        out.push_back({"stores_releasing", static_cast<double>(releasing), "1"});
+        out.push_back({"stores_released", static_cast<double>(released), "1"});
+        out.push_back({"stores_jettisoned", static_cast<double>(jettisoned), "1"});
+        out.push_back({"stores_lost", static_cast<double>(lost), "1"});
+        out.push_back({"carried_mass_kg", carriedMassKg, "kg"});
+    }
     return out;
 }
 

@@ -237,6 +237,8 @@ def stage_online_package(stage_dir: Path, *, version: str, release_id: str, buil
     runner_dst = stage_dir / "tools" / "arena"
     runner_dst.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "tools" / "arena" / "scenario_runner.py", runner_dst / "scenario_runner.py")
+    if (ROOT / "tools" / "arena" / "run_arena_benchmark.py").is_file():
+        shutil.copy2(ROOT / "tools" / "arena" / "run_arena_benchmark.py", runner_dst / "run_arena_benchmark.py")
 
     py_sdk_dst = stage_dir / "python" / "fsim"
     copy_tree_filtered(ROOT / "python" / "fsim", py_sdk_dst,
