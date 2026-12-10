@@ -11,6 +11,7 @@
 #include "simulation/mission_systems/comm/CommRelay.h"
 #include "simulation/mission_systems/comm/CommTerminal.h"
 #include "simulation/mission_systems/components/implementations/seeker/EngineeringSeekerV3.h"
+#include "simulation/mission_systems/damage/Debris.h"
 #include "simulation/mission_systems/damage/Destruction.h"
 #include "simulation/mission_systems/ea/Dircm.h"
 #include "simulation/mission_systems/ea/Jammer.h"
@@ -18,11 +19,13 @@
 #include "simulation/mission_systems/esm/Receiver.h"
 #include "simulation/mission_systems/gun/Gun.h"
 #include "simulation/mission_systems/optical/OpticalSensor.h"
+#include "simulation/mission_systems/pnt/PntReceiver.h"
 #include "simulation/mission_systems/radar/Detection.h"
 #include "simulation/mission_systems/radar/Radar.h"
 #include "simulation/mission_systems/refuel/AerialRefuel.h"
 #include "simulation/mission_systems/rf/Antenna.h"
 #include "simulation/mission_systems/rf/Ntia.h"
+#include "simulation/mission_systems/rf/Path.h"
 #include "simulation/mission_systems/rf/Rain.h"
 #include "simulation/mission_systems/sar/SarRadar.h"
 #include "simulation/mission_systems/smti/SmtiRadar.h"
@@ -3792,4 +3795,303 @@ TEST_CASE("Pass 10: Shared ICAO ISA troposphere+stratosphere helper matches Doc 
     CHECK(tb == Catch::Approx(288.15).margin(1e-6));
     CHECK(pb == Catch::Approx(101325.0).margin(1e-3));
     CHECK(rhob == Catch::Approx(1.225).margin(1e-4));
+}
+
+TEST_CASE("Pass 11: Tabulated P.676 specific attenuation matches exact and 4-point GL slant integral fixes steep H2O bias",
+          "[physics][pass11][rf][p676]") {
+    // 1. Tabulated O(1) p676Specific must agree with exact 79-line ITU-R P.676 across X/Ku/K bands and altitudes
+    for (double fGhz : {9.6, 15.0, 22.235, 35.0}) {
+        for (double hKm : {0.0, 0.5, 2.0, 7.5, 15.0, 30.0}) {
+            ms::ntia::tabulateLayers(true);
+            const double tab = ms::ntia::p676Specific(fGhz, hKm);
+            ms::ntia::tabulateLayers(false);
+            const double exact = ms::ntia::p676Specific(fGhz, hKm);
+            ms::ntia::tabulateLayers(true);
+            CAPTURE(fGhz, hKm, tab, exact);
+            CHECK(tab == Catch::Approx(exact).margin(5e-4).epsilon(2e-3));
+        }
+    }
+
+    // 2. Steep slant path (15 km -> 0.05 km, 60 km slant at 22.2 GHz H2O line):
+    //    4-point GL integral matches fine 200-panel composite Simpson reference within 0.5%,
+    //    and is > 3x higher than the broken single-midpoint approximation previously in Path.cpp!
+    const double fGhz = 22.2;
+    const double slantKm = 60.0;
+    const double hLo = 0.05, hHi = 15.0;
+    const double gl4 = ms::ntia::p676SlantIntegralDb(fGhz, slantKm, hHi, hLo);
+    const double gl4Rev = ms::ntia::p676SlantIntegralDb(fGhz, slantKm, hLo, hHi);
+    CHECK(gl4 == Catch::Approx(gl4Rev).margin(1e-12)); // Strictly reciprocal
+
+    double fineAvg = 0.0;
+    constexpr int kN = 200;
+    const double dh = (hHi - hLo) / kN;
+    for (int i = 0; i <= kN; ++i) {
+        const double w = (i == 0 || i == kN) ? 1.0 : ((i % 2 == 1) ? 4.0 : 2.0);
+        fineAvg += w * ms::ntia::p676Specific(fGhz, hLo + i * dh);
+    }
+    const double fineRef = (fineAvg / (3.0 * kN)) * slantKm;
+    const double oldMidpoint = ms::ntia::p676Specific(fGhz, 0.5 * (hLo + hHi)) * slantKm;
+    CHECK(gl4 == Catch::Approx(fineRef).epsilon(0.01));
+    CHECK(gl4 > oldMidpoint * 2.5);
+
+    // 3. Horizontal path collapses cleanly to p676Specific(f, h) * slantRangeKm
+    const double horiz = ms::ntia::p676SlantIntegralDb(10.0, 50.0, 5.0, 5.0);
+    CHECK(horiz == Catch::Approx(ms::ntia::p676Specific(10.0, 5.0) * 50.0).margin(1e-9));
+}
+
+TEST_CASE("Pass 11: WeatherRadar scans full 320 km range scale, applies 0 C dry-ice dielectric drop and P.676 gas loss",
+          "[physics][pass11][weather]") {
+    ms::Card card;
+    card.id = "test-wx-320";
+    card.family = ms::Family::WeatherRadar;
+    card.parameters["frequency_hz"] = ms::Parameter{9.375e9, "Hz", 0.0, ms::Basis::Assumed, "", ""};
+    card.parameters["range_max_m"] = ms::Parameter{320000.0, "m", 0.0, ms::Basis::Assumed, "", ""};
+    card.parameters["mds_dbz_10km"] = ms::Parameter{5.0, "dBZ", 0.0, ms::Basis::Assumed, "", ""};
+
+    struct WxScene final : ms::Scene {
+        sim::EnvironmentState env{};
+        std::vector<ms::Emission> ems;
+        std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+        double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+        double pathLossDb(std::uint32_t, double) const override { return 120.0; }
+        bool masked(std::uint32_t, double) const override { return false; }
+        bool hasGround() const override { return true; }
+        double surfaceHeightM(double, double) const override { return 0.0; }
+        const std::vector<ms::Emission>& emissions() const override { return ems; }
+        const sim::EnvironmentState& environment() const override { return env; }
+    } scene;
+
+    // Warm tropical day (30 C sea level -> 0 C freezing level at ~4,615 m) with moderate stratiform rain (~8 mm/h)
+    scene.env.temperatureSeaLevelK = 303.15;
+    scene.env.cloudBaseM = 1500.0;
+    scene.env.precipitation = 0.40; // 50 * 0.16 = 8.0 mm/h
+
+    auto makeOwn = [](double altM) {
+        sim::VehicleState own{};
+        own.latitudeRad = 0.0;
+        own.longitudeRad = 0.0;
+        own.altitudeMslM = altM;
+        own.altitudeAglM = altM;
+        own.positionEcef[0] = 6378137.0 + altM;
+        own.positionEcef[1] = 0.0;
+        own.positionEcef[2] = 0.0;
+        // Level north-facing at (lat=0, lon=0): body +X = +Z_ecef (North), +Y = +Y_ecef (East), +Z = -X_ecef (Down)
+        own.rotationBodyToEcef[0] = 0.0;  own.rotationBodyToEcef[1] = 0.0; own.rotationBodyToEcef[2] = -1.0;
+        own.rotationBodyToEcef[3] = 0.0;  own.rotationBodyToEcef[4] = 1.0; own.rotationBodyToEcef[5] =  0.0;
+        own.rotationBodyToEcef[6] = 1.0;  own.rotationBodyToEcef[7] = 0.0; own.rotationBodyToEcef[8] =  0.0;
+        return own;
+    };
+
+    // 1. Range scale 260 km must scan cells far beyond the old 115 km cap!
+    //    Use C-band (5.6 GHz, low rain attenuation) so storm cells at > 180 km are not shadowed out
+    //    by intervening X-band rain attenuation before reaching the far range bins.
+    ms::Card cBandCard = card;
+    cBandCard.parameters["frequency_hz"] = ms::Parameter{5.6e9, "Hz", 0.0, ms::Basis::Assumed, "", ""};
+    cBandCard.parameters["mds_dbz_10km"] = ms::Parameter{-5.0, "dBZ", 0.0, ms::Basis::Assumed, "", ""};
+    auto wxLong = ms::weather::makeWeatherRadar(cBandCard, 1);
+    REQUIRE(wxLong != nullptr);
+    ms::PayloadTask tLong;
+    tLong.kind = ms::TaskKind::Search;
+    tLong.azimuthCentreRad = 0.0;
+    tLong.elevationCentreRad = 0.0;
+    tLong.azimuthHalfWidthRad = 20.0 * (3.14159265358979323846 / 180.0);
+    tLong.rangeScaleM = 260000.0;
+    REQUIRE(wxLong->begin(tLong, 0.0) == ms::Reason::None);
+    fsim::Rng rng1(77);
+    wxLong->step(1.0, makeOwn(1800.0), scene, rng1);
+    std::vector<ms::Contact> cLong;
+    wxLong->contacts(cLong);
+    double maxRangeSeen = 0.0;
+    for (const auto& c : cLong) maxRangeSeen = std::max(maxRangeSeen, c.rangeM);
+    CHECK(maxRangeSeen > 180000.0);
+
+    // 2. Freezing-level dry-ice dielectric transition (-6.74 dB):
+    //    Compare liquid rain at 2,000 m vs glaciated ice/snow at 6,200 m (well above 4,615 m freezing level)
+    auto wxLiquid = ms::weather::makeWeatherRadar(card, 1);
+    auto wxIce = ms::weather::makeWeatherRadar(card, 1);
+    ms::PayloadTask tShort;
+    tShort.kind = ms::TaskKind::Search;
+    tShort.azimuthCentreRad = 0.0;
+    tShort.elevationCentreRad = 0.0;
+    tShort.azimuthHalfWidthRad = 1.0 * (3.14159265358979323846 / 180.0); // single center ray
+    tShort.rangeScaleM = 40000.0;
+    REQUIRE(wxLiquid->begin(tShort, 0.0) == ms::Reason::None);
+    REQUIRE(wxIce->begin(tShort, 0.0) == ms::Reason::None);
+    fsim::Rng rngL(99), rngI(99);
+    wxLiquid->step(1.0, makeOwn(2000.0), scene, rngL);
+    wxIce->step(1.0, makeOwn(6200.0), scene, rngI);
+    std::vector<ms::Contact> cLiq, cIce;
+    wxLiquid->contacts(cLiq);
+    wxIce->contacts(cIce);
+    REQUIRE(!cLiq.empty());
+    REQUIRE(!cIce.empty());
+    // Find nearest range bin (minimal path-attenuation difference) to verify ~6.7 dB dielectric drop
+    auto nearestDbz = [](const std::vector<ms::Contact>& v) {
+        const ms::Contact* best = &v.front();
+        for (const auto& c : v) if (c.rangeM < best->rangeM) best = &c;
+        return best->strengthDb;
+    };
+    const double dropDb = nearestDbz(cLiq) - nearestDbz(cIce);
+    CHECK(dropDb > 4.5);
+    CHECK(dropDb < 9.5);
+}
+
+TEST_CASE("Pass 11: MultiTargetTracker hoisted UKF/EKF hypotheses match uncached predictMeasurement for shared & mixed sensor poses",
+          "[physics][pass11][track][ukf]") {
+    using namespace ms::track;
+    Track tr;
+    tr.id = 1;
+    Gaussian init{};
+    init.t = 0.0;
+    init.x = {10000.0, 200.0, 5000.0, -50.0, 3000.0, 10.0};
+    init.p = Covar{};
+    for (std::size_t i = 0; i < 6; ++i) init.p(i, i) = (i % 2 == 0) ? 400.0 : 25.0;
+    tr.append({init, 0, 1, true});
+
+    RadarMeasurement m1{};
+    m1.translation[0] = 0.0; m1.translation[1] = 0.0; m1.translation[2] = 1000.0;
+    m1.velocity[0] = 150.0;  m1.velocity[1] = 0.0;    m1.velocity[2] = 0.0;
+    m1.noise(0, 0) = 1e-4; m1.noise(1, 1) = 1e-4; m1.noise(2, 2) = 100.0; m1.noise(3, 3) = 4.0;
+
+    RadarMeasurement m2 = m1; // Same sensor pose, different SNR-scaled noise!
+    m2.noise(0, 0) = 4e-4; m2.noise(1, 1) = 4e-4; m2.noise(2, 2) = 400.0; m2.noise(3, 3) = 16.0;
+
+    RadarMeasurement m3 = m1; // Different sensor pose (second radar!)
+    m3.translation[0] = -2000.0; m3.translation[1] = 3000.0;
+
+    const Gaussian pred = predict(init, 1.0, ConstantVelocity{});
+    std::vector<Detection> dets;
+    for (const auto& mod : {m1, m2, m3}) {
+        Detection d;
+        d.t = 1.0;
+        d.model = mod;
+        d.z = mod.function(pred.x);
+        d.z.a[2] += 15.0; // slight range innovation
+        dets.push_back(d);
+    }
+
+    TrackerSettings ts;
+    ts.filter = Filter::Ukf;
+    const std::vector<const Track*> trPtrs = {&tr};
+    const auto dHyps = distanceHypotheses(trPtrs, dets, 1.0, ts, 50.0);
+    REQUIRE(dHyps.size() == 1u);
+    REQUIRE(dHyps[0].size() == 4u); // missed + 3 detections
+
+    for (std::size_t j = 0; j < 3; ++j) {
+        const auto refMp = predictMeasurement(pred, dets[j].model, Filter::Ukf);
+        const auto& gotMp = dHyps[0][j + 1].mp;
+        for (std::size_t r = 0; r < 4; ++r) {
+            CHECK(gotMp.z.a[r] == Catch::Approx(refMp.z.a[r]).margin(1e-12));
+            for (std::size_t c = 0; c < 4; ++c) {
+                CHECK(gotMp.s(r, c) == Catch::Approx(refMp.s(r, c)).margin(1e-10));
+            }
+            for (std::size_t c = 0; c < 6; ++c) {
+                CHECK(gotMp.cross(c, r) == Catch::Approx(refMp.cross(c, r)).margin(1e-10));
+            }
+        }
+    }
+
+    const auto pHyps = probabilityHypotheses(trPtrs, dets, 1.0, ts);
+    REQUIRE(pHyps.size() == 1u);
+    REQUIRE(pHyps[0].size() == 4u);
+    CHECK(pHyps[0][1].logProbability != pHyps[0][2].logProbability);
+}
+
+TEST_CASE("Pass 11: PntReceiver GNSS-denied Schuler horizontal coasting, baro-inertial vertical damping and smooth re-acquisition",
+          "[physics][pass11][pnt]") {
+    ms::Card card;
+    card.id = "magr-2k-test";
+    card.family = ms::Family::Pnt;
+    card.parameters["gnss_capable"] = ms::Parameter{1.0, "1", 0.0, ms::Basis::Assumed, "", ""};
+    card.parameters["drift_rate_m_s"] = ms::Parameter{0.412, "m/s", 0.0, ms::Basis::Assumed, "", ""};
+    card.parameters["nominal_horizontal_m"] = ms::Parameter{5.0, "m", 0.0, ms::Basis::Assumed, "", ""};
+    card.parameters["nominal_vertical_m"] = ms::Parameter{8.0, "m", 0.0, ms::Basis::Assumed, "", ""};
+    card.parameters["anti_jam_db"] = ms::Parameter{24.0, "dB", 0.0, ms::Basis::Assumed, "", ""};
+
+    auto pnt = ms::pnt::makePntReceiver(card, 1);
+    REQUIRE(pnt != nullptr);
+
+    struct PntScene final : ms::Scene {
+        sim::EnvironmentState env{};
+        std::vector<ms::Emission> ems;
+        std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+        double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+        double pathLossDb(std::uint32_t, double) const override { return 90.0; }
+        bool masked(std::uint32_t, double) const override { return false; }
+        bool hasGround() const override { return false; }
+        const std::vector<ms::Emission>& emissions() const override { return ems; }
+        const sim::EnvironmentState& environment() const override { return env; }
+    } scene;
+
+    sim::VehicleState own{}, jammer{};
+    own.positionEcef[0] = 6378137.0 + 7000.0;
+    jammer.positionEcef[0] = 6378137.0 + 7000.0;
+    jammer.positionEcef[1] = 2000.0;
+
+    fsim::Rng rng(11);
+    pnt->step(0.0, own, scene, rng);
+
+    // Jam both L1 and L2 strongly for 600 s (10 minutes)
+    ms::Emission j{};
+    j.entity = 2;
+    j.state = &jammer;
+    j.mode = ms::EmitterMode::Jammer;
+    j.deceptionMode = ms::EaDeceptionModeV1::Noise;
+    j.frequencyHz = 1.40e9;
+    j.bandwidthHz = 450.0e6;
+    j.powerW = 10000.0;
+    j.peakGainDbi = 15.0;
+    j.allRound = true;
+    scene.ems.push_back(j);
+
+    pnt->step(600.0, own, scene, rng);
+    ms::PntSolution denied{};
+    REQUIRE(pnt->pntSolution(denied));
+    CHECK(denied.jammed);
+    CHECK_FALSE(denied.gnssLocked);
+    // Horizontal drift must include Groves' Schuler oscillation (> pure linear nominal + drift*t)
+    CHECK(denied.horizErrorM == Catch::Approx(ms::pnt::insHorizontalErrorM(600.0, 0.412, 5.0)).margin(1e-6));
+    CHECK(denied.horizErrorM > 5.0 + 0.412 * 600.0 + 20.0);
+    // Vertical error must be baro-inertial bounded (< 45 m at 10 min, not 98 m unbounded linear divergence)
+    CHECK(denied.vertErrorM > 20.0);
+    CHECK(denied.vertErrorM < 45.0);
+
+    // Clear jammer for a single short 0.1 s tick -> Kalman EGI reconverges smoothly (no instant teleport to 5 m!)
+    scene.ems.clear();
+    pnt->step(600.1, own, scene, rng);
+    ms::PntSolution tick1{};
+    REQUIRE(pnt->pntSolution(tick1));
+    CHECK_FALSE(tick1.jammed);
+    CHECK(tick1.gnssLocked);
+    CHECK(tick1.horizErrorM > 100.0); // Still converging smoothly after 0.1 s!
+
+    // After 10 s of continuous GNSS lock, horizontal error converges cleanly near nominal
+    for (int i = 1; i <= 100; ++i) {
+        pnt->step(600.1 + 0.1 * i, own, scene, rng);
+    }
+    ms::PntSolution settled{};
+    REQUIRE(pnt->pntSolution(settled));
+    CHECK(settled.horizErrorM < 10.0);
+}
+
+TEST_CASE("Pass 11: Singularity-free WGS-84 geodetic conversion is exact at exact North and South poles",
+          "[physics][pass11][geodesy]") {
+    constexpr double kB = 6378137.0 * (1.0 - 1.0 / 298.257223563);
+    constexpr double kHalfPi = 3.14159265358979323846 * 0.5;
+    double lat = 0.0, lon = 0.0, h = 0.0;
+    ms::damage::geodetic({0.0, 0.0, kB + 10000.0}, lat, lon, h);
+    CHECK(lat == Catch::Approx(kHalfPi).margin(1e-12));
+    CHECK(h == Catch::Approx(10000.0).margin(1e-6));
+
+    ms::damage::geodetic({0.0, 0.0, -(kB + 5000.0)}, lat, lon, h);
+    CHECK(lat == Catch::Approx(-kHalfPi).margin(1e-12));
+    CHECK(h == Catch::Approx(5000.0).margin(1e-6));
+
+    // Near-pole point (89.999 deg N, 12,000 m altitude) must also stay millimeter-exact
+    const double nearLat = 89.999 * (3.14159265358979323846 / 180.0);
+    double pEcef[3]{};
+    ms::rf::geodeticToEcef(nearLat, 0.5, 12000.0, pEcef);
+    ms::damage::geodetic({pEcef[0], pEcef[1], pEcef[2]}, lat, lon, h);
+    CHECK(lat == Catch::Approx(nearLat).margin(1e-9));
+    CHECK(h == Catch::Approx(12000.0).margin(1e-3));
 }

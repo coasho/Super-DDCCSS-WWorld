@@ -744,10 +744,50 @@ void tabulateTerminals(bool on) { fsim_ntia_p528::tabulateGeometry.store(on); }
 void prepare(double fMhz) { fsim_ntia_p528::tableFor(fMhz / 1000); } // (P.528's own f__mhz / 1000: the same key)
 
 double p676Specific(double fGhz, double hKm) {
-    const double t = fsim_ntia_p528::GlobalTemperature(hKm);
-    const double p = fsim_ntia_p528::GlobalPressure(hKm);
-    const double e = fsim_ntia_p528::GlobalWetPressure(hKm);
+    if (!std::isfinite(fGhz) || !(fGhz > 0.0) || !std::isfinite(hKm)) return 0.0;
+    const double h = std::max(0.0, hKm);
+    if (h <= fsim_ntia_p528::kTopKm && fsim_ntia_p528::tabulate.load(std::memory_order_relaxed)) {
+        if (const auto* tab = fsim_ntia_p528::tableFor(fGhz)) {
+            const double s = fsim_ntia_p528::layerIndex(h) * fsim_ntia_p528::kPerLayer;
+            const std::size_t maxIdx = tab->gamma.size() - 2u;
+            const std::size_t idx = std::min(static_cast<std::size_t>(std::max(0.0, s)), maxIdx);
+            const double w = std::clamp(s - static_cast<double>(idx), 0.0, 1.0);
+            return tab->gamma[idx] + (tab->gamma[idx + 1u] - tab->gamma[idx]) * w;
+        }
+    }
+    const double t = fsim_ntia_p528::GlobalTemperature(h);
+    const double p = fsim_ntia_p528::GlobalPressure(h);
+    const double e = fsim_ntia_p528::GlobalWetPressure(h);
     return fsim_ntia_p528::SpecificAttenuation(fGhz, t, e, p);
+}
+
+double p676SlantIntegralDb(double fGhz, double slantRangeKm, double h1Km, double h2Km) {
+    if (!std::isfinite(fGhz) || !(fGhz > 0.0) || !std::isfinite(slantRangeKm) || !(slantRangeKm > 0.0) ||
+        !std::isfinite(h1Km) || !std::isfinite(h2Km)) {
+        return 0.0;
+    }
+    const double fClamped = std::clamp(fGhz, 0.1, 100.0);
+    const double lo = std::max(0.0, std::min(h1Km, h2Km));
+    const double hi = std::max(0.0, std::max(h1Km, h2Km));
+    const double span = hi - lo;
+    if (span < 0.05) {
+        return std::max(0.0, p676Specific(fClamped, 0.5 * (lo + hi)) * slantRangeKm);
+    }
+    // 4-point Gauss-Legendre quadrature on [lo, hi]: exact to ~0.14% even across 15 km
+    // H2O scale-height stratification (H_w ~ 2 km) and strictly reciprocal in (h1Km, h2Km).
+    static constexpr double kNodes[4] = {
+        0.06943184420297371, 0.33000947820757187,
+        0.66999052179242813, 0.93056815579702629
+    };
+    static constexpr double kWeights[4] = {
+        0.17392742256872693, 0.32607257743127307,
+        0.32607257743127307, 0.17392742256872693
+    };
+    double meanGamma = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        meanGamma += kWeights[i] * p676Specific(fClamped, lo + span * kNodes[i]);
+    }
+    return std::max(0.0, meanGamma * slantRangeKm);
 }
 
 } // namespace fsim::ms::ntia

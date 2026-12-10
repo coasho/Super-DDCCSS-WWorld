@@ -394,7 +394,7 @@ PathResult computePathCore(const Terminal& a, const Terminal& b, const PathOptio
                               o.conductivity, 0x0 /* single message */, o.timePercent, 50.0, 50.0, itm);
         r.viaItm = true;
         r.mode = static_cast<PathMode>(std::clamp(itm.mode, 1, 3));
-        r.gasDb = ntia::p676Specific(o.frequencyHz / 1e9, (a.heightM + b.heightM) / 2000.0) * slant / 1000.0;
+        r.gasDb = ntia::p676SlantIntegralDb(o.frequencyHz / 1e9, slant / 1000.0, a.heightM / 1000.0, b.heightM / 1000.0);
         r.basicDb = itm.lossDb + r.gasDb;
     } else {
         // P.528: the lower terminal first
@@ -407,7 +407,7 @@ PathResult computePathCore(const Terminal& a, const Terminal& b, const PathOptio
             r.basicDb = p.lossDb;
             r.gasDb = p.gasDb;
         } else { // (outside P.528's inputs: free space and the gases)
-            r.gasDb = ntia::p676Specific(o.frequencyHz / 1e9, (a.heightM + b.heightM) / 2000.0) * slant / 1000.0;
+            r.gasDb = ntia::p676SlantIntegralDb(o.frequencyHz / 1e9, slant / 1000.0, a.heightM / 1000.0, b.heightM / 1000.0);
             r.basicDb = r.freeSpaceDb + r.gasDb;
         }
         // The terrain's excess over the smooth earth: delta-Bullington (P.526-15 4.5.4)

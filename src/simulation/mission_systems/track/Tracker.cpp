@@ -43,6 +43,16 @@ double squaredMahalanobis(const Meas& d, const MeasCovar& s) noexcept {
     return (transpose(d) * inv * d).a[0];
 }
 
+bool sameSensorPose(const RadarMeasurement& a, const RadarMeasurement& b) noexcept {
+    for (int i = 0; i < 3; ++i) {
+        if (a.translation[i] != b.translation[i] || a.velocity[i] != b.velocity[i]) return false;
+    }
+    for (std::size_t i = 0; i < 9; ++i) {
+        if (a.rotation.a[i] != b.rotation.a[i]) return false;
+    }
+    return true;
+}
+
 int find(std::vector<int>& parent, int i) {
     while (parent[static_cast<std::size_t>(i)] != i) i = parent[static_cast<std::size_t>(i)] = parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(i)])];
     return i;
@@ -100,11 +110,20 @@ std::vector<std::vector<Hypothesis>> distanceHypotheses(const std::vector<const 
         missed.prediction = prediction;
         missed.distance = missedDistance;
         out[k].push_back(missed);
+        // Hoist the sensor-pose-dependent UKF/EKF prior transform once per shared sensor pose
+        // across all detections in a dwell, eliminating O(T * D) redundant 6-D Cholesky + 13-sigma-point transforms.
+        const RadarMeasurement* cachedModel = nullptr;
+        MeasurementPrediction cachedPrior{};
         for (std::size_t j = 0; j < detections.size(); ++j) {
+            if (!cachedModel || !sameSensorPose(*cachedModel, detections[j].model)) {
+                cachedModel = &detections[j].model;
+                cachedPrior = predictMeasurementPrior(prediction, *cachedModel, s.filter);
+            }
             Hypothesis h;
             h.detection = static_cast<int>(j);
             h.prediction = prediction;
-            h.mp = predictMeasurement(prediction, detections[j].model, s.filter);
+            h.mp = cachedPrior;
+            h.mp.s = h.mp.s + detections[j].model.noise;
             h.distance = std::sqrt(squaredMahalanobis(RadarMeasurement::difference(detections[j].z, h.mp.z), h.mp.s));
             if (h.distance < missedDistance) out[k].push_back(h);
         }
@@ -124,11 +143,18 @@ std::vector<std::vector<Hypothesis>> probabilityHypotheses(const std::vector<con
         missed.logProbability = std::log(1.0 - s.pd * s.pg);
         out[k].push_back(missed);
         int validated = 0;
+        const RadarMeasurement* cachedModel = nullptr;
+        MeasurementPrediction cachedPrior{};
         for (std::size_t j = 0; j < detections.size(); ++j) {
+            if (!cachedModel || !sameSensorPose(*cachedModel, detections[j].model)) {
+                cachedModel = &detections[j].model;
+                cachedPrior = predictMeasurementPrior(prediction, *cachedModel, s.filter);
+            }
             Hypothesis h;
             h.detection = static_cast<int>(j);
             h.prediction = prediction;
-            h.mp = predictMeasurement(prediction, detections[j].model, s.filter);
+            h.mp = cachedPrior;
+            h.mp.s = h.mp.s + detections[j].model.noise;
             const double d2 = squaredMahalanobis(RadarMeasurement::difference(detections[j].z, h.mp.z), h.mp.s);
             if (!(d2 <= gate)) continue; // (gated out: Stone Soup's include_all off)
             ++validated;

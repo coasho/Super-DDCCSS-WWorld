@@ -1,5 +1,6 @@
 #include "simulation/mission_systems/weather/WeatherRadar.h"
 #include "simulation/mission_systems/ea/Jammer.h"
+#include "simulation/mission_systems/rf/Ntia.h"
 #include "simulation/mission_systems/rf/Rain.h"
 
 #include <algorithm>
@@ -29,7 +30,9 @@ void ecefToGeodetic(const double p[3], double& latRad, double& lonRad, double& h
     }
     latRad = lat;
     lonRad = std::atan2(p[1], p[0]);
-    heightM = horiz / std::max(std::cos(lat), 1e-9) - n;
+    const double sl = std::sin(lat), cl = std::cos(lat);
+    n = a / std::sqrt(1.0 - e2 * sl * sl);
+    heightM = horiz * cl + (p[2] + e2 * n * sl) * sl - n;
 }
 
 /// Deterministic geographically anchored 2-D mesoscale convective/stratiform modulation field
@@ -158,8 +161,26 @@ public:
         if (!(lastRainRateMmH_ > 0.05)) return;
 
         const double rainTopM = (std::isfinite(env.cloudBaseM) ? env.cloudBaseM : 2000.0) + 5500.0;
-        const double cellDepthM = std::clamp(rangeScaleM_ / 12.0, 5000.0, 10000.0);
-        const int cellCount = std::min(12, std::max(1, static_cast<int>(rangeScaleM_ / cellDepthM)));
+        // 0 C freezing level (ICAO ISA 6.5 K/km lapse anchored to live sea-level temperature) for
+        // Doviak & Zrnic liquid-water (|K_w|^2 = 0.93) -> dry-ice (|K_i|^2 = 0.197, -6.74 dB) transition.
+        const double seaTempK = (std::isfinite(env.temperatureSeaLevelK) && env.temperatureSeaLevelK > 180.0 &&
+                                 env.temperatureSeaLevelK < 340.0)
+                                    ? env.temperatureSeaLevelK
+                                    : 288.15;
+        const double freezeLevelM = std::max(0.0, (seaTempK - 273.15) / 0.0065);
+        // Deep convective updrafts carry supercooled liquid above 0 C to the -10..-15 C glaciation zone;
+        // lighter stratiform rain glaciates rapidly just above the 0 C isotherm.
+        const bool convective = lastRainRateMmH_ >= 10.0;
+        const double glacBotM = freezeLevelM + (convective ? 500.0 : 0.0);
+        const double glacTopM = freezeLevelM + (convective ? 2500.0 : 1000.0);
+        constexpr double kIceDielectricDropDb = -6.740; // 10*log10(0.197 / 0.93), Gunn & East / Doviak & Zrnic
+        const double fGhz = std::clamp(frequencyHz_ * 1e-9, 0.1, 100.0);
+        const double ownAltKm = std::max(0.0, own.altitudeMslM) * 1e-3;
+
+        // Span the entire commanded rangeScaleM_ (up to 320 km) at <= 10 km range-bin resolution
+        // without silently truncating beyond 115 km.
+        const int cellCount = std::clamp(static_cast<int>(std::ceil(rangeScaleM_ / 10000.0)), 6, 32);
+        const double cellDepthM = rangeScaleM_ / static_cast<double>(cellCount);
 
         // 2-D azimuth x slant-range sector scan (always centered on azCentreRad_, up to 7 azimuth rays)
         const int azRayCount = (azHalfRad_ > 8.0 * kDeg) ? 7 : ((azHalfRad_ > 2.0 * kDeg) ? 3 : 1);
@@ -216,12 +237,19 @@ public:
                 const double localRainMmH = lastRainRateMmH_ * spatialConvectiveModulation(lat, lon);
                 if (!(localRainMmH > 0.05)) continue;
 
-                const double trueDbz = marshallPalmerDbz(localRainMmH);
-                const double specAttenDbKm = rainSpecificAttenuationDbKm(localRainMmH, frequencyHz_);
-                const double midAttenDb = cumTwoWayAttenDb + specAttenDbKm * (cellDepthM * 1e-3);
+                // Smooth liquid-to-dry-ice hydrometeor phase transition above the freezing level:
+                // liquidFraction = 1 below glacBotM, 0 above glacTopM.
+                const double liqFrac = std::clamp((glacTopM - beamHeightM) / std::max(glacTopM - glacBotM, 100.0), 0.0, 1.0);
+                const double trueDbz = marshallPalmerDbz(localRainMmH) + (1.0 - liqFrac) * kIceDielectricDropDb;
+                // Dry ice/snow exhibits ~5% of liquid rain X-band specific attenuation (Gunn & East / Battan).
+                const double specAttenDbKm = rainSpecificAttenuationDbKm(localRainMmH, frequencyHz_) * (0.05 + 0.95 * liqFrac);
+                const double midRainAttenDb = cumTwoWayAttenDb + specAttenDbKm * (cellDepthM * 1e-3);
                 cumTwoWayAttenDb += 2.0 * specAttenDbKm * (cellDepthM * 1e-3);
+                const double twoWayGasDb = 2.0 * ntia::p676SlantIntegralDb(
+                                                     fGhz, rangeM * 1e-3, ownAltKm, std::max(0.0, beamHeightM) * 1e-3);
+                const double totalTwoWayAttenDb = midRainAttenDb + twoWayGasDb;
 
-                const double measDbz = trueDbz - midAttenDb + 0.5 * rng.normal();
+                const double measDbz = trueDbz - totalTwoWayAttenDb + 0.5 * rng.normal();
                 // Probert-Jones (1962) R^2 beam-filled minimum detectable reflectivity raised by in-band X-band jamming
                 const double mdsDbz = mdsDbzAt10Km_ + 20.0 * std::log10(std::max(rangeM, 1000.0) / 10000.0) + lastJamDegDb_;
                 if (measDbz < mdsDbz) continue;
@@ -244,7 +272,7 @@ public:
                 contacts_.push_back(c);
 
                 lastMaxDbz_ = std::max(lastMaxDbz_, measDbz);
-                lastAttenDb_ = std::max(lastAttenDb_, midAttenDb);
+                lastAttenDb_ = std::max(lastAttenDb_, totalTwoWayAttenDb);
             }
         }
         // Order contacts strongest reflectivity first so cockpit/test consumers see primary convective cores first

@@ -145,13 +145,17 @@ double maxAfterburner(const sim::VehicleState& s) noexcept {
     return best;
 }
 ms::rf::Terminal terminal(V p) {
+    constexpr double kA = 6378137.0, kE2 = 0.00669437999014;
     const double horizontal=std::hypot(p.x,p.y);
-    double latitude=std::atan2(p.z,horizontal*(1-.00669437999014)), n=6378137;
+    double latitude=std::atan2(p.z,horizontal*(1.0-kE2)), n=kA;
     for(int k=0;k<5;++k) {
-        n=6378137/std::sqrt(1-.00669437999014*std::sin(latitude)*std::sin(latitude));
-        latitude=std::atan2(p.z+.00669437999014*n*std::sin(latitude),horizontal);
+        const double sl=std::sin(latitude);
+        n=kA/std::sqrt(1.0-kE2*sl*sl);
+        latitude=std::atan2(p.z+kE2*n*sl,horizontal);
     }
-    return {latitude,std::atan2(p.y,p.x),horizontal/std::max(std::cos(latitude),1e-9)-n};
+    const double sl=std::sin(latitude), cl=std::cos(latitude);
+    n=kA/std::sqrt(1.0-kE2*sl*sl);
+    return {latitude,std::atan2(p.y,p.x),horizontal*cl+(p.z+kE2*n*sl)*sl-n};
 }
 bool opticalClear(V from,V to,const sim::GroundProvider* ground) {
     if(!ground)return false;

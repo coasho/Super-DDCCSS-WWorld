@@ -8,8 +8,8 @@ void geodetic(const V3& p, double& lat, double& lon, double& h) noexcept {
     lon = std::atan2(p.y, p.x);
     const double th = std::atan2(p.z * a, r * b);
     lat = std::atan2(p.z + ep2 * b * std::pow(std::sin(th), 3), r - e2 * a * std::pow(std::cos(th), 3));
-    const double sl = std::sin(lat), N = a / std::sqrt(1.0 - e2 * sl * sl);
-    h = std::abs(std::cos(lat)) > 1e-9 ? r / std::cos(lat) - N : std::abs(p.z) - b;
+    const double sl = std::sin(lat), cl = std::cos(lat), N = a / std::sqrt(1.0 - e2 * sl * sl);
+    h = r * cl + (p.z + e2 * N * sl) * sl - N;
 }
 
 double standardDensity(double h) noexcept {

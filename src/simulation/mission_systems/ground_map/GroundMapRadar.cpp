@@ -19,19 +19,10 @@ constexpr double kLight = 299792458.0;
 constexpr double kBoltzmannT0 = 1.380649e-23 * 290.0;
 constexpr double kEffEarthRadiusM = (4.0 / 3.0) * 6371000.0; // Standard 4/3-Earth RF refractivity (Doviak & Zrnic / Barton)
 
-/// Two-way ITU-R P.676 atmospheric O2 + H2O gaseous attenuation along a slant path via 2-point Gauss-Legendre quadrature.
+/// Two-way ITU-R P.676 atmospheric O2 + H2O gaseous attenuation along a slant path via 4-point Gauss-Legendre quadrature.
 double twoWayGasAttenuationDb(double frequencyHz, double slantRangeM, double h1M, double h2M) noexcept {
     if (!(frequencyHz > 0.0) || !(slantRangeM > 0.0)) return 0.0;
-    const double fGhz = std::clamp(frequencyHz * 1e-9, 0.1, 100.0);
-    const double loKm = std::max(0.0, std::min(h1M, h2M)) * 1e-3;
-    const double hiKm = std::max(0.0, std::max(h1M, h2M)) * 1e-3;
-    const double midKm = 0.5 * (loKm + hiKm);
-    const double halfKm = 0.5 * (hiKm - loKm);
-    constexpr double kInvSqrt3 = 0.57735026918962576451;
-    const double g1 = ntia::p676Specific(fGhz, midKm - kInvSqrt3 * halfKm);
-    const double g2 = ntia::p676Specific(fGhz, midKm + kInvSqrt3 * halfKm);
-    const double avgDbKm = 0.5 * (std::max(0.0, g1) + std::max(0.0, g2));
-    return 2.0 * avgDbKm * (slantRangeM * 1e-3);
+    return 2.0 * ntia::p676SlantIntegralDb(frequencyHz * 1e-9, slantRangeM * 1e-3, h1M * 1e-3, h2M * 1e-3);
 }
 
 void ecefToGeodetic(const double p[3], double& latRad, double& lonRad, double& heightM) noexcept {
@@ -47,7 +38,9 @@ void ecefToGeodetic(const double p[3], double& latRad, double& lonRad, double& h
     }
     latRad = lat;
     lonRad = std::atan2(p[1], p[0]);
-    heightM = horiz / std::max(std::cos(lat), 1e-9) - n;
+    const double sl = std::sin(lat), cl = std::cos(lat);
+    n = a / std::sqrt(1.0 - e2 * sl * sl);
+    heightM = horiz * cl + (p[2] + e2 * n * sl) * sl - n;
 }
 
 class GroundMapRadar final : public Model {

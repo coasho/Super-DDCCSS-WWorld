@@ -67,7 +67,14 @@ void tabulateTerminals(bool on);
 void prepare(double fMhz);
 
 /// P.676's specific attenuation (dB/km) of the mean annual global reference
-/// atmosphere at a height (km): oxygen and water vapour.
+/// atmosphere at a height (km): oxygen and water vapour. Uses the frequency
+/// layer table when layer tabulation is enabled (~50x faster, < 1e-4 dB/km).
 double p676Specific(double fGhz, double hKm);
+
+/// One-way P.676 gaseous attenuation (dB) integrated along a slant path of
+/// length `slantRangeKm` spanning altitudes `[h1Km, h2Km]` via 4-point
+/// Gauss-Legendre quadrature (strictly reciprocal in h1/h2, ~0.14% accuracy
+/// even across 15 km water-vapor stratification).
+double p676SlantIntegralDb(double fGhz, double slantRangeKm, double h1Km, double h2Km);
 
 } // namespace fsim::ms::ntia

@@ -653,6 +653,11 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
     const double cosMaxOff = maxOffRad < kPi ? std::cos(maxOffRad) : -2.0;
     const double coarseRangeM = search_.rangeScaleM + 2000.0;
     const double coarseRangeSq = coarseRangeM * coarseRangeM;
+    const double dwell = dwellS_;
+    const double invLambda2_4Pi = (4.0 * kPi) / (lambda * lambda);
+    const double baseSnrDb = 10.0 * std::log10(spec_.averagePowerW) + 10.0 * std::log10(dwell) -
+                             kKT0DbW - spec_.noiseFigureDb - spec_.systemLossDb +
+                             spec_.classCalibrationDb + stareBoostDb - jamDegradationDb;
     for (std::size_t k = 0; k < n; ++k) {
         const sim::VehicleState& t = *states[k];
         const double rawDx = t.positionEcef[0] - own.positionEcef[0];
@@ -693,9 +698,7 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
         const bool inSidelobeBand = std::fabs(rate) < speed;                                 // the side lobes' band
         if (search_.mode == Mode::VelocitySearch && (inSidelobeBand || rate > 0.0)) continue; // (high PRF: closing, clear of it)
         const double loss = scene.pathLossDb(ids[k], spec_.frequencyHz);
-        const double dwell = dwellS_;
-        double snr = 10.0 * std::log10(spec_.averagePowerW) + 2.0 * gain + 10.0 * std::log10(4.0 * kPi * sigma / (lambda * lambda)) - 2.0 * loss +
-                     10.0 * std::log10(dwell) - kKT0DbW - spec_.noiseFigureDb - spec_.systemLossDb + spec_.classCalibrationDb + stareBoostDb - jamDegradationDb;
+        double snr = baseSnrDb + 2.0 * gain + 10.0 * std::log10(invLambda2_4Pi * sigma) - 2.0 * loss;
         if (inSidelobeBand && search_.mode != Mode::VelocitySearch) snr -= spec_.sidelobeClutterDb;
         const double s = std::pow(10.0, snr / 10.0);
         const double pd = dwellPd(snr, fluctuationOf(fluct), search_.mode, pfa);
@@ -867,6 +870,10 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
     std::vector<signal::Echo> echoes;
     const double maxOffRad = 3.0 * std::max(bwAz, bwEl);
     const double cosMaxOff = maxOffRad < kPi ? std::cos(maxOffRad) : -2.0;
+    const double invLambda2_4Pi = (4.0 * kPi) / (lambda * lambda);
+    const double baseSnrDb = 10.0 * std::log10(spec_.averagePowerW) + 10.0 * std::log10(dwellS_) -
+                             kKT0DbW - spec_.noiseFigureDb - spec_.systemLossDb +
+                             spec_.classCalibrationDb + stareBoostDb - jamDegradationDb;
     for (std::size_t k = 0; k < n; ++k) {
         const sim::VehicleState& t = *states[k];
         double vt[3];
@@ -897,8 +904,7 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
         const double sigma = scene.sigma(ids[k], spec_.frequencyHz, spec_.polarizationRad, fluct);
         if (!(sigma > 0.0)) continue;
         const double loss = scene.pathLossDb(ids[k], spec_.frequencyHz);
-        const double snr = 10.0 * std::log10(spec_.averagePowerW) + 2.0 * gain + 10.0 * std::log10(4.0 * kPi * sigma / (lambda * lambda)) - 2.0 * loss +
-                           10.0 * std::log10(dwellS_) - kKT0DbW - spec_.noiseFigureDb - spec_.systemLossDb + spec_.classCalibrationDb + stareBoostDb - jamDegradationDb;
+        const double snr = baseSnrDb + 2.0 * gain + 10.0 * std::log10(invLambda2_4Pi * sigma) - 2.0 * loss;
         signal::Echo e;
         e.rangeM = range;
         e.rangeRateMs = (vt[0] - vOwn[0]) * d[0] + (vt[1] - vOwn[1]) * d[1] + (vt[2] - vOwn[2]) * d[2];

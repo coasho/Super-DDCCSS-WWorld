@@ -93,17 +93,36 @@ public:
             jammed_ = true;
             gnssLocked_ = false;
             deniedS_ += dt;
-            horizErrorM_ = nominalHorizM_ + driftRateMs_ * deniedS_;
-            vertErrorM_ = nominalVertM_ + 0.15 * deniedS_;
-            velErrorMs_ = 0.2 + 0.01 * deniedS_;
+            // Free-inertial coasting under GNSS denial follows Groves' 84.4-min Schuler horizontal
+            // oscillation envelope + baro-inertial damped vertical channel (bounded against exponential
+            // vertical INS divergence by pressure-altimeter aiding).
+            horizErrorM_ = insHorizontalErrorM(deniedS_, driftRateMs_, nominalHorizM_);
+            vertErrorM_ = nominalVertM_ + 25.0 * (1.0 - std::exp(-deniedS_ / 180.0)) + 0.004 * deniedS_;
+            const double schulerVel =
+                0.35 * driftRateMs_ * std::fabs(std::sin(2.0 * kPi * deniedS_ / kSchulerPeriodS));
+            velErrorMs_ = 0.2 + schulerVel + 0.001 * deniedS_;
         } else {
             jammed_ = false;
             gnssLocked_ = true;
-            deniedS_ = 0.0;
             const double degrade = std::max(1.0, std::pow(10.0, std::max(0.0, 42.0 - cn0DbHz_) / 20.0));
-            horizErrorM_ = nominalHorizM_ * degrade;
-            vertErrorM_ = nominalVertM_ * degrade;
-            velErrorMs_ = 0.05 * degrade;
+            const double targetHoriz = nominalHorizM_ * degrade;
+            const double targetVert = nominalVertM_ * degrade;
+            const double targetVel = 0.05 * degrade;
+            // Smooth Kalman EGI reconvergence (~1.5 s time constant) prevents a single unjammed tick
+            // from instantaneously teleporting away minutes of accumulated INS drift.
+            if (deniedS_ > 0.0 && dt > 0.0) {
+                const double decay = std::exp(-dt / 1.5);
+                deniedS_ *= decay;
+                if (deniedS_ < 1e-3) deniedS_ = 0.0;
+                horizErrorM_ = targetHoriz + (horizErrorM_ - targetHoriz) * decay;
+                vertErrorM_ = targetVert + (vertErrorM_ - targetVert) * decay;
+                velErrorMs_ = targetVel + (velErrorMs_ - targetVel) * decay;
+            } else {
+                deniedS_ = 0.0;
+                horizErrorM_ = targetHoriz;
+                vertErrorM_ = targetVert;
+                velErrorMs_ = targetVel;
+            }
         }
     }
 

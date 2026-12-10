@@ -28,6 +28,9 @@ struct MeasurementPrediction {
 enum class Filter : unsigned char { Ekf, Ukf };
 
 Gaussian predict(const Gaussian& g, double t, const ConstantVelocity& model) noexcept;
+/// Predict measurement mean, cross-covariance, and prior innovation covariance S_prior (excluding m.noise),
+/// allowing multi-detection tracker association from a shared sensor pose to reuse a single UKF/EKF transform.
+MeasurementPrediction predictMeasurementPrior(const Gaussian& prediction, const RadarMeasurement& m, Filter f) noexcept;
 MeasurementPrediction predictMeasurement(const Gaussian& prediction, const RadarMeasurement& m, Filter f) noexcept;
 /// The Kalman update of a prediction by a measurement; false if S is singular.
 bool update(const Gaussian& prediction, const MeasurementPrediction& mp, const Meas& z, Gaussian& out) noexcept;

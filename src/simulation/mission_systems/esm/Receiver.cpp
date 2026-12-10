@@ -52,7 +52,9 @@ void ecefToGeodetic(const double p[3], double& latRad, double& lonRad, double& h
     }
     latRad = lat;
     lonRad = std::atan2(p[1], p[0]);
-    heightM = horiz / std::max(std::cos(lat), 1e-9) - n;
+    const double sl = std::sin(lat), cl = std::cos(lat);
+    n = a / std::sqrt(1.0 - e2 * sl * sl);
+    heightM = horiz * cl + (p[2] + e2 * n * sl) * sl - n;
 }
 
 bool invert3x3(const double m[3][3], double inv[3][3]) noexcept {

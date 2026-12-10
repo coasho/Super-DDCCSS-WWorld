@@ -25,13 +25,13 @@ double circularMean(const double* angles, const double* w, std::size_t n) noexce
 
 } // namespace
 
-MeasurementPrediction predictMeasurement(const Gaussian& g, const RadarMeasurement& m, Filter f) noexcept {
+MeasurementPrediction predictMeasurementPrior(const Gaussian& g, const RadarMeasurement& m, Filter f) noexcept {
     MeasurementPrediction mp;
     if (f == Filter::Ekf) {
         const Mat<4, 6> h = m.jacobian(g.x);
         mp.z = m.function(g.x);
         mp.cross = g.p * transpose(h);
-        mp.s = h * mp.cross + m.noise;
+        mp.s = h * mp.cross;
         return mp;
     }
     // the unscented transform: 2n + 1 sigma points (gauss2sigma), through the measurement function
@@ -66,7 +66,6 @@ MeasurementPrediction predictMeasurement(const Gaussian& g, const RadarMeasureme
         for (std::size_t i = 0; i < k; ++i) s += wm[i] * zs[i].a[d], ws += wm[i];
         mp.z.a[d] = s / ws;
     }
-    mp.s = m.noise;
     for (std::size_t i = 0; i < k; ++i) {
         const Meas dz = RadarMeasurement::difference(zs[i], mp.z);
         for (std::size_t r = 0; r < 4; ++r) {
@@ -74,6 +73,12 @@ MeasurementPrediction predictMeasurement(const Gaussian& g, const RadarMeasureme
             for (std::size_t q = 0; q < n; ++q) mp.cross(q, r) += wc[i] * (pts[i].a[q] - pts[0].a[q]) * dz.a[r];
         }
     }
+    return mp;
+}
+
+MeasurementPrediction predictMeasurement(const Gaussian& g, const RadarMeasurement& m, Filter f) noexcept {
+    MeasurementPrediction mp = predictMeasurementPrior(g, m, f);
+    mp.s = mp.s + m.noise;
     return mp;
 }
 
