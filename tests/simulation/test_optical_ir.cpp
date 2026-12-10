@@ -514,3 +514,93 @@ TEST_CASE("AAR-56 MLD blanks own-ship flares and departing own missiles while wa
     }
     CHECK(sawHostileWarning);
 }
+
+TEST_CASE("EO-DAS latches hostile missile threat across coast burnout and low-closure endgame until CPA passage",
+          "[sim-m06][optical][das][coast-warning]") {
+    std::vector<std::string> errors;
+    auto dasCard = fsim::ms::readCard(std::filesystem::path(FSIM_TEST_PAYLOAD_DIR) / "j20a-das.json", errors);
+    REQUIRE(errors.empty());
+    REQUIRE(dasCard != nullptr);
+    auto model = fsim::ms::optical::makeOpticalSensor(*dasCard, 1);
+    REQUIRE(model != nullptr);
+
+    struct SyntheticScene final : fsim::ms::Scene {
+        std::uint32_t ownId = 1;
+        std::uint32_t missileId = 2;
+        std::uint32_t missileLauncher = 9;
+        bool burning = true;
+        fsim::sim::VehicleState missileState{};
+        fsim::sim::EnvironmentState env{};
+        std::vector<fsim::ms::Emission> emptyEmissions;
+
+        std::size_t targets(std::uint32_t* ids, const fsim::sim::VehicleState** out, std::size_t max) const override {
+            if (max == 0) return 0;
+            ids[0] = missileId;
+            out[0] = &missileState;
+            return 1;
+        }
+        double sigma(std::uint32_t, double, double, double&) const override { return 0.05; }
+        double pathLossDb(std::uint32_t, double) const override { return 100.0; }
+        bool masked(std::uint32_t, double) const override { return false; }
+        const std::vector<fsim::ms::Emission>& emissions() const override { return emptyEmissions; }
+        fsim::ms::Role role(std::uint32_t id) const override {
+            return (id == missileId) ? fsim::ms::Role::Weapon : fsim::ms::Role::Aircraft;
+        }
+        std::uint32_t ownEntity() const override { return ownId; }
+        std::uint32_t launcher(std::uint32_t id) const override { return (id == missileId) ? missileLauncher : 0; }
+        bool weaponBurning(std::uint32_t id) const override { return (id == missileId) ? burning : false; }
+        const fsim::sim::EnvironmentState& environment() const override { return env; }
+    };
+
+    SyntheticScene scene;
+    scene.env.visibilityM = 50000.0;
+    scene.env.humidity = 0.2;
+    scene.env.cloudCover = 0.0;
+
+    fsim::sim::VehicleState own{};
+    own.positionEcef[0] = 6378137.0 + 9000.0;
+    own.altitudeMslM = 9000.0;
+    own.rotationBodyToEcef[0] = 1.0;
+    own.rotationBodyToEcef[4] = 1.0;
+    own.rotationBodyToEcef[8] = 1.0;
+    own.velocityBodyMs[1] = 320.0; // Flying +Y at 320 m/s
+
+    auto setMissile = [&](double eastOffsetM, double velYMs, double mach, bool isBurning) {
+        scene.burning = isBurning;
+        scene.missileState = own;
+        scene.missileState.positionEcef[1] = eastOffsetM;
+        scene.missileState.velocityBodyMs[1] = velYMs;
+        scene.missileState.mach = mach;
+    };
+
+    fsim::Rng rng(12345);
+    auto stepAndCheck = [&](double t) -> fsim::ms::Contact {
+        model->step(t, own, scene, rng);
+        std::vector<fsim::ms::Contact> list;
+        model->contacts(list);
+        REQUIRE(list.size() == 1);
+        return list.front();
+    };
+
+    // 1. Boost phase at 12 km ahead (+Y), closing strongly -> warning=true, latches threat
+    setMissile(12000.0, -700.0, 2.8, true);
+    auto cBoost = stepAndCheck(1.0);
+    CHECK(cBoost.warning);
+    CHECK(cBoost.strengthDb > 40.0);
+
+    // 2. Unpowered coast phase at 2 km, low-closure / endgame transient (rangeRate = +10 m/s) -> warning stays TRUE!
+    setMissile(2000.0, 330.0, 2.5, false);
+    auto cCoastTransient = stepAndCheck(2.0);
+    CHECK(cCoastTransient.warning);
+    CHECK(cCoastTransient.strengthDb > 40.0);
+
+    // 3. Unpowered coast phase closing slowly (rangeRate = -5 m/s) -> warning stays TRUE!
+    setMissile(1500.0, 315.0, 2.4, false);
+    auto cCoastSlow = stepAndCheck(3.0);
+    CHECK(cCoastSlow.warning);
+
+    // 4. Missile misses and decisively recedes past CPA (rangeRate = +60 m/s >= +35 m/s) -> warning clears!
+    setMissile(1800.0, 380.0, 2.2, false);
+    auto cReceding = stepAndCheck(4.0);
+    CHECK_FALSE(cReceding.warning);
+}

@@ -3930,17 +3930,18 @@ void ScenarioHubGui::recordPlan2Shell() const {
             const float popupY = topBarH + 3.0f * s;
 
             const float winBtnW = std::round(36.0f * s);
-            const float winGroupW = isFs ? (winBtnW * 2.0f) : 0.0f;
+            const float winGroupW = isFs ? (winBtnW * 3.0f) : 0.0f;
             const float osStartX = disp.x - winGroupW;
             float rightZoneStartX = osStartX;
 
-            // Borderless fullscreen has no native OS titlebar: draw Minimize | Close only.
-            // In windowed mode, Windows already draws native OS titlebar buttons.
+            // Borderless fullscreen has no native OS titlebar: draw Minimize | Windowed | Close.
+            // In windowed mode, Windows already draws native OS titlebar controls, and no top-right
+            // fullscreen button is shown.
             const ImU32 winHoverBg = srgbMix(16, 21, 30, 255, 255, 255, 0.09f);
             const ImU32 winActBg   = srgbMix(16, 21, 30, 255, 255, 255, 0.16f);
             if (isFs) {
-                for (int wi = 0; wi < 2; ++wi) {
-                    const bool isClose = (wi == 1);
+                for (int wi = 0; wi < 3; ++wi) {
+                    const bool isClose = (wi == 2);
                     const float bx = osStartX + static_cast<float>(wi) * winBtnW;
                     ImGui::SetCursorScreenPos(ImVec2(bx, 0.0f));
                     char wid[24];
@@ -3956,13 +3957,14 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         else if (hov) dl->AddRectFilled(ImVec2(bx, 0.0f), ImVec2(bx + winBtnW, topBarH - 1.0f), winHoverBg);
                     }
                     const ImU32 ic = (isClose && hov) ? colTextPri : (hov ? colTextPri : colTextSec);
-                    drawWinCaptionIcon(dl, bx + winBtnW * 0.5f, topBarH * 0.5f, 5.2f * s, isClose ? 2 : 0, isFs, ic, s);
+                    drawWinCaptionIcon(dl, bx + winBtnW * 0.5f, topBarH * 0.5f, 5.2f * s, wi, isFs, ic, s);
                     if (clicked) {
-                        if (!isClose) controls_->windowMinimizeRequested.store(true, std::memory_order_relaxed);
+                        if (wi == 0) controls_->windowMinimizeRequested.store(true, std::memory_order_relaxed);
+                        else if (wi == 1) controls_->windowToggleModeRequested.store(true, std::memory_order_relaxed);
                         else controls_->quit.store(true, std::memory_order_relaxed);
                     }
                     if (hov) {
-                        ImGui::SetTooltip("%s", isClose ? "关闭" : "最小化");
+                        ImGui::SetTooltip("%s", wi == 0 ? "最小化" : wi == 1 ? "窗口化" : "关闭");
                     }
                 }
             }

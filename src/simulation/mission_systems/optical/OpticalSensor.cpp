@@ -348,19 +348,33 @@ public:
             c.bearingSigmaRad = h->sigmaEff;
             c.strengthDb = 10.0 * std::log10(std::max(snr, 1e-6));
 
-            // Missile launch / approach warning with SMS own-weapon blanking:
-            //   - Flares and aircraft never assert missile warning.
-            //   - Own-ship launched weapons departing the carrier never false-warn via SMS blanking.
-            //   - Non-own burning missile launches warn when closing or crossing (rangeRate < +25 m/s);
-            //     any closing weapon (rangeRate < -10 m/s, burning or coasting) warns unconditionally.
+            // EO-DAS / MAWS track-level missile warning with SMS own-weapon blanking:
+            //   - Flares and aircraft never assert missile warning or latch a threat track.
+            //   - Own-ship launched weapons departing the carrier never false-warn or latch (SMS blanking).
+            //   - Hostile weapons warn and latch on burning rocket plume (rangeRate < +25 m/s) or inbound
+            //     closure (rangeRate < -2 m/s), keeping warning active throughout the unpowered coast phase
+            //     while DAS actively tracks the kinetically heated body until the missile decisively passes
+            //     CPA and recedes (rangeRate >= +35 m/s) or the optical track is lost.
             double tVelEcef[3];
             geom::velocityEcef(st, tVelEcef);
             const double rangeRate = (tVelEcef[0] - ownVelEcef[0]) * los[0] +
                                      (tVelEcef[1] - ownVelEcef[1]) * los[1] +
                                      (tVelEcef[2] - ownVelEcef[2]) * los[2];
             const bool ownWeapon = (!isFlare && role == Role::Weapon && ownId != 0 && scene.launcher(id) == ownId);
-            c.warning = (!isFlare && role == Role::Weapon &&
-                         (rangeRate < -10.0 || (!ownWeapon && burning && rangeRate < 25.0)));
+            const bool hostileWeapon = (!isFlare && role == Role::Weapon && !ownWeapon);
+            const bool immediateWarning =
+                (!isFlare && role == Role::Weapon &&
+                 (rangeRate < -10.0 || (hostileWeapon && (rangeRate < -2.0 || (burning && rangeRate < 25.0)))));
+            if (hostileWeapon) {
+                if (immediateWarning) {
+                    h->threatLatched = true;
+                } else if (rangeRate >= 35.0) {
+                    h->threatLatched = false;
+                }
+            } else {
+                h->threatLatched = false;
+            }
+            c.warning = immediateWarning || (hostileWeapon && h->threatLatched);
 
             // If in Track mode without a locked local ID yet, acquire the strongest contact inside the cue gate.
             if (mode_ == Mode::Track && trackedLocalId_ == 0) {
@@ -492,6 +506,7 @@ private:
         double sigmaEff = 0.0;
         double azErr = 0.0;
         double elErr = 0.0;
+        bool threatLatched = false;
     };
 
     static void clearRange(Contact& c, Held& h) noexcept {

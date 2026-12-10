@@ -1915,6 +1915,14 @@ LaunchZoneV2 = collections.namedtuple(
     "aspect_rad off_boresight_rad time_of_flight_s f_pole_m a_pole_m "
     "maximum_uncertainty_m no_escape_uncertainty_m minimum_uncertainty_m time_of_flight_uncertainty_s "
     "valid flyout_derived in_envelope in_range in_no_escape basis table_sha256")
+LaunchZoneV2.__doc__ = (
+    "Flyout-derived dynamic launch zone (MS-8). Shot-gating booleans are ``in_range`` "
+    "(within off-boresight FOV and ``minimum_m <= slant_range_m <= probability_intercept_m``) and "
+    "``in_no_escape`` (within FOV and ``minimum_m <= slant_range_m <= no_escape_m``, always a subset of ``in_range``). "
+    "``in_envelope`` is a table-interpolation advisory indicating whether all 5 kinematic inputs "
+    "(launch altitude/Mach, target delta-altitude/Mach, aspect) lay strictly inside the pre-tabulated DLZ grid "
+    "without boundary clamping; out-of-grid kinematics (e.g. WVR Mach < 0.70 or > 1.40) clamp smoothly and set "
+    "``in_envelope=False`` while ``in_range`` and ``in_no_escape`` remain valid against the clamped bounds.")
 LaunchZoneWezSampleV1 = collections.namedtuple(
     "LaunchZoneWezSampleV1",
     "aspect_rad maximum_m no_escape_m minimum_m maximum_uncertainty_m no_escape_uncertainty_m")
@@ -1922,6 +1930,9 @@ LaunchZoneWezV1 = collections.namedtuple(
     "LaunchZoneWezV1",
     "version valid flyout_derived in_envelope launch_altitude_m launch_mach target_altitude_m target_mach "
     "max_off_boresight_rad basis table_sha256 aspect_contour")
+LaunchZoneWezV1.__doc__ = (
+    "Flyout-derived aspect-polar WEZ contour (MS-8). ``in_envelope`` indicates whether the query kinematics "
+    "lay strictly inside the 5-D tabulated DLZ grid without boundary clamping.")
 WeaponFinStateV1 = collections.namedtuple("WeaponFinStateV1",
     "id native_index valid failed_stuck failed_zero failed_hardover actual_rad demand_rad minimum_rad maximum_rad rate_rad_s")
 WeaponControlSnapshotV1 = collections.namedtuple("WeaponControlSnapshotV1",

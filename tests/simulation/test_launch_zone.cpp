@@ -563,4 +563,29 @@ TEST_CASE("launch zone: open-source alignment with ICAO ISA, Zarchan F-pole/A-po
     // Higher launch altitude lowers atmospheric drag, monotonically increasing R_max
     const auto zAmraamLow = ms::weapon::evaluateLaunchZoneV2(amraam, makeQuery(1000.0, 1.2, 0.0, 0.9, 0.0, 45000.0, 0.0));
     CHECK(zAmraam.maximumM > zAmraamLow.maximumM);
+
+    // 4) PL-10 close-range tail-chase consistency: inNoEscape always implies inRange across FOV/R_min boundaries,
+    // while inEnvelope specifically discloses 5-D grid domain bounds (clamped when WVR Mach falls outside table knots).
+    ms::weapon::LaunchZoneTableV1 pl10;
+    REQUIRE(ms::weapon::loadLaunchZoneTableV1(aircraftDir / "stores" / "pl10" / "pl10.dlz-v1.json", pl10, err));
+    const auto zTailInside = ms::weapon::evaluateLaunchZoneV2(pl10, makeQuery(6000.0, 0.9, 0.0, 0.85, 180.0, 3400.0, 0.0));
+    REQUIRE(zTailInside.valid);
+    CHECK(zTailInside.inEnvelope);
+    CHECK(zTailInside.inRange);
+    CHECK(zTailInside.inNoEscape);
+
+    // Target slowed below table target_mach min (0.70) during hard WVR turn -> clamped (inEnvelope=false), still inRange & inNoEscape.
+    const auto zTailClamped = ms::weapon::evaluateLaunchZoneV2(pl10, makeQuery(6000.0, 0.85, 0.0, 0.55, 180.0, 3400.0, 0.0));
+    REQUIRE(zTailClamped.valid);
+    CHECK_FALSE(zTailClamped.inEnvelope);
+    CHECK(zTailClamped.inRange);
+    CHECK(zTailClamped.inNoEscape);
+
+    // Below minimum range or outside seeker FOV -> both inRange and inNoEscape must be false together.
+    const auto zTooClose = ms::weapon::evaluateLaunchZoneV2(pl10, makeQuery(6000.0, 0.9, 0.0, 0.85, 180.0, 150.0, 0.0));
+    CHECK_FALSE(zTooClose.inRange);
+    CHECK_FALSE(zTooClose.inNoEscape);
+    const auto zOutFov = ms::weapon::evaluateLaunchZoneV2(pl10, makeQuery(6000.0, 0.9, 0.0, 0.85, 180.0, 3400.0, 100.0));
+    CHECK_FALSE(zOutFov.inRange);
+    CHECK_FALSE(zOutFov.inNoEscape);
 }

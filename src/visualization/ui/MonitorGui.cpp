@@ -1613,7 +1613,7 @@ void MonitorGui::drawMonitor() const {
     const float clockW = measureGhost(sunEl >= -2.0 ? StudioIcon::Sun : StudioIcon::Moon, clockText, true);
     const float gearW = measureGhost(StudioIcon::Gear, settingsText, false);
     const float winBtnW = std::round((compact ? 30.0f : 36.0f) * s);
-    const float winGroupW = isFullscreen ? (winBtnW * 2.0f) : 0.0f;
+    const float winGroupW = isFullscreen ? (winBtnW * 3.0f) : 0.0f;
 
     const float rightZoneW = (compact ? 0.0f : (mcpW + sepPad * 2.0f)) +
                              viewGroupW + sepPad * 2.0f + camW + gapTool + resetW + sepPad * 2.0f + layerW +
@@ -2654,7 +2654,8 @@ void MonitorGui::drawMonitor() const {
         endStudioPopup();
     }
 
-    // Flush Top-Right OS Window Controls (borderless fullscreen only): Minimize | Close
+    // Flush Top-Right OS Window Controls (borderless fullscreen only): Minimize | Windowed | Close.
+    // In windowed mode, Windows already renders native OS titlebar controls and no fullscreen button is drawn.
     if (isFullscreen) {
         rx += sepPad;
         drawStudioHairline(dl, rx, barH, s);
@@ -2682,6 +2683,11 @@ void MonitorGui::drawMonitor() const {
 
         if (drawWindowControl("##win_min", rx, StudioIcon::WinMinimize, false, "最小化窗口")) {
             controls_->windowMinimizeRequested.store(true, std::memory_order_relaxed);
+        }
+        rx += winBtnW;
+
+        if (drawWindowControl("##win_mode", rx, StudioIcon::WinToWindowed, false, "切换为窗口化")) {
+            controls_->windowToggleModeRequested.store(true, std::memory_order_relaxed);
         }
         rx += winBtnW;
 

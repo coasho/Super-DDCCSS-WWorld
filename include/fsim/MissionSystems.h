@@ -464,9 +464,9 @@ struct LaunchZoneV2 {
     double timeOfFlightUncertaintyS = std::numeric_limits<double>::quiet_NaN();
     bool valid = false;
     bool flyoutDerived = false;
-    bool inEnvelope = false;
-    bool inRange = false;
-    bool inNoEscape = false;
+    bool inEnvelope = false; ///< True iff all 5 kinematic query axes lie inside the tabulated DLZ grid without clamping (advisory; NOT a shot gate).
+    bool inRange = false;    ///< True iff within seeker off-boresight FOV and minimumM <= slantRangeM <= probabilityInterceptM.
+    bool inNoEscape = false; ///< True iff within seeker off-boresight FOV and minimumM <= slantRangeM <= noEscapeM (always implies inRange).
     std::string basis;
     std::string tableSha256;
 };
