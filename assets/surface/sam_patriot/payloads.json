@@ -1,0 +1,60 @@
+{
+  "aircraft": "sam_patriot",
+  "note": "MIM-104 Patriot PAC-2/3 ground SAM battery",
+  "sources": {
+    "ref": {
+      "title": "MIM-104 Patriot PAC-2/3 ground SAM battery",
+      "publisher": "Engineering configuration",
+      "url": "https://en.wikipedia.org/",
+      "date": "2026-12-09"
+    }
+  },
+  "payloads": [
+    {
+      "name": "radar",
+      "card": "an-mpq-65",
+      "source": "ref"
+    },
+    {
+      "name": "esm",
+      "card": "an-alr-56m",
+      "source": "ref"
+    },
+    {
+      "name": "stations",
+      "card": "m901-launcher",
+      "count": 4,
+      "source": "ref"
+    },
+    {
+      "name": "datalink",
+      "card": "a10c-link16",
+      "source": "ref"
+    }
+  ],
+  "loadouts": [
+    {
+      "name": "standard",
+      "note": "Standard sam_patriot air-defense missile complement",
+      "source": "ref",
+      "stations": [
+        {
+          "station": 1,
+          "store": "sm-6"
+        },
+        {
+          "station": 2,
+          "store": "sm-6"
+        },
+        {
+          "station": 3,
+          "store": "sm-6"
+        },
+        {
+          "station": 4,
+          "store": "sm-6"
+        }
+      ]
+    }
+  ]
+}

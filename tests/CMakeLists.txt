@@ -1453,3 +1453,16 @@ add_custom_command(TARGET fsim_contact_collision_test POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:libJSBSim> $<TARGET_FILE_DIR:fsim_contact_collision_test>)
 add_test(NAME contact_collision COMMAND fsim_contact_collision_test)
 set_tests_properties(contact_collision PROPERTIES LABELS "contact_collision;damage;debris" TIMEOUT 120 RUN_SERIAL TRUE)
+
+# Phase 2: Native Surface Combatant (DDG-51/Type-055) & SAM Battery (S-400/Patriot), SEAD ARM, Sea-Skimming AShM & PGM.
+add_executable(fsim_surface_combat_test simulation/test_surface_sam_sead_ashm.cpp)
+target_link_libraries(fsim_surface_combat_test PRIVATE fsim::session fsim::ms fsim::ipc Catch2::Catch2WithMain)
+target_compile_definitions(fsim_surface_combat_test PRIVATE
+    FSIM_TEST_JSBSIM_ROOT="${FSIM_JSBSIM_DATA_DIR}"
+    FSIM_TEST_AIRCRAFT_DIR="${CMAKE_SOURCE_DIR}/aircraft")
+add_dependencies(fsim_surface_combat_test fsim_payload_cards)
+fsim_set_warnings(fsim_surface_combat_test)
+add_custom_command(TARGET fsim_surface_combat_test POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:libJSBSim> $<TARGET_FILE_DIR:fsim_surface_combat_test>)
+add_test(NAME surface_combat COMMAND fsim_surface_combat_test)
+set_tests_properties(surface_combat PROPERTIES LABELS "surface;sam;sead;ashm;pgm" TIMEOUT 120 RUN_SERIAL TRUE)

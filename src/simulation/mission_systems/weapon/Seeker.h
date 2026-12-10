@@ -8,7 +8,16 @@
 namespace fsim::ms::components { struct DescriptorV1; }
 namespace fsim::ms::weapon {
 
-enum class SeekerModeV1 { Unknown, ActiveRadar, SemiActiveRadar, Infrared, ImagingInfrared };
+enum class SeekerModeV1 {
+    Unknown,
+    ActiveRadar,
+    SemiActiveRadar,
+    Infrared,
+    ImagingInfrared,
+    PassiveAntiRadiation,
+    InertialGnss,
+    SemiActiveLaser
+};
 
 /// Versioned engineering sensor dynamics; every value is an admitted estimate,
 /// separate from the retained ideal V2 model. SI units throughout.

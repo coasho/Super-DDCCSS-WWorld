@@ -41,6 +41,11 @@ struct Spec {
     double fuzeDelayS = 0;
     std::optional<V3> fuzeStationStructuralM{}; ///< x aft from nose, y right, z up.
     SeekerConfigV1 seekerModel{}; ///< Version zero leaves legacy seeker execution unchanged.
+    /// Additive surface-attack / SEAD / sea-skimming parameters (0 leaves AAM behavior unchanged).
+    double seaSkimmingAltM = 0.0;
+    double armBandMinHz = 2.0e9;
+    double armBandMaxHz = 18.0e9;
+    double armSensitivityDbm = -65.0;
 };
 /// Parse independent optional execution/fuze blocks from the existing numeric
 /// card parameters. An explicit invalid block leaves `spec` unchanged.
@@ -68,6 +73,8 @@ struct Input {
     /// Absent preserves the legacy velocity-axis approximation; explicitly
     /// supplied directions must be finite and nonzero.
     std::optional<V3> boresight;
+    /// Radar-altimeter height above sea/terrain (m) for sea-skimming anti-ship cruise; NaN unused.
+    double altitudeAglM = std::numeric_limits<double>::quiet_NaN();
 };
 struct Output {
     WeaponPhase phase = WeaponPhase::Unguided;

@@ -2,6 +2,7 @@
 #include "simulation/runtime/world/World.h"
 #include "simulation/runtime/world/WorldDamageInternal.h"
 #include "simulation/runtime/world/WorldLiquidMaterials.h"
+#include "simulation/flight/SurfaceUnitModel.h"
 #include "simulation/mission_systems/damage/Debris.h"
 #include "simulation/mission_systems/damage/Impact.h"
 #include "foundation/core/Log.h"
@@ -780,6 +781,102 @@ void World::evaluateUnsectionedDetonationTargets(const Detonation& d, const ms::
                                                  const ms::damage::V3& burstAt,
                                                  const std::vector<sim::VehicleState>& states,
                                                  const Entry* weapon, std::vector<ipc::EngagementEvent>& out) {
+    // 1. Native surface combatants & ground SAM batteries (active in all destruction modes).
+    for (std::size_t slot = 0; slot < states.size() && slot < entries_.size(); ++slot) {
+        Entry* e = entries_[slot].get();
+        if (!e || !e->info.alive || e == weapon || e->info.role != ms::Role::Aircraft) continue;
+        auto* surf = dynamic_cast<sim::SurfaceUnitModel*>(&pool_->vehicle(slot));
+        if (!surf) continue;
+
+        const sim::VehicleState& s = states[slot];
+        const auto& sp = surf->spec();
+        const ms::damage::V3 relEcef = burstAt - v3(s.positionEcef);
+        // Transform burst offset into surface unit body frame for exact OBB hull distance.
+        const double* R = s.rotationBodyToEcef;
+        const double bx = R[0] * relEcef.x + R[3] * relEcef.y + R[6] * relEcef.z;
+        const double by = R[1] * relEcef.x + R[4] * relEcef.y + R[7] * relEcef.z;
+        const double bz = R[2] * relEcef.x + R[5] * relEcef.y + R[8] * relEcef.z;
+        const double halfL = 0.5 * sp.lengthM;
+        const double halfB = 0.5 * sp.beamM;
+        const double halfH = 0.5 * sp.heightM;
+        const double cx = std::clamp(bx, -halfL, halfL);
+        const double cy = std::clamp(by, -halfB, halfB);
+        const double cz = std::clamp(bz, -halfH, halfH);
+        const double obbDistM = std::sqrt((bx - cx) * (bx - cx) + (by - cy) * (by - cy) + (bz - cz) * (bz - cz));
+        const double reachM = std::max(kDamageReachM, sp.lengthM * 0.75 + 120.0);
+        if (!std::isfinite(obbDistM) || obbDistM > reachM) continue;
+
+        const double alt = std::max(s.altitudeMslM, 0.0);
+        const double ambientK = std::max(216.65, 288.15 - 0.0065 * alt);
+        const double ambientPa = 101325.0 * std::pow(ambientK / 288.15, 5.25588);
+        const double effRange = std::max(obbDistM, 0.5);
+        const auto blast = ms::damage::blastAt(std::max(warhead.tntKg, 0.0), effRange, ambientPa, ambientK);
+        const double presentedAreaM2 = sp.isShip ? (sp.lengthM * sp.heightM * 0.45) : (sp.lengthM * sp.heightM * 0.75);
+        const double solidAngle = std::clamp(presentedAreaM2 / (4.0 * 3.14159265358979323846 * std::max(effRange * effRange, 1.0)), 0.0, 1.0);
+        const double expectedFrags = static_cast<double>(std::max(warhead.fragments, 0)) * solidAngle;
+        const int struckFrags = static_cast<int>(std::round(expectedFrags));
+
+        // Physical structural damage from combined Hopkinson-Cranz blast impulse + fragment kinetic load.
+        const double blastRatio = blast.overpressurePa / (sp.isShip ? 110000.0 : 38000.0);
+        const double fragRatio = expectedFrags / (sp.isShip ? 320.0 : 22.0);
+        const double directEnergyRatio = (effRange <= (sp.isShip ? 16.0 : 12.0))
+                                             ? ((warhead.tntKg * 1.15) / std::max(sp.hullTntKillKg, 10.0))
+                                             : 0.0;
+        const double deltaDamage = std::clamp(std::max(directEnergyRatio, 0.55 * blastRatio + 0.45 * fragRatio), 0.0, 1.0);
+        if (deltaDamage < 0.04 && struckFrags < 2) continue;
+
+        const bool disablesRadar = (!sp.isShip && deltaDamage >= 0.35) || (sp.isShip && deltaDamage >= 0.45 && bz <= 0.0);
+        const bool ignitesFire = (deltaDamage >= 0.18 || warhead.tntKg >= 40.0);
+        const bool newlyKilled = surf->applyHullDamage(deltaDamage, disablesRadar, ignitesFire);
+
+        auto hitEv = engagementEvent(*e, ipc::EngagementKind::Hit, d.store);
+        hitEv.target = weapon ? static_cast<std::uint32_t>(weapon->slot) + 1u : 0u;
+        hitEv.index = static_cast<std::uint32_t>(std::max(struckFrags, 1));
+        out.push_back(hitEv);
+
+        e->destruction.overallDamage = std::max(e->destruction.overallDamage, 1.0 - surf->damageState().hullIntegrity);
+        e->destruction.scorchIntensity = std::clamp(e->destruction.overallDamage * 1.2, 0.0, 1.0);
+        if (ignitesFire) {
+            const ms::damage::V3 velEcef = rotate(s, v3(s.velocityBodyMs));
+            const double burstArr[3] = {burstAt.x, burstAt.y, burstAt.z};
+            auto fire = engagementEvent(*e, ipc::EngagementKind::Fire, sp.isShip ? "hull_compartment" : "radar_generator");
+            fire.amountKg = sp.isShip ? std::clamp(warhead.tntKg * 1.8, 80.0, 600.0) : std::clamp(warhead.tntKg * 0.9, 30.0, 220.0);
+            fire.rateKgS = sp.isShip ? 4.5 : 2.5;
+            fire.massKg = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                fire.positionEcef[k] = burstArr[k];
+                fire.velocityEcef[k] = (&velEcef.x)[k];
+            }
+            out.push_back(fire);
+            e->wreckFireUntilS = std::max(e->wreckFireUntilS, simTime_ + (sp.isShip ? 90.0 : 45.0));
+            e->wreckFireName = sp.isShip ? "hull_fire" : "sam_fire";
+        }
+        if (newlyKilled) {
+            e->destruction.tier = ms::damage::DestructionTier::CatastrophicKill;
+            e->destruction.grade = ms::damage::DamageGrade::CatastrophicKill;
+            CatastrophicSpawn spawn;
+            spawn.ownerVehicleId = e->info.id;
+            spawn.positionEcef[0] = burstAt.x; spawn.positionEcef[1] = burstAt.y; spawn.positionEcef[2] = burstAt.z;
+            std::copy_n(s.rotationBodyToEcef, 9, spawn.rotationBodyToEcef);
+            spawn.airframeMassKg = sp.isShip ? 25000.0 : sp.massKg;
+            spawn.remainingFuelKg = sp.isShip ? 4000.0 : sp.fuelCapacityKg;
+            spawn.explosionTntKg = std::clamp(warhead.tntKg * 0.9, 15.0, 260.0);
+            spawn.radiusM = sp.isShip ? 18.0 : 8.0;
+            spawn.sizeScale = sp.isShip ? 2.2 : 1.3;
+            spawn.massScale = sp.isShip ? 2.5 : 1.2;
+            spawn.availableSectionsMask = 0;
+            debrisField_.spawnCatastrophicKill(spawn, debrisRng_);
+            recordEngagement("damage", *e, e->info.id, sp.isShip ? "hull_sinking" : "sam_destroyed", true);
+        } else {
+            recordEngagement("damage", *e, e->info.id, sp.isShip ? "hull_hit" : "sam_damaged", false);
+        }
+        LOG_INFO("session") << e->info.name << " (" << sp.id << "): surface warhead hit at OBB dist " << obbDistM
+                            << " m (" << blast.overpressurePa * 1e-3 << " kPa, " << struckFrags
+                            << " frags), deltaDamage=" << deltaDamage
+                            << ", hullIntegrity=" << surf->damageState().hullIntegrity
+                            << ", radarDisabled=" << surf->damageState().radarDisabled;
+    }
+
     if (destructionMode_ != DestructionModeV1::LightweightDebris) return;
     for (std::size_t slot = 0; slot < states.size() && slot < entries_.size(); ++slot) {
         Entry* e = entries_[slot].get();

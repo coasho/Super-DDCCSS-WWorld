@@ -36,6 +36,131 @@ vsg::ref_ptr<vsg::Node> box(vsg::Builder& builder, const vsg::vec3& centre, cons
     return builder.createBox(geom, state);
 }
 
+vsg::ref_ptr<vsg::Node> cylinder(vsg::Builder& builder, const vsg::vec3& centre, float radius, float height, const vsg::vec4& color) {
+    vsg::GeometryInfo geom;
+    geom.position = centre;
+    geom.dx = vsg::vec3(radius * 2.0f, 0.0f, 0.0f);
+    geom.dy = vsg::vec3(0.0f, radius * 2.0f, 0.0f);
+    geom.dz = vsg::vec3(0.0f, 0.0f, height);
+    geom.color = color;
+    vsg::StateInfo state;
+    state.lighting = true;
+    return builder.createCylinder(geom, state);
+}
+
+/// Build factually proportioned procedural 3-D lit meshes for native surface combatants
+/// (Arleigh Burke DDG-51 / Type 055 Renhai) and ground SAM batteries (S-400 / Patriot).
+/// Coordinate frame: body axes (+x forward/bow, +y starboard/right, +z down from CG).
+vsg::ref_ptr<vsg::Node> buildProceduralSurfaceUnit(const std::string& unitName) {
+    vsg::Builder builder;
+    auto root = vsg::MatrixTransform::create();
+
+    const bool is055 = (unitName == "ddg_055" || unitName == "type055" || unitName == "renhai");
+    const bool isBurke = (unitName == "ddg_burke" || unitName == "ddg51" || unitName == "arleigh_burke");
+    const bool isPatriot = (unitName == "sam_patriot" || unitName == "patriot" || unitName == "mim104");
+
+    if (isBurke || is055) {
+        const float L = is055 ? 180.0f : 155.3f;
+        const float B = is055 ? 20.4f : 20.1f;
+        const vsg::vec4 hullGray = is055 ? vsg::vec4(0.56f, 0.61f, 0.65f, 1.0f) : vsg::vec4(0.46f, 0.50f, 0.54f, 1.0f);
+        const vsg::vec4 deckDark(0.24f, 0.27f, 0.30f, 1.0f);
+        const vsg::vec4 bootRed(0.46f, 0.14f, 0.12f, 1.0f);
+        const vsg::vec4 radarPanel(0.32f, 0.35f, 0.38f, 1.0f);
+        const vsg::vec4 bridgeGlass(0.06f, 0.10f, 0.14f, 1.0f);
+        const vsg::vec4 vlsSteel(0.36f, 0.39f, 0.42f, 1.0f);
+        const vsg::vec4 exhaustDark(0.12f, 0.13f, 0.15f, 1.0f);
+        const vsg::vec4 heloMark(0.86f, 0.84f, 0.72f, 1.0f);
+
+        // Stepped naval hull (anti-fouling boot-topping + flared main hull + tapered bow sections)
+        root->addChild(box(builder, vsg::vec3(-4.0f, 0.0f, 3.6f), vsg::vec3(L * 0.78f, B * 0.88f, 3.8f), bootRed));
+        root->addChild(box(builder, vsg::vec3(-2.0f, 0.0f, -0.5f), vsg::vec3(L * 0.72f, B, 5.6f), hullGray));
+        root->addChild(box(builder, vsg::vec3(L * 0.36f, 0.0f, -0.8f), vsg::vec3(L * 0.20f, B * 0.64f, 5.4f), hullGray));
+        root->addChild(box(builder, vsg::vec3(L * 0.45f, 0.0f, -1.0f), vsg::vec3(L * 0.11f, B * 0.30f, 5.0f), hullGray));
+        // Main weather deck + aft helipad deck markings
+        root->addChild(box(builder, vsg::vec3(-4.0f, 0.0f, -3.4f), vsg::vec3(L * 0.76f, B * 0.96f, 0.35f), deckDark));
+        root->addChild(box(builder, vsg::vec3(-L * 0.36f, 0.0f, -3.62f), vsg::vec3(18.0f, 13.0f, 0.12f), heloMark));
+        root->addChild(box(builder, vsg::vec3(-L * 0.36f, 0.0f, -3.66f), vsg::vec3(16.0f, 11.2f, 0.10f), deckDark));
+
+        // Bow deck gun turret (Mk 45 5-in / H/PJ-45 130 mm) + barrel
+        root->addChild(box(builder, vsg::vec3(L * 0.34f, 0.0f, -4.8f), vsg::vec3(5.6f, 3.8f, 2.6f), hullGray));
+        root->addChild(box(builder, vsg::vec3(L * 0.34f + 5.8f, 0.0f, -5.2f), vsg::vec3(7.2f, 0.45f, 0.45f), exhaustDark));
+
+        // Forward VLS battery deck (Mk 41 / HT-1 64-cell)
+        root->addChild(box(builder, vsg::vec3(L * 0.22f, 0.0f, -3.9f), vsg::vec3(14.5f, 8.8f, 1.1f), vlsSteel));
+
+        // Forward armored deckhouse & bridge with 4 octagonal/faceted SPY-1D / Type-346A AESA panels
+        root->addChild(box(builder, vsg::vec3(L * 0.06f, 0.0f, -7.8f), vsg::vec3(28.0f, B * 0.78f, 8.6f), hullGray));
+        root->addChild(box(builder, vsg::vec3(L * 0.09f, 0.0f, -12.6f), vsg::vec3(16.0f, B * 0.62f, 4.4f), hullGray));
+        root->addChild(box(builder, vsg::vec3(L * 0.135f, 0.0f, -12.8f), vsg::vec3(2.2f, B * 0.56f, 1.5f), bridgeGlass));
+        // Four-face phased-array radar panels (port/stbd forward & aft)
+        const float spyX = L * 0.07f;
+        root->addChild(box(builder, vsg::vec3(spyX + 7.0f,  B * 0.36f, -9.2f), vsg::vec3(4.2f, 0.6f, 4.2f), radarPanel));
+        root->addChild(box(builder, vsg::vec3(spyX + 7.0f, -B * 0.36f, -9.2f), vsg::vec3(4.2f, 0.6f, 4.2f), radarPanel));
+        root->addChild(box(builder, vsg::vec3(spyX - 9.0f,  B * 0.36f, -9.2f), vsg::vec3(4.2f, 0.6f, 4.2f), radarPanel));
+        root->addChild(box(builder, vsg::vec3(spyX - 9.0f, -B * 0.36f, -9.2f), vsg::vec3(4.2f, 0.6f, 4.2f), radarPanel));
+
+        // Integrated stealth mast (Type 055) or raked lattice mainmast (DDG-51)
+        root->addChild(box(builder, vsg::vec3(L * 0.05f, 0.0f, -19.5f), vsg::vec3(is055 ? 7.5f : 4.2f, is055 ? 5.2f : 3.2f, 11.5f), hullGray));
+        root->addChild(box(builder, vsg::vec3(L * 0.05f, 0.0f, -26.5f), vsg::vec3(1.2f, 1.2f, 5.5f), vlsSteel));
+
+        // Midships gas-turbine funnels + aft VLS + dual helicopter hangar
+        root->addChild(box(builder, vsg::vec3(-L * 0.06f, 0.0f, -7.8f), vsg::vec3(16.0f, B * 0.68f, 8.2f), hullGray));
+        root->addChild(box(builder, vsg::vec3(-L * 0.05f, 0.0f, -12.3f), vsg::vec3(7.0f, 5.6f, 2.2f), exhaustDark));
+        root->addChild(box(builder, vsg::vec3(-L * 0.21f, 0.0f, -6.6f), vsg::vec3(22.0f, B * 0.74f, 6.2f), hullGray));
+        root->addChild(box(builder, vsg::vec3(-L * 0.19f, 0.0f, -9.9f), vsg::vec3(12.0f, 8.4f, 1.0f), vlsSteel));
+        return root;
+    }
+
+    // Ground SAM Battery (S-400 Triumf / MIM-104 Patriot):
+    // Heavy 8x8 TELAR chassis + 4 elevated canister launch tubes + separate engagement radar vehicle & raised array mast.
+    const vsg::vec4 olive = isPatriot ? vsg::vec4(0.42f, 0.44f, 0.34f, 1.0f) : vsg::vec4(0.28f, 0.34f, 0.24f, 1.0f);
+    const vsg::vec4 darkChassis(0.15f, 0.17f, 0.15f, 1.0f);
+    const vsg::vec4 tubeColor = isPatriot ? vsg::vec4(0.48f, 0.50f, 0.40f, 1.0f) : vsg::vec4(0.34f, 0.40f, 0.30f, 1.0f);
+    const vsg::vec4 radarFace(0.62f, 0.58f, 0.48f, 1.0f);
+    const vsg::vec4 tireBlack(0.07f, 0.07f, 0.08f, 1.0f);
+
+    // 1. TELAR / Launcher vehicle on port side (y = -3.8 m)
+    root->addChild(box(builder, vsg::vec3(0.0f, -3.8f, 1.4f), vsg::vec3(12.5f, 3.1f, 1.5f), olive));
+    root->addChild(box(builder, vsg::vec3(4.6f, -3.8f, -0.2f), vsg::vec3(3.0f, 2.9f, 2.0f), olive));
+    for (int wx = 0; wx < 4; ++wx) {
+        const float xw = -4.2f + static_cast<float>(wx) * 2.8f;
+        root->addChild(box(builder, vsg::vec3(xw, -5.4f, 2.4f), vsg::vec3(1.3f, 0.55f, 1.3f), tireBlack));
+        root->addChild(box(builder, vsg::vec3(xw, -2.2f, 2.4f), vsg::vec3(1.3f, 0.55f, 1.3f), tireBlack));
+    }
+    // 4 elevated SAM missile canisters (vertical for S-400 cold-launch, inclined 38 deg for Patriot M901)
+    auto tubesMt = vsg::MatrixTransform::create(
+        vsg::translate(vsg::dvec3(-2.6, -3.8, -3.0)) *
+        vsg::rotate(isPatriot ? 0.85 : 0.04, vsg::dvec3(0.0, 1.0, 0.0)));
+    for (int ti = 0; ti < 4; ++ti) {
+        const float oy = (static_cast<float>(ti % 2) - 0.5f) * 1.15f;
+        const float ox = (static_cast<float>(ti / 2) - 0.5f) * 1.05f;
+        if (isPatriot) {
+            tubesMt->addChild(box(builder, vsg::vec3(ox, oy, 0.0f), vsg::vec3(0.85f, 0.85f, 6.2f), tubeColor));
+        } else {
+            tubesMt->addChild(cylinder(builder, vsg::vec3(ox, oy, 0.0f), 0.42f, 7.2f, tubeColor));
+        }
+    }
+    root->addChild(tubesMt);
+
+    // 2. Engagement Radar Vehicle on starboard side (y = +3.8 m): 92N6E Gravestone / AN/MPQ-65
+    root->addChild(box(builder, vsg::vec3(0.5f, 3.8f, 1.4f), vsg::vec3(10.8f, 3.0f, 1.6f), olive));
+    root->addChild(box(builder, vsg::vec3(-1.2f, 3.8f, -0.6f), vsg::vec3(6.2f, 2.7f, 2.4f), darkChassis));
+    for (int wx = 0; wx < 4; ++wx) {
+        const float xw = -3.6f + static_cast<float>(wx) * 2.5f;
+        root->addChild(box(builder, vsg::vec3(xw, 2.2f, 2.4f), vsg::vec3(1.2f, 0.55f, 1.2f), tireBlack));
+        root->addChild(box(builder, vsg::vec3(xw, 5.4f, 2.4f), vsg::vec3(1.2f, 0.55f, 1.2f), tireBlack));
+    }
+    // Raised radar mast & phased-array antenna dish/face
+    root->addChild(box(builder, vsg::vec3(-1.0f, 3.8f, -4.2f), vsg::vec3(1.0f, 1.0f, 5.2f), darkChassis));
+    auto dishMt = vsg::MatrixTransform::create(
+        vsg::translate(vsg::dvec3(-0.6, 3.8, -7.2)) *
+        vsg::rotate(-0.32, vsg::dvec3(0.0, 1.0, 0.0)));
+    dishMt->addChild(box(builder, vsg::vec3(0.0f, 0.0f, 0.0f), vsg::vec3(0.55f, 3.2f, 2.8f), olive));
+    dishMt->addChild(box(builder, vsg::vec3(0.32f, 0.0f, 0.0f), vsg::vec3(0.14f, 2.9f, 2.5f), radarFace));
+    root->addChild(dishMt);
+    return root;
+}
+
 struct TailhookGeomSpec {
     vsg::dvec3 pivotBodyM{0.0, 0.0, 0.0};
     double lengthM = 0.0;
@@ -2222,12 +2347,14 @@ std::string VehicleVisuals::resolveModel(const std::string& modelPath, const std
             if (fs::exists(dir / modelPath)) return (dir / modelPath).string();
         return modelPath; // let the loader report it once
     }
-    // "jsbsim:f16" -> f16; only characters safe in a file name.
+    // "jsbsim:f16" -> f16; "surface:ddg_burke" -> procedural surface combatant/SAM.
     const auto colon = type.find(':');
+    const std::string family = colon == std::string::npos ? std::string() : type.substr(0, colon);
     std::string name = type.substr(colon == std::string::npos ? 0 : colon + 1);
     for (char& c : name)
         if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.')) c = '_';
     if (name.empty()) return {};
+    if (family == "surface") return "procedural:" + name;
     // a stock aircraft with a stand-in: that design's model, moved (the key
     // carries the offset: "<path>|<forward>,<right>,<down>")
     if (const auto it = standIns_.find(name); it != standIns_.end()) {
@@ -2280,18 +2407,24 @@ const VehicleVisuals::Model& VehicleVisuals::modelFor(const std::string& key) {
     auto it = library_.find(key);
     if (it == library_.end()) {
         Settings s; // glTF conventions, then the file's manifest
-        s.modelPath = key;
-        if (const auto bar = key.rfind('|'); bar != std::string::npos) { // a stand-in, moved
-            s.modelPath = key.substr(0, bar);
-            std::string offset = key.substr(bar + 1);
-            std::replace(offset.begin(), offset.end(), ',', ' ');
-            std::istringstream(offset) >> s.modelOffset.x >> s.modelOffset.y >> s.modelOffset.z;
-        }
-        applyManifest(s);
         Model m;
-        m.normal = loadModel(s, options_);
+        if (key.rfind("procedural:", 0) == 0) {
+            const std::string unitName = key.substr(11);
+            m.normal = buildProceduralSurfaceUnit(unitName);
+            m.aircraftStem = unitName;
+        } else {
+            s.modelPath = key;
+            if (const auto bar = key.rfind('|'); bar != std::string::npos) { // a stand-in, moved
+                s.modelPath = key.substr(0, bar);
+                std::string offset = key.substr(bar + 1);
+                std::replace(offset.begin(), offset.end(), ',', ' ');
+                std::istringstream(offset) >> s.modelOffset.x >> s.modelOffset.y >> s.modelOffset.z;
+            }
+            applyManifest(s);
+            m.normal = loadModel(s, options_);
+        }
         if (m.normal) {
-            m.aircraftStem = extractAircraftStem(key);
+            if (m.aircraftStem.empty()) m.aircraftStem = extractAircraftStem(key);
             // Attach a real articulated 3-D forged-steel arresting tailhook on carrier-capable aircraft
             // when the GLB lacks a native fsim:tailhook joint so Rig::find / Rig::copy drives it live.
             if (auto rootMt = m.normal.cast<vsg::MatrixTransform>()) {
@@ -3563,7 +3696,10 @@ TacviewForce VehicleVisuals::classifyTacviewForce(const std::string& faction,
         t.find("j10") != std::string::npos || t.find("j11") != std::string::npos ||
         t.find("j15") != std::string::npos || t.find("j16") != std::string::npos ||
         t.find("j20") != std::string::npos || t.find("kj500") != std::string::npos ||
-        t.find("h6k") != std::string::npos || t.find("il78") != std::string::npos) {
+        t.find("h6k") != std::string::npos || t.find("il78") != std::string::npos ||
+        t.find("sam_s400") != std::string::npos || t.find("ddg_055") != std::string::npos ||
+        t.find("hq9") != std::string::npos || t.find("yj12") != std::string::npos ||
+        t.find("yj91") != std::string::npos) {
         return TacviewForce::Red;
     }
     if (t.find("f22") != std::string::npos || t.find("f35") != std::string::npos ||
@@ -3572,7 +3708,10 @@ TacviewForce VehicleVisuals::classifyTacviewForce(const std::string& faction,
         t.find("e7a") != std::string::npos || t.find("e3g") != std::string::npos ||
         t.find("e2d") != std::string::npos || t.find("kc135") != std::string::npos ||
         t.find("kc46") != std::string::npos || t.find("b2a") != std::string::npos ||
-        t.find("b52") != std::string::npos || t.find("c17a") != std::string::npos) {
+        t.find("b52") != std::string::npos || t.find("c17a") != std::string::npos ||
+        t.find("sam_patriot") != std::string::npos || t.find("ddg_burke") != std::string::npos ||
+        t.find("sm6") != std::string::npos || t.find("agm88") != std::string::npos ||
+        t.find("agm84") != std::string::npos) {
         return TacviewForce::Blue;
     }
     return TacviewForce::Neutral;

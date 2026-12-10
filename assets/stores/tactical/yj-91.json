@@ -1,0 +1,166 @@
+{
+  "id": "yj-91",
+  "designation": "YJ-91",
+  "class": "arm",
+  "summary": "Supersonic ramjet anti-radiation missile with passive RF emitter homing and INS memory",
+  "maker": "AVIC / CASC",
+  "model": "jsbsim:yj91",
+  "seeker": "passive_rf",
+  "powerable": true,
+  "jettisonable": true,
+  "parameters": {
+    "mass_kg": {
+      "value": 600.0,
+      "unit": "kg",
+      "uncertainty": 18.0,
+      "basis": "published",
+      "source": "ref"
+    },
+    "length_m": {
+      "value": 4.7,
+      "unit": "m",
+      "uncertainty": 0.05,
+      "basis": "published",
+      "source": "ref"
+    },
+    "diameter_m": {
+      "value": 0.36,
+      "unit": "m",
+      "uncertainty": 0.01,
+      "basis": "published",
+      "source": "ref"
+    },
+    "span_m": {
+      "value": 1.15,
+      "unit": "m",
+      "uncertainty": 0.03,
+      "basis": "published",
+      "source": "ref"
+    },
+    "drag_area_m2": {
+      "value": 0.028500528553366607,
+      "unit": "m2",
+      "uncertainty": 0.008143008158104745,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-91 drag_area_m2; not calibrated OEM specification."
+    },
+    "warhead_kg": {
+      "value": 90.0,
+      "unit": "kg",
+      "uncertainty": 9.0,
+      "basis": "published",
+      "source": "ref"
+    },
+    "explosive_kg": {
+      "value": 48.0,
+      "unit": "kg",
+      "uncertainty": 4.800000000000001,
+      "basis": "published",
+      "source": "ref"
+    },
+    "fragments": {
+      "value": 3200,
+      "unit": "1",
+      "uncertainty": 640.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-91 fragments; not calibrated OEM specification."
+    },
+    "gurney_kms": {
+      "value": 2.55,
+      "unit": "km/s",
+      "uncertainty": 0.2,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-91 gurney_kms; not calibrated OEM specification."
+    },
+    "seeker_acquire_m": {
+      "value": 160000.0,
+      "unit": "m",
+      "uncertainty": 16000.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-91 seeker_acquire_m; not calibrated OEM specification."
+    },
+    "seeker_gimbal_deg": {
+      "value": 55.0,
+      "unit": "deg",
+      "uncertainty": 5.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-91 seeker_gimbal_deg; not calibrated OEM specification."
+    },
+    "guidance_max_g": {
+      "value": 22.0,
+      "unit": "1",
+      "uncertainty": 3.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-91 guidance_max_g; not calibrated OEM specification."
+    },
+    "guidance_life_s": {
+      "value": 160.0,
+      "unit": "s",
+      "uncertainty": 10.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-91 guidance_life_s; not calibrated OEM specification."
+    },
+    "fuze_radius_m": {
+      "value": 15.0,
+      "unit": "m",
+      "uncertainty": 2.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-91 fuze_radius_m; not calibrated OEM specification."
+    },
+    "arm_band_min_hz": {
+      "value": 2000000000.0,
+      "unit": "Hz",
+      "uncertainty": 100000000.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-91 arm_band_min_hz; not calibrated OEM specification."
+    },
+    "arm_band_max_hz": {
+      "value": 18000000000.0,
+      "unit": "Hz",
+      "uncertainty": 900000000.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-91 arm_band_max_hz; not calibrated OEM specification."
+    },
+    "arm_sensitivity_dbm": {
+      "value": -68.0,
+      "unit": "dBm",
+      "uncertainty": 3.4000000000000004,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-91 arm_sensitivity_dbm; not calibrated OEM specification."
+    },
+    "airframe_aerodynamics_version": {
+      "value": 1,
+      "unit": "1",
+      "source": "hangar-vlm",
+      "basis": "derived",
+      "uncertainty": 0,
+      "note": "Versioned shared-table runtime binding for carriage aerodynamics."
+    }
+  },
+  "sources": {
+    "ref": {
+      "title": "YJ-91",
+      "publisher": "AVIC / CASC",
+      "url": "https://en.wikipedia.org/",
+      "date": "2026-12-09"
+    },
+    "hangar-vlm": {
+      "title": "Slender-body + cruciform fin store carriage aerodynamic table",
+      "url": "aero/vlm-carriage-387df669a399dbe1db9a651c41100ee06b417aa77f8956c6c5abbbbc92f801b3.json",
+      "evidence_kind": "game_reference",
+      "note": "Derived from published store diameter, length, span and subsonic/transonic wave-drag geometry; no calibrated OEM wind-tunnel claim."
+    }
+  },
+  "warhead_kind": "fragmentation"
+}

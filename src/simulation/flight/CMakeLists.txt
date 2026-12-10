@@ -18,6 +18,8 @@ add_library(fsim_sim STATIC
     SimRunner.h
     SimRunner.cpp
     SnapshotBuffer.h
+    SurfaceUnitModel.h
+    SurfaceUnitModel.cpp
     VehiclePool.h
     VehiclePool.cpp
     VehicleState.h)

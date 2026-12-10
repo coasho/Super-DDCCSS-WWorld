@@ -1005,6 +1005,11 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
         std::vector<std::string> errors;
         if (const auto library = io::AssetResolver{}.find("stores")) {
             storeCards_ = ms::readStoreLibrary(*library, errors);
+            if (const auto tacticalDir = *library / "tactical"; std::filesystem::is_directory(tacticalDir)) {
+                for (auto& [id, card] : ms::readStoreLibrary(tacticalDir, errors)) {
+                    storeCards_.try_emplace(id, std::move(card));
+                }
+            }
             for (const auto& [id,card]:storeCards_) {
                 std::string error;
                 if (!bindPayloadProfile(card,*library,error)) errors.push_back(id+": "+error);
@@ -1275,9 +1280,9 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
             damageContinuation_->pending.push_back(std::move(pending));
             if (destructionMode_ == DestructionModeV1::LightweightDebris) {
                 applyDebrisSecondary();
-                evaluateUnsectionedDetonationTargets(d, *warhead, b.at, states, weapon, out);
                 emitMunitionCrater();
             }
+            evaluateUnsectionedDetonationTargets(d, *warhead, b.at, states, weapon, out);
             for(const auto& event:out)engage(event); // The burst is published once; future hits are not.
             if(contact) {
                 // Direct armed body-contact: if the residual non-warhead carrier
@@ -1396,9 +1401,9 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
     }
     if (destructionMode_ == DestructionModeV1::LightweightDebris) {
         applyDebrisSecondary();
-        evaluateUnsectionedDetonationTargets(d, *warhead, b.at, states, weapon, out);
         emitMunitionCrater();
     }
+    evaluateUnsectionedDetonationTargets(d, *warhead, b.at, states, weapon, out);
     for (const auto& ev : out) engage(ev);
     retireDestroyedVehicles();
     return out;

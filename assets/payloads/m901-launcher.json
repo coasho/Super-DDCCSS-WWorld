@@ -1,0 +1,94 @@
+{
+  "id": "m901-launcher",
+  "designation": "M901 Launching Station",
+  "family": "store_station",
+  "summary": "M901 Launching Station surface-to-air missile vertical/canister launch cells",
+  "maker": "Raytheon",
+  "parameters": {},
+  "sources": {
+    "ref": {
+      "title": "M901 Launching Station",
+      "publisher": "Raytheon",
+      "url": "https://en.wikipedia.org/",
+      "date": "2026-12-09"
+    }
+  },
+  "stations": [
+    {
+      "number": 1,
+      "name": "canister 1",
+      "position_m": [
+        0.0,
+        -0.7,
+        -3.5
+      ],
+      "carriage": "rail",
+      "launcher": "M901 Launching Station",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "canister"
+    },
+    {
+      "number": 2,
+      "name": "canister 2",
+      "position_m": [
+        0.0,
+        0.7,
+        -3.5
+      ],
+      "carriage": "rail",
+      "launcher": "M901 Launching Station",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "canister"
+    },
+    {
+      "number": 3,
+      "name": "canister 3",
+      "position_m": [
+        -1.2,
+        -0.7,
+        -3.5
+      ],
+      "carriage": "rail",
+      "launcher": "M901 Launching Station",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "canister"
+    },
+    {
+      "number": 4,
+      "name": "canister 4",
+      "position_m": [
+        -1.2,
+        0.7,
+        -3.5
+      ],
+      "carriage": "rail",
+      "launcher": "M901 Launching Station",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "canister"
+    }
+  ]
+}

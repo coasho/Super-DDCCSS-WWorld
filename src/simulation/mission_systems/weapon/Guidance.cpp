@@ -214,7 +214,10 @@ Output Guidance::update(const Input& in) {
     const bool radar = spec_.seeker == "active_radar";
     const bool sarh = spec_.seeker == "semi_active_radar";
     const bool infrared = spec_.seeker.find("infrared") != std::string::npos;
-    if ((!radar && !sarh && !infrared) || !valid(spec_) || !finite(in.position) || !finite(in.velocity)
+    const bool passiveRf = spec_.seeker == "passive_rf";
+    const bool insGps = spec_.seeker == "ins_gps";
+    const bool semiLaser = spec_.seeker == "semi_active_laser";
+    if ((!radar && !sarh && !infrared && !passiveRf && !insGps && !semiLaser) || !valid(spec_) || !finite(in.position) || !finite(in.velocity)
         || !std::isfinite(in.ageS) || in.ageS < 0 || !std::isfinite(in.dtS) || in.dtS < 0
         || (initialized_ && in.ageS < lastAgeS_)) return out;
     double boresightNorm = 0;
@@ -239,7 +242,8 @@ Output Guidance::update(const Input& in) {
         lastAgeS_ = in.ageS;
     };
     const bool acceptsUpdates = spec_.capabilityVersion == 0 || spec_.launcherUpdates;
-    const bool inertialMidcourse = spec_.capabilityVersion == 0 ? radar : spec_.inertialMidcourse;
+    const bool inertialMidcourse = spec_.capabilityVersion == 0
+        ? (radar || passiveRf || insGps || semiLaser) : spec_.inertialMidcourse;
     out.supported = sarh ? in.illuminated : in.supported && acceptsUpdates;
     if (acceptsUpdates && in.supported && in.estimate && valid(*in.estimate)) {
         nextEstimate = in.estimate;
@@ -282,7 +286,7 @@ Output Guidance::update(const Input& in) {
     };
 
     const Observation* observed = nullptr;
-    const bool canObserve = (radar && nextActive) || (sarh && in.illuminated) || infrared;
+    const bool canObserve = (radar && nextActive) || (sarh && in.illuminated) || infrared || passiveRf || semiLaser;
     const bool firstCue=!initialized_ && infrared && in.launchCue!=0;
     if (canObserve) {
         if (firstCue) for (const auto& observation : in.visible)
@@ -338,6 +342,8 @@ Output Guidance::update(const Input& in) {
         nextEstimate = *observed;
         nextEstimateAge = in.ageS;
         prediction = *observed;
+    } else if (insGps && prediction) {
+        out.phase = WeaponPhase::Midcourse;
     } else if ((radar && !nextActive) || (!radar && inertialMidcourse && !nextHolding && prediction)) {
         out.phase = WeaponPhase::Midcourse;
     } else {
@@ -386,12 +392,42 @@ Output Guidance::update(const Input& in) {
     }
     if (finite(in.up) && !std::isfinite(length(in.up))) return Output{};
     const V3 up = finite(in.up) ? unit(in.up) : V3{};
-    if (out.phase == WeaponPhase::Midcourse) {
-        const double loft = std::sin(std::clamp(spec_.loftRad, 0.0, 0.7)) *
-            (spec_.executionVersion==1 ? spec_.loftAccelerationG : 2) * gravity;
-        command = add(command, lateral(scale(up, loft), heading));
+    // Genuine radar-altimeter sea-skimming cruise guidance for anti-ship missiles:
+    // descends smoothly from launch altitude to seaSkimmingAltM (e.g. 15 m MSL) and holds
+    // wave-hugging height below the ship's Earth-curvature radar horizon until terminal attack.
+    if (spec_.seaSkimmingAltM > 0.0 && std::isfinite(in.altitudeAglM) && range > 2200.0 && speed > 1e-3 && length(up) > 0.5) {
+        const V3 relHoriz = subtract(relative, scale(up, dot(relative, up)));
+        const V3 velHoriz = subtract(in.velocity, scale(up, dot(in.velocity, up)));
+        const double hRange = length(relHoriz);
+        const double hSpeed = length(velHoriz);
+        V3 horizCmd{};
+        if (hRange > 1.0 && hSpeed > 1.0) {
+            const V3 hHeading = unit(velHoriz);
+            const V3 relVelHoriz = subtract(relativeVelocity, scale(up, dot(relativeVelocity, up)));
+            const double hClosing = std::max(10.0, -dot(relVelHoriz, unit(relHoriz)));
+            const V3 hNum = cross(relHoriz, relVelHoriz);
+            const double gain = (spec_.executionVersion == 1 ? spec_.navigationGain : 3.5) * hClosing;
+            const V3 hLineRate = scale(hNum, (1.0 / hRange) / hRange);
+            horizCmd = lateral(scale(cross(hLineRate, hHeading), gain), hHeading);
+            horizCmd = subtract(horizCmd, scale(up, dot(horizCmd, up)));
+        }
+        const double altErrM = spec_.seaSkimmingAltM - in.altitudeAglM;
+        const double vUp = dot(in.velocity, up);
+        const double maxClimbMs = 55.0;
+        const double maxDiveMs = -std::clamp(0.45 * std::max(in.altitudeAglM - spec_.seaSkimmingAltM, 0.0), 15.0, 145.0);
+        const double desiredVUp = std::clamp(altErrM * 0.55, maxDiveMs, maxClimbMs);
+        const double aVert = std::clamp((desiredVUp - vUp) * 1.85, -3.5 * gravity, 5.5 * gravity);
+        command = add(horizCmd, scale(up, aVert + gravity));
+        command = lateral(command, heading);
+        command = add(command, scale(up, gravity * (1.0 - dot(up, heading) * dot(up, heading))));
+    } else {
+        if (out.phase == WeaponPhase::Midcourse && spec_.loftRad > 0.0) {
+            const double loft = std::sin(std::clamp(spec_.loftRad, 0.0, 0.7)) *
+                (spec_.executionVersion==1 ? spec_.loftAccelerationG : 2) * gravity;
+            command = add(command, lateral(scale(up, loft), heading));
+        }
+        command = add(command, scale(up, gravity));
     }
-    command = add(command, scale(up, gravity));
     const double magnitude = length(command);
     if (!finite(command) || !std::isfinite(magnitude)) return Output{};
     if (magnitude > maximum && magnitude > 1e-9) command = scale(command, maximum / magnitude);

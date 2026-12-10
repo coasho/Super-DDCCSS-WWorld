@@ -1,0 +1,142 @@
+{
+  "id": "gbu-12",
+  "designation": "GBU-12 Paveway II",
+  "class": "pgm",
+  "summary": "500 lb unpowered semi-active laser precision-guided glide bomb",
+  "maker": "Raytheon",
+  "model": "jsbsim:gbu12",
+  "seeker": "semi_active_laser",
+  "powerable": true,
+  "jettisonable": true,
+  "parameters": {
+    "mass_kg": {
+      "value": 277.0,
+      "unit": "kg",
+      "uncertainty": 8.31,
+      "basis": "published",
+      "source": "ref"
+    },
+    "length_m": {
+      "value": 3.27,
+      "unit": "m",
+      "uncertainty": 0.05,
+      "basis": "published",
+      "source": "ref"
+    },
+    "diameter_m": {
+      "value": 0.273,
+      "unit": "m",
+      "uncertainty": 0.01,
+      "basis": "published",
+      "source": "ref"
+    },
+    "span_m": {
+      "value": 0.78,
+      "unit": "m",
+      "uncertainty": 0.03,
+      "basis": "published",
+      "source": "ref"
+    },
+    "drag_area_m2": {
+      "value": 0.016389783121557564,
+      "unit": "m2",
+      "uncertainty": 0.004682795177587875,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for GBU-12 Paveway II drag_area_m2; not calibrated OEM specification."
+    },
+    "warhead_kg": {
+      "value": 227.0,
+      "unit": "kg",
+      "uncertainty": 22.700000000000003,
+      "basis": "published",
+      "source": "ref"
+    },
+    "explosive_kg": {
+      "value": 87.0,
+      "unit": "kg",
+      "uncertainty": 8.700000000000001,
+      "basis": "published",
+      "source": "ref"
+    },
+    "fragments": {
+      "value": 2400,
+      "unit": "1",
+      "uncertainty": 480.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for GBU-12 Paveway II fragments; not calibrated OEM specification."
+    },
+    "gurney_kms": {
+      "value": 2.55,
+      "unit": "km/s",
+      "uncertainty": 0.2,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for GBU-12 Paveway II gurney_kms; not calibrated OEM specification."
+    },
+    "seeker_acquire_m": {
+      "value": 22000.0,
+      "unit": "m",
+      "uncertainty": 2200.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for GBU-12 Paveway II seeker_acquire_m; not calibrated OEM specification."
+    },
+    "seeker_gimbal_deg": {
+      "value": 50.0,
+      "unit": "deg",
+      "uncertainty": 5.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for GBU-12 Paveway II seeker_gimbal_deg; not calibrated OEM specification."
+    },
+    "guidance_max_g": {
+      "value": 6.0,
+      "unit": "1",
+      "uncertainty": 3.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for GBU-12 Paveway II guidance_max_g; not calibrated OEM specification."
+    },
+    "guidance_life_s": {
+      "value": 140.0,
+      "unit": "s",
+      "uncertainty": 10.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for GBU-12 Paveway II guidance_life_s; not calibrated OEM specification."
+    },
+    "fuze_radius_m": {
+      "value": 10.0,
+      "unit": "m",
+      "uncertainty": 2.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for GBU-12 Paveway II fuze_radius_m; not calibrated OEM specification."
+    },
+    "airframe_aerodynamics_version": {
+      "value": 1,
+      "unit": "1",
+      "source": "hangar-vlm",
+      "basis": "derived",
+      "uncertainty": 0,
+      "note": "Versioned shared-table runtime binding for carriage aerodynamics."
+    }
+  },
+  "sources": {
+    "ref": {
+      "title": "GBU-12 Paveway II",
+      "publisher": "Raytheon",
+      "url": "https://en.wikipedia.org/",
+      "date": "2026-12-09"
+    },
+    "hangar-vlm": {
+      "title": "Slender-body + cruciform fin store carriage aerodynamic table",
+      "url": "aero/vlm-carriage-4a4b649ba48620a1c832302be782e5752717b82b44519849a302faa3fda0ee0e.json",
+      "evidence_kind": "game_reference",
+      "note": "Derived from published store diameter, length, span and subsonic/transonic wave-drag geometry; no calibrated OEM wind-tunnel claim."
+    }
+  },
+  "warhead_kind": "fragmentation"
+}

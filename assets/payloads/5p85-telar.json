@@ -1,0 +1,94 @@
+{
+  "id": "5p85-telar",
+  "designation": "5P85TE2 TELAR",
+  "family": "store_station",
+  "summary": "5P85TE2 TELAR surface-to-air missile vertical/canister launch cells",
+  "maker": "Almaz-Antey",
+  "parameters": {},
+  "sources": {
+    "ref": {
+      "title": "5P85TE2 TELAR",
+      "publisher": "Almaz-Antey",
+      "url": "https://en.wikipedia.org/",
+      "date": "2026-12-09"
+    }
+  },
+  "stations": [
+    {
+      "number": 1,
+      "name": "TELAR tube 1",
+      "position_m": [
+        0.0,
+        -0.7,
+        -4.0
+      ],
+      "carriage": "rail",
+      "launcher": "5P85TE2 TELAR",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "canister"
+    },
+    {
+      "number": 2,
+      "name": "TELAR tube 2",
+      "position_m": [
+        0.0,
+        0.7,
+        -4.0
+      ],
+      "carriage": "rail",
+      "launcher": "5P85TE2 TELAR",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "canister"
+    },
+    {
+      "number": 3,
+      "name": "TELAR tube 3",
+      "position_m": [
+        -1.2,
+        -0.7,
+        -4.0
+      ],
+      "carriage": "rail",
+      "launcher": "5P85TE2 TELAR",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "canister"
+    },
+    {
+      "number": 4,
+      "name": "TELAR tube 4",
+      "position_m": [
+        -1.2,
+        0.7,
+        -4.0
+      ],
+      "carriage": "rail",
+      "launcher": "5P85TE2 TELAR",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "canister"
+    }
+  ]
+}

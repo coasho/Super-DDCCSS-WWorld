@@ -25,7 +25,10 @@
       "launcher": "ejector rack",
       "ejection_ms": 3.0,
       "takes": [
-        "missile_ag"
+        "missile_ag",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 500.0,
       "capacity": 1,
@@ -44,7 +47,10 @@
       "launcher": "ejector rack",
       "ejection_ms": 3.0,
       "takes": [
-        "pod"
+        "pod",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 1000.0,
       "capacity": 1,
@@ -63,7 +69,10 @@
       "launcher": "ejector rack",
       "ejection_ms": 3.0,
       "takes": [
-        "tank"
+        "tank",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 1600.0,
       "capacity": 1,
@@ -102,7 +111,10 @@
       "ejection_ms": 3.0,
       "takes": [
         "pod",
-        "tank"
+        "tank",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 1600.0,
       "capacity": 1,
@@ -140,7 +152,10 @@
       "launcher": "ejector rack",
       "ejection_ms": 3.0,
       "takes": [
-        "tank"
+        "tank",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 1600.0,
       "capacity": 1,
@@ -159,7 +174,10 @@
       "launcher": "ejector rack",
       "ejection_ms": 3.0,
       "takes": [
-        "pod"
+        "pod",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 1000.0,
       "capacity": 1,
@@ -178,7 +196,10 @@
       "launcher": "ejector rack",
       "ejection_ms": 3.0,
       "takes": [
-        "missile_ag"
+        "missile_ag",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 500.0,
       "capacity": 1,

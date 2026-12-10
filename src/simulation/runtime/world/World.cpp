@@ -21,6 +21,7 @@
 #include "simulation/flight_control/Profile.h"
 #include "fsim/ControllerRegistry.h"
 #include "simulation/flight/JsbsimModel.h"
+#include "simulation/flight/SurfaceUnitModel.h"
 #include "simulation/mission_systems/ea/Jammer.h"
 #include "simulation/mission_systems/gun/Gun.h"
 #include "simulation/mission_systems/radar/Radar.h"
@@ -63,11 +64,20 @@ std::optional<ms::weapon::Spec> legacyWeaponSpec(const ms::StoreCard& card,std::
     spec.seeker=card.seeker;
     const bool infrared=spec.seeker.find("infrared")!=std::string::npos;
     const bool semi=spec.seeker=="semi_active_radar";
-    spec.acquireM=card.value("seeker_acquire_m",infrared ? 13000.0 : (semi ? 60000.0 : 17000.0));
+    const bool passiveRf=spec.seeker=="passive_rf";
+    const bool insGps=spec.seeker=="ins_gps";
+    const bool semiLaser=spec.seeker=="semi_active_laser";
+    spec.seaSkimmingAltM=card.value("sea_skimming_alt_m",0.0);
+    spec.armBandMinHz=card.value("arm_band_min_hz",2.0e9);
+    spec.armBandMaxHz=card.value("arm_band_max_hz",18.0e9);
+    spec.armSensitivityDbm=card.value("arm_sensitivity_dbm",-65.0);
+    spec.acquireM=card.value("seeker_acquire_m",infrared ? 13000.0 : (semi ? 60000.0 : (passiveRf ? 160000.0 : (semiLaser ? 20000.0 : 17000.0))));
     spec.gimbalRad=card.value("seeker_gimbal_deg",infrared ? 45.0 : 60.0)*units::kPi/180;
-    spec.maxG=card.value("guidance_max_g",infrared ? 40.0 : 35.0);
+    spec.maxG=card.value("guidance_max_g",(insGps || semiLaser) ? 6.0 : (infrared ? 40.0 : 35.0));
     spec.lifeS=card.value("guidance_life_s",infrared ? 45.0 : 110.0);
-    spec.loftRad=infrared ? 0 : 20*units::kPi/180;
+    const double defaultLoftDeg=(infrared || insGps || semiLaser || spec.seaSkimmingAltM > 0.0) ? 0.0 : 20.0;
+    spec.loftRad=card.value("guidance_loft_deg",defaultLoftDeg)*units::kPi/180;
+    spec.armingS=card.value("fuze_arming_s",1.0);
     spec.fuzeM=card.value("fuze_radius_m",7+std::sqrt(card.value("warhead_kg",12)));
     const auto& capabilities=card.guidanceCapabilities;
     spec.capabilityVersion=capabilities.version;
@@ -201,7 +211,9 @@ bool World::bindPayloadProfile(std::shared_ptr<const ms::StoreCard> card,const s
     }
     if (library.empty()) {error="store component source was not retained with its loaded card";return deny();}
     ms::components::ProfileV1 resolved;
-    if (!ms::components::readProfileV1(library/(card->id+".json"),*card,resolved,error)) return deny();
+    const auto directCardPath = library / (card->id + ".json");
+    const auto cardPath = std::filesystem::is_regular_file(directCardPath) ? directCardPath : (library / "tactical" / (card->id + ".json"));
+    if (!ms::components::readProfileV1(cardPath,*card,resolved,error)) return deny();
     std::error_code fileError; const auto origin=std::filesystem::weakly_canonical(library,fileError);
     if (fileError) {error="cannot canonicalize store component source";return deny();}
     auto profile=std::make_shared<const ms::components::ProfileV1>(std::move(resolved));
@@ -490,8 +502,8 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
         LOG_ERROR("session") << "bad vehicle type '" << spec.type << "'";
         return 0;
     }
-    if (family != "jsbsim") {
-        LOG_ERROR("session") << "unknown flight model family '" << family << "' (only jsbsim in this build)";
+    if (family != "jsbsim" && family != "surface") {
+        LOG_ERROR("session") << "unknown flight model family '" << family << "' (expected jsbsim or surface)";
         return 0;
     }
     if (!spec.name.empty() && find(spec.name) != 0) {
@@ -524,8 +536,21 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
         }
     }
     if (slot == static_cast<std::size_t>(-1)) {
-        const sim::AircraftSpec files{aircraft, jsbsimRoot_,
-                                      spec.aircraftDir.empty() ? io::AssetResolver{}.findAircraft(aircraft, jsbsimRoot_) : spec.aircraftDir};
+        const bool isSurface = (family == "surface");
+        std::filesystem::path resolvedDir = spec.aircraftDir;
+        if (resolvedDir.empty()) {
+            if (isSurface) {
+                if (const auto surfDir = io::AssetResolver{}.find("surface")) {
+                    if (std::filesystem::is_regular_file(*surfDir / aircraft / "payloads.json")) resolvedDir = *surfDir;
+                }
+                if (resolvedDir.empty() && std::filesystem::is_regular_file(std::filesystem::path("assets/surface") / aircraft / "payloads.json")) {
+                    resolvedDir = std::filesystem::path("assets/surface");
+                }
+            } else {
+                resolvedDir = io::AssetResolver{}.findAircraft(aircraft, jsbsimRoot_);
+            }
+        }
+        const sim::AircraftSpec files{aircraft, jsbsimRoot_, resolvedDir};
         std::unique_ptr<sim::FlightModel> model;
         if (preloaded) {
             model = std::move(preloaded);
@@ -533,6 +558,14 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
                 LOG_ERROR("session") << "failed to load aircraft '" << aircraft << "'";
                 return 0;
             }
+        } else if (isSurface) {
+            auto surf = std::make_unique<sim::SurfaceUnitModel>(options_.dt, ground_);
+            surf->seed(options_.seed ^ (static_cast<std::uint64_t>(nextId_) * 0x9E3779B97F4A7C15ull));
+            if (!surf->load(files, spec.initial)) {
+                LOG_ERROR("session") << "failed to load surface unit '" << aircraft << "'";
+                return 0;
+            }
+            model = std::move(surf);
         } else {
             if (spec.aircraftDir.empty()) {
                 if (auto warm = popStandbyModel(aircraft)) {
@@ -587,7 +620,7 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
                 else if(!liquidError.empty())LOG_WARN("session") << "legacy liquid declaration: " << liquidError;
             }
             // its point masses' names in order (their properties are indexed so): the stations' are hangar's "station N"
-            {
+            if (!isSurface) {
                 std::ifstream in(dir / aircraft / (aircraft + ".xml"), std::ios::binary);
                 std::stringstream text;
                 text << in.rdbuf();
@@ -2803,8 +2836,28 @@ void World::step(unsigned n) {
             stepGroundContacts(stepDtS);
             // an aircraft, or a piece of one, that struck the ground: what the strike does to it (MS-7g)
             for (std::size_t s = 0; s < entries_.size() && s < after.size() && s < stepStates_.size(); ++s)
-                if (Entry* e = entries_[s].get(); e && e->info.role != ms::Role::Weapon && after[s].crashed && !stepStates_[s].crashed)
+                if (Entry* e = entries_[s].get(); e && e->info.role != ms::Role::Weapon && after[s].crashed && !stepStates_[s].crashed &&
+                    e->info.type.rfind("surface:", 0) != 0)
                     impacted(*e, stepStates_[s], after[s]);
+            // Enforce physical subsystem kill on damaged/sinking surface combatants & SAM sites:
+            // once radar or VLS is knocked out or the hull sinks, fail those payloads immediately.
+            for (std::size_t s = 0; s < entries_.size(); ++s) {
+                Entry* e = entries_[s].get();
+                if (!e || e->info.type.rfind("surface:", 0) != 0) continue;
+                const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(&pool_->vehicle(e->slot));
+                if (!surf) continue;
+                const auto& dm = surf->damageState();
+                if (dm.radarDisabled || dm.launcherDisabled || dm.sunk) {
+                    for (const auto& p : e->ms.payloads()) {
+                        if ((dm.radarDisabled || dm.sunk) && p.family == ms::Family::AirRadar && p.state != ms::PayloadState::Failed) {
+                            e->ms.setFailed(p.index, true, simTime_);
+                        }
+                        if ((dm.launcherDisabled || dm.sunk) && p.family == ms::Family::StoreStation && p.state != ms::PayloadState::Failed) {
+                            e->ms.setFailed(p.index, true, simTime_);
+                        }
+                    }
+                }
+            }
             flyReleases(); // (the stores the store management released this step)
             stepDamage();  // (the damaged: their leaks, fires and loads - MS-7g)
             debrisField_.step(options_.dt * options_.frameSkip, ground_.get(), environment_, simTime_);

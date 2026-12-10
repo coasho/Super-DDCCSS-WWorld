@@ -1,0 +1,150 @@
+{
+  "id": "yj-12",
+  "designation": "YJ-12",
+  "class": "ashm",
+  "summary": "Supersonic ramjet sea-skimming anti-ship missile with heavy SAP warhead",
+  "maker": "CASIC",
+  "model": "jsbsim:yj12",
+  "seeker": "active_radar",
+  "powerable": true,
+  "jettisonable": true,
+  "parameters": {
+    "mass_kg": {
+      "value": 2000.0,
+      "unit": "kg",
+      "uncertainty": 60.0,
+      "basis": "published",
+      "source": "ref"
+    },
+    "length_m": {
+      "value": 7.0,
+      "unit": "m",
+      "uncertainty": 0.05,
+      "basis": "published",
+      "source": "ref"
+    },
+    "diameter_m": {
+      "value": 0.65,
+      "unit": "m",
+      "uncertainty": 0.01,
+      "basis": "published",
+      "source": "ref"
+    },
+    "span_m": {
+      "value": 1.4,
+      "unit": "m",
+      "uncertainty": 0.03,
+      "basis": "published",
+      "source": "ref"
+    },
+    "drag_area_m2": {
+      "value": 0.09291260272991814,
+      "unit": "m2",
+      "uncertainty": 0.026546457922833753,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-12 drag_area_m2; not calibrated OEM specification."
+    },
+    "warhead_kg": {
+      "value": 300.0,
+      "unit": "kg",
+      "uncertainty": 30.0,
+      "basis": "published",
+      "source": "ref"
+    },
+    "explosive_kg": {
+      "value": 260.0,
+      "unit": "kg",
+      "uncertainty": 26.0,
+      "basis": "published",
+      "source": "ref"
+    },
+    "fragments": {
+      "value": 2400,
+      "unit": "1",
+      "uncertainty": 480.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-12 fragments; not calibrated OEM specification."
+    },
+    "gurney_kms": {
+      "value": 2.55,
+      "unit": "km/s",
+      "uncertainty": 0.2,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-12 gurney_kms; not calibrated OEM specification."
+    },
+    "seeker_acquire_m": {
+      "value": 32000.0,
+      "unit": "m",
+      "uncertainty": 3200.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-12 seeker_acquire_m; not calibrated OEM specification."
+    },
+    "seeker_gimbal_deg": {
+      "value": 50.0,
+      "unit": "deg",
+      "uncertainty": 5.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-12 seeker_gimbal_deg; not calibrated OEM specification."
+    },
+    "guidance_max_g": {
+      "value": 16.0,
+      "unit": "1",
+      "uncertainty": 3.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-12 guidance_max_g; not calibrated OEM specification."
+    },
+    "guidance_life_s": {
+      "value": 220.0,
+      "unit": "s",
+      "uncertainty": 10.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-12 guidance_life_s; not calibrated OEM specification."
+    },
+    "fuze_radius_m": {
+      "value": 15.0,
+      "unit": "m",
+      "uncertainty": 2.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-12 fuze_radius_m; not calibrated OEM specification."
+    },
+    "sea_skimming_alt_m": {
+      "value": 15.0,
+      "unit": "m",
+      "uncertainty": 0.75,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for YJ-12 sea_skimming_alt_m; not calibrated OEM specification."
+    },
+    "airframe_aerodynamics_version": {
+      "value": 1,
+      "unit": "1",
+      "source": "hangar-vlm",
+      "basis": "derived",
+      "uncertainty": 0,
+      "note": "Versioned shared-table runtime binding for carriage aerodynamics."
+    }
+  },
+  "sources": {
+    "ref": {
+      "title": "YJ-12",
+      "publisher": "CASIC",
+      "url": "https://en.wikipedia.org/",
+      "date": "2026-12-09"
+    },
+    "hangar-vlm": {
+      "title": "Slender-body + cruciform fin store carriage aerodynamic table",
+      "url": "aero/vlm-carriage-ec07dc400b50bfddefc396d6290141120baa7da035b7e1977512aac9f3ee0dbf.json",
+      "evidence_kind": "game_reference",
+      "note": "Derived from published store diameter, length, span and subsonic/transonic wave-drag geometry; no calibrated OEM wind-tunnel claim."
+    }
+  },
+  "warhead_kind": "fragmentation"
+}

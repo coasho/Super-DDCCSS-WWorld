@@ -26,7 +26,10 @@
       "ejection_ms": 3.0,
       "takes": [
         "tank",
-        "aam"
+        "aam",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 1000.0,
       "capacity": 1,
@@ -46,7 +49,10 @@
       "ejection_ms": 3.0,
       "takes": [
         "tank",
-        "aam"
+        "aam",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 1500.0,
       "capacity": 1,
@@ -178,7 +184,10 @@
       "ejection_ms": 3.0,
       "takes": [
         "tank",
-        "aam"
+        "aam",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 1500.0,
       "capacity": 1,
@@ -198,7 +207,10 @@
       "ejection_ms": 3.0,
       "takes": [
         "tank",
-        "aam"
+        "aam",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 1000.0,
       "capacity": 1,

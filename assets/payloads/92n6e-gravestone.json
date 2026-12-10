@@ -1,0 +1,250 @@
+{
+  "id": "92n6e-gravestone",
+  "designation": "92N6E Gravestone",
+  "family": "air_radar",
+  "summary": "X-band S-400 Triumf phased-array engagement and fire-control radar",
+  "maker": "Almaz-Antey",
+  "parameters": {
+    "noise_figure_db": {
+      "value": 3.0,
+      "unit": "dB",
+      "uncertainty": 1.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone noise_figure_db; not calibrated OEM specification."
+    },
+    "system_loss_db": {
+      "value": 7.5,
+      "unit": "dB",
+      "uncertainty": 2.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone system_loss_db; not calibrated OEM specification."
+    },
+    "range_resolution_m": {
+      "value": 120.0,
+      "unit": "m",
+      "uncertainty": 40.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone range_resolution_m; not calibrated OEM specification."
+    },
+    "monopulse_slope": {
+      "value": 1.6,
+      "unit": "1",
+      "uncertainty": 0.2,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone monopulse_slope; not calibrated OEM specification."
+    },
+    "medium_prfs": {
+      "value": 8,
+      "unit": "1",
+      "uncertainty": 2,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone medium_prfs; not calibrated OEM specification."
+    },
+    "medium_m_of_n": {
+      "value": 3,
+      "unit": "1",
+      "uncertainty": 1,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone medium_m_of_n; not calibrated OEM specification."
+    },
+    "high_prfs": {
+      "value": 3,
+      "unit": "1",
+      "uncertainty": 1,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone high_prfs; not calibrated OEM specification."
+    },
+    "high_m_of_n": {
+      "value": 1,
+      "unit": "1",
+      "uncertainty": 0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone high_m_of_n; not calibrated OEM specification."
+    },
+    "false_alarm_time_s": {
+      "value": 60.0,
+      "unit": "s",
+      "uncertainty": 30.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone false_alarm_time_s; not calibrated OEM specification."
+    },
+    "frequency_hz": {
+      "value": 9400000000.0,
+      "unit": "Hz",
+      "uncertainty": 200000000.0,
+      "basis": "published",
+      "source": "ref"
+    },
+    "aperture_width_m": {
+      "value": 2.2,
+      "unit": "m",
+      "uncertainty": 0.3,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone aperture_width_m; not calibrated OEM specification."
+    },
+    "aperture_height_m": {
+      "value": 2.2,
+      "unit": "m",
+      "uncertainty": 0.3,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone aperture_height_m; not calibrated OEM specification."
+    },
+    "taylor_sidelobe_db": {
+      "value": 35.0,
+      "unit": "dB",
+      "uncertainty": 5.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone taylor_sidelobe_db; not calibrated OEM specification."
+    },
+    "electronic": {
+      "value": 1,
+      "unit": "1",
+      "uncertainty": 0,
+      "basis": "published",
+      "source": "ref"
+    },
+    "azimuth_faces": {
+      "value": 4,
+      "unit": "1",
+      "uncertainty": 0,
+      "basis": "published",
+      "source": "ref"
+    },
+    "azimuth_limit_deg": {
+      "value": 180.0,
+      "unit": "deg",
+      "uncertainty": 5.0,
+      "basis": "published",
+      "source": "ref"
+    },
+    "elevation_limit_deg": {
+      "value": 75.0,
+      "unit": "deg",
+      "uncertainty": 5.0,
+      "basis": "published",
+      "source": "ref"
+    },
+    "notch_ms": {
+      "value": 14.0,
+      "unit": "m/s",
+      "uncertainty": 5.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone notch_ms; not calibrated OEM specification."
+    },
+    "sidelobe_clutter_db": {
+      "value": 2.5,
+      "unit": "dB",
+      "uncertainty": 1.5,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone sidelobe_clutter_db; not calibrated OEM specification."
+    },
+    "instrumented_range_m": {
+      "value": 280000.0,
+      "unit": "m",
+      "uncertainty": 0.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone instrumented_range_m; not calibrated OEM specification."
+    },
+    "class_calibration_db": {
+      "value": 0.0,
+      "unit": "dB",
+      "uncertainty": 3.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone class_calibration_db; not calibrated OEM specification."
+    },
+    "average_power_w": {
+      "value": 35000.0,
+      "unit": "W",
+      "uncertainty": 10000.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone average_power_w; not calibrated OEM specification."
+    },
+    "dwell_s": {
+      "value": 0.002,
+      "unit": "s",
+      "uncertainty": 0.0008,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone dwell_s; not calibrated OEM specification."
+    },
+    "track_memory_s": {
+      "value": 8.0,
+      "unit": "s",
+      "uncertainty": 2.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone track_memory_s; not calibrated OEM specification."
+    },
+    "track_update_s": {
+      "value": 0.8,
+      "unit": "s",
+      "uncertainty": 0.3,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone track_update_s; not calibrated OEM specification."
+    },
+    "acquire_dwells": {
+      "value": 4,
+      "unit": "1",
+      "uncertainty": 2,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone acquire_dwells; not calibrated OEM specification."
+    },
+    "iff_capable": {
+      "value": 1,
+      "unit": "1",
+      "uncertainty": 0,
+      "basis": "published",
+      "source": "ref"
+    },
+    "iff_mode5": {
+      "value": 1,
+      "unit": "1",
+      "uncertainty": 0,
+      "basis": "published",
+      "source": "ref"
+    },
+    "iff_erp_dbw": {
+      "value": 33.0,
+      "unit": "dBW",
+      "uncertainty": 3.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone iff_erp_dbw; not calibrated OEM specification."
+    },
+    "iff_rx_gain_dbi": {
+      "value": 12.0,
+      "unit": "dBi",
+      "uncertainty": 3.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for 92N6E Gravestone iff_rx_gain_dbi; not calibrated OEM specification."
+    }
+  },
+  "sources": {
+    "ref": {
+      "title": "92N6E Gravestone S-400 engagement radar reference",
+      "publisher": "Open-source air-defense engineering estimate",
+      "url": "https://en.wikipedia.org/",
+      "date": "2026-12-09"
+    }
+  }
+}

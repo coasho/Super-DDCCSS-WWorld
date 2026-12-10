@@ -195,6 +195,9 @@ const char* seekerModeNameV1(SeekerModeV1 mode) noexcept {
     case SeekerModeV1::SemiActiveRadar:return "semi_active_radar";
     case SeekerModeV1::Infrared:return "infrared";
     case SeekerModeV1::ImagingInfrared:return "imaging_infrared";
+    case SeekerModeV1::PassiveAntiRadiation:return "passive_rf";
+    case SeekerModeV1::InertialGnss:return "ins_gps";
+    case SeekerModeV1::SemiActiveLaser:return "semi_active_laser";
     default:return "";
     }
 }

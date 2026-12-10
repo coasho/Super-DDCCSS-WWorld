@@ -69,7 +69,10 @@
       "ejection_ms": 3.0,
       "takes": [
         "aam",
-        "bomb"
+        "bomb",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 1587.6,
       "capacity": 1,
@@ -89,7 +92,10 @@
       "ejection_ms": 3.0,
       "takes": [
         "bomb",
-        "tank"
+        "tank",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 2041.2,
       "capacity": 1,
@@ -110,7 +116,10 @@
       "takes": [
         "bomb",
         "tank",
-        "pod"
+        "pod",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 1050.0,
       "capacity": 1,
@@ -130,7 +139,10 @@
       "ejection_ms": 3.0,
       "takes": [
         "bomb",
-        "tank"
+        "tank",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 2041.2,
       "capacity": 1,
@@ -150,7 +162,10 @@
       "ejection_ms": 3.0,
       "takes": [
         "aam",
-        "bomb"
+        "bomb",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 1587.6,
       "capacity": 1,

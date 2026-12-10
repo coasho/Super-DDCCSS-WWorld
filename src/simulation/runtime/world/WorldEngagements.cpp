@@ -8,6 +8,7 @@
 #include "simulation/mission_systems/components/implementations/seeker/ThermalReticleReceiverV1.h"
 #include "simulation/mission_systems/components/support/ReceiverConfiguration.h"
 #include "simulation/flight/NativeThermalSourceV1.h"
+#include "simulation/flight/SurfaceUnitModel.h"
 #include "simulation/flight/GroundProvider.h"
 #include "foundation/io/AssetResolver.h"
 #include "foundation/core/Log.h"
@@ -996,6 +997,7 @@ void World::prepareEngagements() {
         in.ageS=simTime_-e->info.launchTimeS;
         in.launchCue=heat?e->launchSeekerCue:0;
         in.up={std::cos(s.latitudeRad)*std::cos(s.longitudeRad),std::cos(s.latitudeRad)*std::sin(s.longitudeRad),std::sin(s.latitudeRad)};
+        in.altitudeAglM=s.altitudeAglM;
         if(!e->seekerProvider) {
             // A formally uninstalled terminal seeker cannot enumerate candidate
             // truth or refresh the authorized launch-time aimpoint.
@@ -1053,6 +1055,25 @@ void World::prepareEngagements() {
             }
         }
         const bool semi=spec.seeker=="semi_active_radar";
+        const bool passiveRf=spec.seeker=="passive_rf";
+        const bool insGps=spec.seeker=="ins_gps";
+        const bool semiLaser=spec.seeker=="semi_active_laser";
+        // For non-AAM tactical seekers (SAMs, ARMs, AShMs) with a live launcher radar track designation,
+        // propagate genuine datalink midcourse updates from the launcher's current track estimate (not truth).
+        if(!in.supported && !deliveredInput && d && launcher && d->valid && !passiveRf && !insGps && !semiLaser) {
+            sim::VehicleState est{};
+            if(resolveWeaponTarget(launcher->info.id, e->origin.target, est)) {
+                in.supported = true;
+                in.estimate = ms::weapon::Observation{e->origin.target, point(est.positionEcef), velocity(est), false};
+            }
+        }
+        // Genuine GNSS jamming impact on INS/GPS guided munitions (JDAM): deterministic INS drift on own navigation.
+        if(insGps && e->pntCoupling.gnssDenied) {
+            const double driftM = std::clamp(in.ageS * 1.4, 0.0, 45.0);
+            const double az = static_cast<double>(e->info.id % 37u) * 0.17;
+            in.position.x += driftM * std::cos(az);
+            in.position.y += driftM * std::sin(az);
+        }
         ms::components::ThermalSceneFrameV1 thermalScene;
         ms::components::ThermalSceneFrameV1 secondThermalScene;
         if(thermalReceiver) {
@@ -1156,7 +1177,86 @@ void World::prepareEngagements() {
         };
         // Seeker observations, not omniscient updates: range, aspect, gimbal and Doppler gates.
         // basis: assumed. IR aspect/afterburner factors, 28 m/s notch and decoy response are game estimates.
-        if (buildThermalScene) {
+        if (passiveRf) {
+            // Genuine passive anti-radiation homing (AGM-88E / YJ-91):
+            // observes STRICTLY live emitting radars in World::emissions_ (never target truth!).
+            // If the SAM radar shuts down (EMCON blink), the emission vanishes from emissions_,
+            // dropping tracking so Guidance transitions to INS last-known-emitter memory.
+            constexpr double kFourPiOverC = 4.0 * 3.14159265358979323846 / 299792458.0;
+            for (const ms::Emission& em : emissions_) {
+                if (!em.state || em.entity == e->info.id || em.entity == e->info.launcher) continue;
+                if (em.mode != ms::EmitterMode::Search && em.mode != ms::EmitterMode::Lock &&
+                    em.mode != ms::EmitterMode::Illumination) continue;
+                const double watts = em.peakPowerW > 0.0 ? em.peakPowerW : em.powerW;
+                if (!(watts > 0.0)) continue;
+                if (em.frequencyHz < spec.armBandMinHz || em.frequencyHz > spec.armBandMaxHz) continue;
+                const V emPos = point(em.state->positionEcef);
+                const V rel = delta(emPos, physicalPosition);
+                const double range = length(rel);
+                if (range < seeker.minimumRangeM || range > spec.acquireM) continue;
+                // Real P.528 + terrain masking + transmitter antenna gain + ARM receiver sensitivity.
+                bool masked = false;
+                double excessDb = 0.0;
+                const std::uint32_t idLo = std::min(e->info.id, em.entity);
+                const std::uint32_t idHi = std::max(e->info.id, em.entity);
+                const PathKey pk{idLo, idHi, em.frequencyHz};
+                if (const PathExcess* hit = pathExcess_.find(pk); hit && hit->hasLoss && simTime_ - hit->timeS < 0.5) {
+                    masked = hit->terrainMasked;
+                    excessDb = hit->excessDb;
+                } else {
+                    ms::rf::PathOptions po;
+                    po.ground = ground_.get();
+                    po.frequencyHz = em.frequencyHz;
+                    const auto pr = ms::rf::computePath(
+                        {s.latitudeRad, s.longitudeRad, s.altitudeMslM},
+                        {em.state->latitudeRad, em.state->longitudeRad, em.state->altitudeMslM}, po);
+                    masked = pr.terrainMasked || !std::isfinite(pr.totalDb);
+                    excessDb = masked ? 0.0 : std::max(0.0, pr.totalDb - pr.freeSpaceDb);
+                }
+                if (masked) continue;
+                const double txGainDbi = em.gainTowardsDbi(s.positionEcef);
+                const double lossDb = 20.0 * std::log10(kFourPiOverC * std::max(range, 1.0) * em.frequencyHz) + excessDb;
+                const double rxDbm = 10.0 * std::log10(std::max(watts, 1e-12) * 1000.0) + txGainDbi - lossDb;
+                if (rxDbm < spec.armSensitivityDbm) continue;
+                const double signal = std::max(1e-3, std::pow(10.0, std::clamp((rxDbm - spec.armSensitivityDbm) / 20.0, 0.0, 4.0)));
+                in.visible.push_back({em.entity, emPos, velocity(*em.state), false, signal, spec.acquireM});
+            }
+        } else if (semiLaser) {
+            // Genuine semi-active laser seeker (GBU-12 Paveway II):
+            // requires live designating launcher within 25 km and clear optical LOS from BOTH
+            // designator->target and bomb->target (attenuated by heavy precipitation).
+            if (launcher && launcher->info.alive && !pool_->states()[launcher->slot].crashed &&
+                environment_.precipitation < 0.85) {
+                const auto& lState = pool_->states()[launcher->slot];
+                const V lPos = point(lState.positionEcef);
+                sim::VehicleState tgtState{};
+                const Entry* tgtEntry = (e->origin.target > 0u && e->origin.target < kDesignations) ? entry(e->origin.target) : nullptr;
+                bool haveSpot = false;
+                V spotPos{}, spotVel{};
+                std::uint32_t spotId = e->origin.target;
+                if (tgtEntry && tgtEntry->info.alive && !pool_->states()[tgtEntry->slot].crashed) {
+                    tgtState = pool_->states()[tgtEntry->slot];
+                    spotPos = point(tgtState.positionEcef);
+                    spotVel = velocity(tgtState);
+                    haveSpot = true;
+                } else if (e->origin.target != 0u && resolveWeaponTarget(launcher->info.id, e->origin.target, tgtState)) {
+                    spotPos = point(tgtState.positionEcef);
+                    spotVel = velocity(tgtState);
+                    haveSpot = true;
+                }
+                if (haveSpot) {
+                    const double desigRange = length(delta(spotPos, lPos));
+                    const double bombRange = length(delta(spotPos, physicalPosition));
+                    if (desigRange <= 25000.0 && bombRange >= seeker.minimumRangeM && bombRange <= spec.acquireM &&
+                        opticalClear(lPos, spotPos, ground_.get()) &&
+                        opticalClear(physicalPosition, spotPos, ground_.get())) {
+                        in.visible.push_back({spotId ? spotId : 1u, spotPos, spotVel, false, 1.0, spec.acquireM});
+                    }
+                }
+            }
+        } else if (insGps) {
+            // Pure INS/GPS munition (GBU-31 JDAM): no terminal RF/optical seeker observations.
+        } else if (buildThermalScene) {
         for (const auto& candidate : entries_) if (candidate && candidate->info.role==ms::Role::Aircraft &&
                 candidate->info.id!=e->info.launcher && candidate->info.id!=e->info.id) {
             const auto& target=pool_->states()[candidate->slot];
@@ -1176,8 +1276,13 @@ void World::prepareEngagements() {
                 ms::RcsQuery query;
                 if(finiteSensor)query.frequencyHz=semi&&illuminator?illuminator->spec().frequencyHz:seeker.engineering.frequencyHz;
                 const auto cross=radarCrossSection(e->info.id,candidate->info.id,query);
-                if(cross&&cross->modelled){rcs=cross->sigmaM2;if(!finiteSensor)acquire=e->seekerProvider->radarRange(acquire,cross->sigmaM2,true);}
-                if (!radioReceiver&&e->seekerProvider->notched(dot(r,in.up)/range,dot(tv,r)/range)) continue;
+                if(cross&&cross->modelled){
+                    rcs=cross->sigmaM2;
+                    if(!finiteSensor)acquire=e->seekerProvider->radarRange(acquire,cross->sigmaM2,true);
+                    if(spec.seaSkimmingAltM > 0.0) signal = std::max(0.1, std::sqrt(std::max(rcs, 1.0)));
+                }
+                // Sea-skimming anti-ship seekers use range-gated RCS discrimination (not airborne Doppler notch).
+                if (spec.seaSkimmingAltM <= 0.0 && !radioReceiver && e->seekerProvider->notched(dot(r,in.up)/range,dot(tv,r)/range)) continue;
             }
             if (!finiteSensor&&range>acquire) continue;
             // Terrain masking and the curved radio horizon also apply to the seeker's own sensor.
@@ -2299,6 +2404,73 @@ void World::finishEngagements() {
             groundWeaponContact(*e,groundContact,ageBefore+*groundOffset,*groundOffset);
             if(e->weaponEnded){ended.push_back(e->info.id);continue;}
             if(pendingGround())continue;
+        }
+        // Exact swept OBB hull/site impact & proximity fuze against native SurfaceUnitModel targets
+        // (warships 155-180 m long, SAM radar/TELAR complexes 20-22 m).
+        if (!burst && !e->origin.jettisoned && ms::weapon::armed(ageBefore, spec) && e->engagementPath.size() >= 2) {
+            const V p0 = e->engagementPath.front().position;
+            const V p1 = e->engagementPath.back().position;
+            double bestHitFrac = 2.0;
+            std::uint32_t bestSurfaceTarget = 0;
+            for (const auto& candidate : entries_) {
+                if (!candidate || candidate->info.id == e->info.id || candidate->info.id == e->info.launcher) continue;
+                const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(&pool_->vehicle(candidate->slot));
+                if (!surf) continue;
+                const auto& ts = pool_->states()[candidate->slot];
+                const auto& sp = surf->spec();
+                const double* R = ts.rotationBodyToEcef;
+                auto toLocal = [&](V worldPt) {
+                    const V rel = delta(worldPt, point(ts.positionEcef));
+                    return V{R[0] * rel.x + R[3] * rel.y + R[6] * rel.z,
+                             R[1] * rel.x + R[4] * rel.y + R[7] * rel.z,
+                             R[2] * rel.x + R[5] * rel.y + R[8] * rel.z};
+                };
+                const V a = toLocal(p0);
+                const V b = toLocal(p1);
+                const double pad = (spec.seeker == "passive_rf" || spec.seaSkimmingAltM > 0.0 ||
+                                    spec.seeker == "ins_gps" || spec.seeker == "semi_active_laser")
+                                       ? std::max(3.0, std::min(spec.fuzeM, 14.0))
+                                       : 2.0;
+                const double hL = 0.5 * sp.lengthM + pad;
+                const double hB = 0.5 * sp.beamM + pad;
+                const double hH = 0.5 * sp.heightM + pad;
+                const double lo[3] = {-hL, -hB, -hH};
+                const double hi[3] = { hL,  hB,  hH};
+                const double aArr[3] = {a.x, a.y, a.z};
+                const double dArr[3] = {b.x - a.x, b.y - a.y, b.z - a.z};
+                double tMin = 0.0, tMax = 1.0;
+                bool hit = true;
+                for (int axis = 0; axis < 3; ++axis) {
+                    if (std::abs(dArr[axis]) < 1e-9) {
+                        if (aArr[axis] < lo[axis] || aArr[axis] > hi[axis]) { hit = false; break; }
+                    } else {
+                        double t1 = (lo[axis] - aArr[axis]) / dArr[axis];
+                        double t2 = (hi[axis] - aArr[axis]) / dArr[axis];
+                        if (t1 > t2) std::swap(t1, t2);
+                        tMin = std::max(tMin, t1);
+                        tMax = std::min(tMax, t2);
+                        if (tMin > tMax) { hit = false; break; }
+                    }
+                }
+                if (hit && tMin >= 0.0 && tMin <= 1.0 && tMin < bestHitFrac) {
+                    bestHitFrac = tMin;
+                    bestSurfaceTarget = candidate->info.id;
+                }
+            }
+            if (bestSurfaceTarget != 0u) {
+                burst = true;
+                fraction = bestHitFrac;
+                burstTarget = bestSurfaceTarget;
+                contactInitiation = true;
+            }
+        }
+        // Armed surface-attack munitions (JDAM, LGB, ARM, AShM) detonate on live terrain/sea impact.
+        if (!burst && !e->origin.jettisoned && s.crashed && ms::weapon::armed(ageBefore, spec) &&
+            (spec.seeker == "passive_rf" || spec.seeker == "ins_gps" || spec.seeker == "semi_active_laser" ||
+             spec.seaSkimmingAltM > 0.0)) {
+            burst = true;
+            fraction = std::clamp(liveEnd / std::max(dt, 1e-6), 0.0, 1.0);
+            contactInitiation = true;
         }
         if (burst) {
             Detonation det;

@@ -1088,8 +1088,9 @@ private:
     std::uint32_t createVehicleChecked(const VehicleSpec&,const std::function<bool(sim::FlightModel&)>&,
         std::unique_ptr<sim::FlightModel> preloaded=nullptr);
     std::uint32_t launchWeaponChecked(std::uint32_t,const ms::WeaponLaunch&,const std::function<bool(sim::FlightModel&)>&,
-        std::unique_ptr<sim::FlightModel> preloaded=nullptr);
-    bool buildWeaponLaunchSpec(const Entry& from,const ms::WeaponLaunch& launch,VehicleSpec& outSpec) const;
+        std::unique_ptr<sim::FlightModel> preloaded=nullptr, std::uint32_t targetId = 0);
+    bool buildWeaponLaunchSpec(const Entry& from,const ms::WeaponLaunch& launch,VehicleSpec& outSpec,
+                               std::uint32_t targetId = 0) const;
     /// After a binding was recorded: the platform's grants and policy activities made the bindings' (bindMaService).
     void settleMaOwnership(Entry& e, std::uint32_t platform, control::ControllerId bound);
     const Entry* entry(std::uint32_t id) const noexcept;

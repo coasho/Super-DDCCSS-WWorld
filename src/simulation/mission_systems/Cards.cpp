@@ -302,7 +302,13 @@ std::shared_ptr<const Fit> readFit(const std::filesystem::path& file, const std:
                 fit->payloads.push_back(std::move(entry));
             }
         // the store cards (every one: a station may be loaded with any it takes), then the loadouts
-        fit->stores = readStoreLibrary(storeLibrary.empty() ? library.parent_path() / "stores" : storeLibrary, errors);
+        const auto storeRoot = storeLibrary.empty() ? library.parent_path() / "stores" : storeLibrary;
+        fit->stores = readStoreLibrary(storeRoot, errors);
+        if (const auto tacticalDir = storeRoot / "tactical"; std::filesystem::is_directory(tacticalDir)) {
+            for (auto& [id, card] : readStoreLibrary(tacticalDir, errors)) {
+                fit->stores.try_emplace(id, std::move(card));
+            }
+        }
         if (const core::Json* list = doc->find("loadouts"); list && list->isArray())
             for (const auto& l : list->asArray()) {
                 Loadout out;

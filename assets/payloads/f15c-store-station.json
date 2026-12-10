@@ -44,7 +44,10 @@
       "ejection_ms": 3.0,
       "takes": [
         "bomb",
-        "tank"
+        "tank",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 2100.0,
       "capacity": 1,
@@ -119,7 +122,10 @@
       "launcher": "ejector rack",
       "ejection_ms": 3.0,
       "takes": [
-        "tank"
+        "tank",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 2100.0,
       "capacity": 1,
@@ -195,7 +201,10 @@
       "ejection_ms": 3.0,
       "takes": [
         "bomb",
-        "tank"
+        "tank",
+        "arm",
+        "ashm",
+        "pgm"
       ],
       "max_kg": 2100.0,
       "capacity": 1,

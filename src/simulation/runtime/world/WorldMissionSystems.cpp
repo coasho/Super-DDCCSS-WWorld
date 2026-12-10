@@ -19,6 +19,7 @@
 #include "simulation/mission_systems/weapon/TrackKinematics.h"
 #include "simulation/flight/Attitude.h"
 #include "simulation/flight/JsbsimModel.h"
+#include "simulation/flight/SurfaceUnitModel.h"
 #include "foundation/core/Geodesy.h"
 #include "foundation/core/Log.h"
 #include "foundation/core/Units.h"
@@ -525,7 +526,11 @@ void World::flyReleases() {
             bool configured=true;
             bool armedEffects=false;
             bool releaseTerrainContact=false;
-            bool guided=!r.launch.inert && releasedCard && releasedCard->storeClass=="aam" && !releasedCard->seeker.empty();
+            const bool isGuidedClass = releasedCard &&
+                (releasedCard->storeClass == "aam" || releasedCard->storeClass == "sam" ||
+                 releasedCard->storeClass == "arm" || releasedCard->storeClass == "ashm" ||
+                 releasedCard->storeClass == "pgm");
+            bool guided=!r.launch.inert && isGuidedClass && !releasedCard->seeker.empty();
             if (releasedCard) {
                 releaseProfile=payloadProfile(*releasedCard,configurationError);
                 configured=static_cast<bool>(releaseProfile);
@@ -537,7 +542,8 @@ void World::flyReleases() {
                     if(configured && !releaseProfile->explicitProfile()) {
                         std::optional<ms::weapon::Observation> initialEstimate;
                         sim::VehicleState targetEstimate{};
-                        if(designation(r.target) && resolveWeaponTarget(launcher,r.target,targetEstimate)) {
+                        const bool allowInitialTarget = designation(r.target) || (r.target != 0 && releasedCard->storeClass != "aam");
+                        if(allowInitialTarget && resolveWeaponTarget(launcher,r.target,targetEstimate)) {
                             double v[3];ms::geom::velocityEcef(targetEstimate,v);
                             initialEstimate=ms::weapon::Observation{r.target,
                                 {targetEstimate.positionEcef[0],targetEstimate.positionEcef[1],targetEstimate.positionEcef[2]},
@@ -655,11 +661,11 @@ void World::flyReleases() {
                            a.bodyRatesRadS[0] == b.bodyRatesRadS[0] && a.bodyRatesRadS[1] == b.bodyRatesRadS[1] &&
                            a.bodyRatesRadS[2] == b.bodyRatesRadS[2];
                 };
-                if (buildWeaponLaunchSpec(*e, r.launch, actualSpec) && !sameIc(preloadedIc, actualSpec.initial)) {
+                if (buildWeaponLaunchSpec(*e, r.launch, actualSpec, r.target) && !sameIc(preloadedIc, actualSpec.initial)) {
                     if (!preloadedModel->reset(actualSpec.initial)) preloadedModel.reset();
                 }
             }
-            const std::uint32_t weapon = launchWeaponChecked(launcher,r.launch,validate,std::move(preloadedModel));
+            const std::uint32_t weapon = launchWeaponChecked(launcher,r.launch,validate,std::move(preloadedModel),r.target);
             if (nativeBindingRefused) {refuse();continue;}
             if (Entry* w = weapon ? entry(weapon) : nullptr) {
                 const auto& info = entry(launcher)->ms.stores();
@@ -822,7 +828,7 @@ void World::flyReleases() {
                         }
                     }
                     w->origin.seeker = guidance.seeker;
-                    w->origin.phase = infrared ? ms::WeaponPhase::Seeking : ms::WeaponPhase::Midcourse;
+                    w->origin.phase = (infrared || guidance.seeker == "passive_rf") ? ms::WeaponPhase::Seeking : ms::WeaponPhase::Midcourse;
                 }
                 if(releasedCard)bindWeaponLinkV1(*w,*e,*releasedCard,guided?*releaseGuidance:ms::weapon::Spec{});
                 recordEngagement("launch", *w, r.target);
@@ -1348,16 +1354,18 @@ void World::sense() {
     sensing_.clear();
     for (std::size_t s = 0; s < entries_.size(); ++s)
         if (Entry* e = entries_[s].get(); e && e->ms.sensing()) sensing_.push_back(s);
+    // Always clear previous tick's radiated emissions even when sensing_ is empty (e.g. EMCON shutdown),
+    // otherwise passive RF ARM seekers and ESM snapshots would keep seeing stale emissions from a silent radar.
+    emissions_.clear();
+    noiseJammers_.clear();
+    deceptionJammers_.clear();
+    c2EmissionStates_.clear();
     if (sensing_.empty()) {
         syncCommRelays();
         return;
     }
     // what radiates, gathered before the workers start: a receiver reads this, never a radar another worker steps
     // (so what it hears is the scan the step before left - the same for any number of workers)
-    emissions_.clear();
-    noiseJammers_.clear();
-    deceptionJammers_.clear();
-    c2EmissionStates_.clear();
     for (std::size_t s = 0; s < entries_.size(); ++s)
         if (const Entry* e = entries_[s].get()) e->ms.emissions(states[s], simTime_, emissions_);
     if (dms_.active()) {
@@ -1603,7 +1611,8 @@ ms::Reason World::failPayload(std::uint32_t id, std::uint16_t payload, bool fail
 }
 
 
-bool World::buildWeaponLaunchSpec(const Entry& from, const ms::WeaponLaunch& launch, VehicleSpec& spec) const {
+bool World::buildWeaponLaunchSpec(const Entry& from, const ms::WeaponLaunch& launch, VehicleSpec& spec,
+                                  std::uint32_t targetId) const {
     const sim::VehicleState& ls = pool_->states()[from.slot];
     // the launcher's body axes in NED (3-2-1: yaw, pitch, roll)
     const double cr = std::cos(ls.eulerRad[0]), sr = std::sin(ls.eulerRad[0]);
@@ -1637,6 +1646,32 @@ bool World::buildWeaponLaunchSpec(const Entry& from, const ms::WeaponLaunch& lau
     for (int i = 0; i < 3; ++i) spec.initial.velocityNedMs[i] = ls.velocityNedMs[i] + spinNed[i] + push[i];
     for (int i = 0; i < 3; ++i) spec.initial.bodyRatesRadS[i] = w[i];
     spec.initial.airspeedTrueMs = ls.airspeedTrueMs;
+    // Surface VLS / TELAR canister launch: clear deck/rail height, pitch up toward target bearing
+    // under gas-generator cold-launch impulse so 6-DOF JSBSim SAMs enter stable boost climbout.
+    if (const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(&pool_->vehicle(from.slot))) {
+        double launchAzRad = ls.eulerRad[2];
+        sim::VehicleState tgtEst{};
+        if (targetId != 0u && resolveWeaponTarget(from.info.id, targetId, tgtEst)) {
+            const double dLat = tgtEst.latitudeRad - ls.latitudeRad;
+            const double dLon = (tgtEst.longitudeRad - ls.longitudeRad) * std::cos(ls.latitudeRad);
+            if (std::hypot(dLat, dLon) > 1e-9) launchAzRad = geo::wrapTwoPi(std::atan2(dLon, dLat));
+        }
+        constexpr double kVlsPitchRad = 55.0 * units::kDegreesToRadians;
+        constexpr double kVlsEjectSpeedMs = 75.0;
+        const double vHoriz = kVlsEjectSpeedMs * std::cos(kVlsPitchRad);
+        spec.initial.altitudeMslM = ls.altitudeMslM + surf->spec().vlsClearanceM;
+        spec.initial.rollDeg = 0.0;
+        spec.initial.pitchDeg = 55.0;
+        spec.initial.headingDeg = units::radiansToDegrees(launchAzRad);
+        spec.initial.velocityNedMs[0] = vHoriz * std::cos(launchAzRad);
+        spec.initial.velocityNedMs[1] = vHoriz * std::sin(launchAzRad);
+        spec.initial.velocityNedMs[2] = -kVlsEjectSpeedMs * std::sin(kVlsPitchRad);
+        spec.initial.bodyRatesRadS[0] = 0.0;
+        spec.initial.bodyRatesRadS[1] = 0.0;
+        spec.initial.bodyRatesRadS[2] = 0.0;
+        spec.initial.airspeedTrueMs = kVlsEjectSpeedMs;
+        spec.initial.onGround = false;
+    }
     spec.initial.enginesRunning = !launch.inert;
     std::string family, model;
     parseType(launch.type, family, model);
@@ -1649,14 +1684,15 @@ std::uint32_t World::launchWeapon(std::uint32_t launcher, const ms::WeaponLaunch
 }
 
 std::uint32_t World::launchWeaponChecked(std::uint32_t launcher,const ms::WeaponLaunch& launch,
-    const std::function<bool(sim::FlightModel&)>& validate,std::unique_ptr<sim::FlightModel> preloaded) {
+    const std::function<bool(sim::FlightModel&)>& validate,std::unique_ptr<sim::FlightModel> preloaded,
+    std::uint32_t targetId) {
     const Entry* from = entry(launcher);
     if (!from) {
         LOG_ERROR("session") << "launchWeapon: no vehicle " << launcher;
         return 0;
     }
     VehicleSpec spec;
-    buildWeaponLaunchSpec(*from, launch, spec);
+    buildWeaponLaunchSpec(*from, launch, spec, targetId);
     const std::uint32_t id = createVehicleChecked(spec,validate,std::move(preloaded));
     Entry* e = entry(id);
     if (!e) return 0;
@@ -1822,6 +1858,12 @@ std::optional<ms::RadarCrossSection> World::radarCrossSection(std::uint32_t obse
     ms::RadarCrossSection out;
     out.aspectAzimuthRad = std::atan2(d[1], d[0]);
     out.aspectElevationRad = std::atan2(-d[2], std::hypot(d[0], d[1]));
+    if (const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(&pool_->vehicle(t->slot))) {
+        out.modelled = true;
+        out.sigmaM2 = surf->aspectRcsM2(d);
+        out.fluctuation = 1.0;
+        return out;
+    }
     const auto table = rcsTable(t->info.aircraft);
     if (!table) return out;
     // the polarisation angles in the table's theta-phi basis there

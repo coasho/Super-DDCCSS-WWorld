@@ -1,0 +1,170 @@
+{
+  "id": "type055-vls",
+  "designation": "HT-1 Universal VLS",
+  "family": "store_station",
+  "summary": "HT-1 Universal VLS surface-to-air missile vertical/canister launch cells",
+  "maker": "CSSC",
+  "parameters": {},
+  "sources": {
+    "ref": {
+      "title": "HT-1 Universal VLS",
+      "publisher": "CSSC",
+      "url": "https://en.wikipedia.org/",
+      "date": "2026-12-09"
+    }
+  },
+  "stations": [
+    {
+      "number": 1,
+      "name": "VLS cell 1",
+      "position_m": [
+        48.0,
+        -0.7,
+        -5.5
+      ],
+      "carriage": "rail",
+      "launcher": "HT-1 Universal VLS",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "vls"
+    },
+    {
+      "number": 2,
+      "name": "VLS cell 2",
+      "position_m": [
+        48.0,
+        0.7,
+        -5.5
+      ],
+      "carriage": "rail",
+      "launcher": "HT-1 Universal VLS",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "vls"
+    },
+    {
+      "number": 3,
+      "name": "VLS cell 3",
+      "position_m": [
+        46.8,
+        -0.7,
+        -5.5
+      ],
+      "carriage": "rail",
+      "launcher": "HT-1 Universal VLS",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "vls"
+    },
+    {
+      "number": 4,
+      "name": "VLS cell 4",
+      "position_m": [
+        46.8,
+        0.7,
+        -5.5
+      ],
+      "carriage": "rail",
+      "launcher": "HT-1 Universal VLS",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "vls"
+    },
+    {
+      "number": 5,
+      "name": "VLS cell 5",
+      "position_m": [
+        45.6,
+        -0.7,
+        -5.5
+      ],
+      "carriage": "rail",
+      "launcher": "HT-1 Universal VLS",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "vls"
+    },
+    {
+      "number": 6,
+      "name": "VLS cell 6",
+      "position_m": [
+        45.6,
+        0.7,
+        -5.5
+      ],
+      "carriage": "rail",
+      "launcher": "HT-1 Universal VLS",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "vls"
+    },
+    {
+      "number": 7,
+      "name": "VLS cell 7",
+      "position_m": [
+        44.4,
+        -0.7,
+        -5.5
+      ],
+      "carriage": "rail",
+      "launcher": "HT-1 Universal VLS",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "vls"
+    },
+    {
+      "number": 8,
+      "name": "VLS cell 8",
+      "position_m": [
+        44.4,
+        0.7,
+        -5.5
+      ],
+      "carriage": "rail",
+      "launcher": "HT-1 Universal VLS",
+      "takes": [
+        "sam"
+      ],
+      "max_kg": 2200.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "Surface vertical/canister launcher station; cold-launch gas generator clears cell.",
+      "bay": "vls"
+    }
+  ]
+}

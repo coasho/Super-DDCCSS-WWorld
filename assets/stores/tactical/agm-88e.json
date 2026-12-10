@@ -1,0 +1,166 @@
+{
+  "id": "agm-88e",
+  "designation": "AGM-88E AARGM",
+  "class": "arm",
+  "summary": "High-speed anti-radiation missile with passive RF homing and INS emitter memory",
+  "maker": "Northrop Grumman",
+  "model": "jsbsim:agm88e",
+  "seeker": "passive_rf",
+  "powerable": true,
+  "jettisonable": true,
+  "parameters": {
+    "mass_kg": {
+      "value": 361.0,
+      "unit": "kg",
+      "uncertainty": 10.83,
+      "basis": "published",
+      "source": "ref"
+    },
+    "length_m": {
+      "value": 4.17,
+      "unit": "m",
+      "uncertainty": 0.05,
+      "basis": "published",
+      "source": "ref"
+    },
+    "diameter_m": {
+      "value": 0.254,
+      "unit": "m",
+      "uncertainty": 0.01,
+      "basis": "published",
+      "source": "ref"
+    },
+    "span_m": {
+      "value": 1.12,
+      "unit": "m",
+      "uncertainty": 0.03,
+      "basis": "published",
+      "source": "ref"
+    },
+    "drag_area_m2": {
+      "value": 0.014187809414729937,
+      "unit": "m2",
+      "uncertainty": 0.0040536598327799815,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for AGM-88E AARGM drag_area_m2; not calibrated OEM specification."
+    },
+    "warhead_kg": {
+      "value": 66.0,
+      "unit": "kg",
+      "uncertainty": 6.6000000000000005,
+      "basis": "published",
+      "source": "ref"
+    },
+    "explosive_kg": {
+      "value": 35.0,
+      "unit": "kg",
+      "uncertainty": 3.5,
+      "basis": "published",
+      "source": "ref"
+    },
+    "fragments": {
+      "value": 2500,
+      "unit": "1",
+      "uncertainty": 500.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for AGM-88E AARGM fragments; not calibrated OEM specification."
+    },
+    "gurney_kms": {
+      "value": 2.55,
+      "unit": "km/s",
+      "uncertainty": 0.2,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for AGM-88E AARGM gurney_kms; not calibrated OEM specification."
+    },
+    "seeker_acquire_m": {
+      "value": 140000.0,
+      "unit": "m",
+      "uncertainty": 14000.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for AGM-88E AARGM seeker_acquire_m; not calibrated OEM specification."
+    },
+    "seeker_gimbal_deg": {
+      "value": 55.0,
+      "unit": "deg",
+      "uncertainty": 5.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for AGM-88E AARGM seeker_gimbal_deg; not calibrated OEM specification."
+    },
+    "guidance_max_g": {
+      "value": 25.0,
+      "unit": "1",
+      "uncertainty": 3.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for AGM-88E AARGM guidance_max_g; not calibrated OEM specification."
+    },
+    "guidance_life_s": {
+      "value": 150.0,
+      "unit": "s",
+      "uncertainty": 10.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for AGM-88E AARGM guidance_life_s; not calibrated OEM specification."
+    },
+    "fuze_radius_m": {
+      "value": 14.0,
+      "unit": "m",
+      "uncertainty": 2.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for AGM-88E AARGM fuze_radius_m; not calibrated OEM specification."
+    },
+    "arm_band_min_hz": {
+      "value": 2000000000.0,
+      "unit": "Hz",
+      "uncertainty": 100000000.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for AGM-88E AARGM arm_band_min_hz; not calibrated OEM specification."
+    },
+    "arm_band_max_hz": {
+      "value": 18000000000.0,
+      "unit": "Hz",
+      "uncertainty": 900000000.0,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for AGM-88E AARGM arm_band_max_hz; not calibrated OEM specification."
+    },
+    "arm_sensitivity_dbm": {
+      "value": -68.0,
+      "unit": "dBm",
+      "uncertainty": 3.4000000000000004,
+      "basis": "assumed",
+      "source": "ref",
+      "note": "Engineering screening estimate for AGM-88E AARGM arm_sensitivity_dbm; not calibrated OEM specification."
+    },
+    "airframe_aerodynamics_version": {
+      "value": 1,
+      "unit": "1",
+      "source": "hangar-vlm",
+      "basis": "derived",
+      "uncertainty": 0,
+      "note": "Versioned shared-table runtime binding for carriage aerodynamics."
+    }
+  },
+  "sources": {
+    "ref": {
+      "title": "AGM-88E AARGM",
+      "publisher": "Northrop Grumman",
+      "url": "https://en.wikipedia.org/",
+      "date": "2026-12-09"
+    },
+    "hangar-vlm": {
+      "title": "Slender-body + cruciform fin store carriage aerodynamic table",
+      "url": "aero/vlm-carriage-cf7e869e01b86c9e989cd7683a655ecbd108c1029daae548fb8dbaa0bbdc7a15.json",
+      "evidence_kind": "game_reference",
+      "note": "Derived from published store diameter, length, span and subsonic/transonic wave-drag geometry; no calibrated OEM wind-tunnel claim."
+    }
+  },
+  "warhead_kind": "fragmentation"
+}
