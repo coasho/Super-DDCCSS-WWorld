@@ -255,10 +255,11 @@ std::vector<DebriefEvent> extractDebriefEvents(
         }
     }
 
-    // 4. VIS-M15 Avionics showcase replay (.m15): Terminal Kill-Cam & C2 ROLE_QB consent queue
+    // 4. VIS-M15 Avionics showcase replay (.m15): Terminal Kill-Cam, C2 ROLE_QB consent queue & G-LOC onset rising edge
     if (avionics && !avionics->empty()) {
         const double step = std::max(0.25, (endT - startT) / 160.0);
         ipc::AvionicsShowcaseFrameV1 af;
+        std::unordered_map<std::uint32_t, bool> prevGloc;
         for (double t = startT; t <= endT + 1e-6; t += step) {
             if (!avionics->atTime(t, af)) continue;
             for (const auto& k : af.terminalKills) {
@@ -278,10 +279,15 @@ std::vector<DebriefEvent> extractDebriefEvents(
                 }
             }
             for (const auto& c : af.components) {
-                if ((c.flags & ipc::kAvCompCrew) != 0u && (c.flags & ipc::kAvCompPilotGloc) != 0u) {
-                    pushUnique(af.simTime, c.slot, DebriefEventKind::ComponentKill,
-                               nameOf(c.slot) + " 飞行员 G-LOC 过载失能",
-                               8.0);
+                if ((c.flags & ipc::kAvCompCrew) != 0u) {
+                    const bool isGloc = (c.flags & ipc::kAvCompPilotGloc) != 0u;
+                    const bool wasGloc = prevGloc[c.slot];
+                    prevGloc[c.slot] = isGloc;
+                    if (isGloc && !wasGloc) {
+                        pushUnique(af.simTime, c.slot, DebriefEventKind::ComponentKill,
+                                   nameOf(c.slot) + " 飞行员 G-LOC 过载失能",
+                                   2.0);
+                    }
                 }
             }
         }
@@ -459,6 +465,7 @@ void LiveDebriefTracker::reset() noexcept {
     events_.clear();
     prevAlive_.clear();
     prevCrashed_.clear();
+    prevGloc_.clear();
     prevNames_.clear();
     weaponCpa_.clear();
     cooldowns_.clear();
@@ -520,6 +527,7 @@ void LiveDebriefTracker::observeLiveFrame(double simTime,
     if (prevAlive_.size() < n) {
         prevAlive_.resize(n, 0u);
         prevCrashed_.resize(n, 0u);
+        prevGloc_.resize(n, 0u);
         prevNames_.resize(n);
         weaponCpa_.resize(n);
     }
@@ -610,12 +618,18 @@ void LiveDebriefTracker::observeLiveFrame(double simTime,
                       k.victimSlot, DebriefEventKind::Detonation, buf, 0.5);
         }
         for (const auto& c : avionics->components) {
-            if ((c.flags & ipc::kAvCompCrew) != 0u && (c.flags & ipc::kAvCompPilotGloc) != 0u) {
-                const std::string nm = (c.slot < names.size() && !names[c.slot].empty())
-                                           ? names[c.slot]
-                                           : ("v" + std::to_string(c.slot));
-                pushEvent(simTime, c.slot, DebriefEventKind::ComponentKill,
-                          nm + " 飞行员 G-LOC 过载失能", 8.0);
+            if ((c.flags & ipc::kAvCompCrew) != 0u) {
+                if (c.slot >= prevGloc_.size()) prevGloc_.resize(c.slot + 1u, 0u);
+                const bool isGloc = (c.flags & ipc::kAvCompPilotGloc) != 0u;
+                const bool wasGloc = (prevGloc_[c.slot] != 0u);
+                prevGloc_[c.slot] = isGloc ? 1u : 0u;
+                if (isGloc && !wasGloc) {
+                    const std::string nm = (c.slot < names.size() && !names[c.slot].empty())
+                                               ? names[c.slot]
+                                               : ("v" + std::to_string(c.slot));
+                    pushEvent(simTime, c.slot, DebriefEventKind::ComponentKill,
+                              nm + " 飞行员 G-LOC 过载失能", 2.0);
+                }
             }
         }
     }

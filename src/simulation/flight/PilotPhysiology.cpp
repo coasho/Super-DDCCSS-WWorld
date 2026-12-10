@@ -5,8 +5,15 @@
 
 namespace fsim::sim {
 
-void PilotPhysiology::configure(bool manned, bool hasGSuit, std::uint64_t seed) noexcept {
+void PilotPhysiology::configure(bool manned, bool hasGSuit, std::uint64_t seed, double seatReclineDeg) noexcept {
     spec_ = PilotPhysiologySpec{};
+    // Hydrostatic heart-to-eye column decreases with seat-back recline angle (Burton 1988; e.g. F-16 30 deg ACES II vs 13 deg upright).
+    constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+    const double reclineClamped = std::clamp(std::isfinite(seatReclineDeg) ? seatReclineDeg : 13.0, 0.0, 45.0);
+    if (reclineClamped > 13.5) {
+        const double hydrostaticGain = std::cos(13.0 * kDegToRad) / std::max(std::cos(reclineClamped * kDegToRad), 0.70);
+        spec_.restingToleranceG = std::clamp(spec_.restingToleranceG * hydrostaticGain, 4.5, 5.6);
+    }
     if (!hasGSuit) {
         spec_.gSuitBonusG = 0.0;
         spec_.agsmMaxBonusG = 0.8;

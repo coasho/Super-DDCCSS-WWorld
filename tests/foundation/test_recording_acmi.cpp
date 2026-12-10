@@ -247,5 +247,50 @@ TEST_CASE("FSZ1 chunked compression preserves exact FSREC v8 parity and achieves
     CHECK(acmi.find("0,Event=Message|1000000CA|20000012F|Hit by aim-120d (14 frags)\n") != std::string::npos);
     CHECK(acmi.find("0,Event=Destroyed|1000000CA|Crew lost: cockpit\n") != std::string::npos);
 
+    // Crash-resilient FSZ1 recovery: strip the EOF seek index footer and verify IndexedRecordingReader recovers all chunks!
+    {
+        const auto truncPath = dir / "flight_truncated.fsz";
+        std::filesystem::copy_file(zPath, truncPath, std::filesystem::copy_options::overwrite_existing, ec);
+        REQUIRE(!ec);
+        const auto fullSz = std::filesystem::file_size(truncPath);
+        REQUIRE(fullSz > 64u);
+        // Lop off the last 40 bytes (destroying the FSZI footer & index table) while leaving all 'Z' chunks intact.
+        std::filesystem::resize_file(truncPath, fullSz - 40u);
+
+        ipc::IndexedRecordingReader recovered;
+        std::string recErr;
+        REQUIRE(recovered.open(truncPath, &recErr));
+        CHECK(recovered.chunkCount() >= 7u);
+        CHECK(recovered.frameCount() == 220u);
+        ipc::Recording::Frame rf;
+        REQUIRE(recovered.readFrameAt(30.0, rf, nullptr, &recErr));
+        CHECK(rf.simTime == Catch::Approx(30.0));
+        recovered.close();
+    }
+
+    // Tacview ACMI 2.2 aircraft carrier classification + automatic ISO-8601 ReferenceTime from EnvironmentState::epochUtcSeconds
+    {
+        const auto carrierRecPath = dir / "carrier_epoch.fsz";
+        const auto carrierAcmiPath = dir / "carrier_epoch.txt.acmi";
+        ipc::RecordWriter cw;
+        REQUIRE(cw.openCompressed(carrierRecPath, hdr, 16u));
+        sim::EnvironmentState envEpoch{};
+        envEpoch.epochUtcSeconds = 1782043200.0; // 2026-06-21T12:00:00Z
+        cw.writeEnvironment(envEpoch);
+        const auto cvnRow = makeVehicle(505, 1, 1, "uss-ford-cvn78", "surface:cvn78");
+        cw.writeVehicle(0, cvnRow);
+        std::vector<std::pair<std::uint32_t, ipc::VehicleSample>> cs;
+        cs.emplace_back(0u, makeSample(0.0, 22.0, 121.0, 0.0, 0.0, 0.0, 45.0, 0.04));
+        cw.writeSnapshot(0.0, cs);
+        REQUIRE(cw.finishV1());
+
+        ipc::TacviewAcmiExportOptions autoOpt; // empty referenceTimeUtc -> must derive from epochUtcSeconds!
+        ipc::TacviewAcmiExportStats cStats{};
+        REQUIRE(ipc::exportRecordingFileToTacviewAcmi(carrierRecPath, carrierAcmiPath, autoOpt, &cStats, &err));
+        const std::string cAcmi = readTextFile(carrierAcmiPath);
+        CHECK(cAcmi.find("0,ReferenceTime=2026-06-21T12:00:00Z\n") != std::string::npos);
+        CHECK(cAcmi.find("Type=Sea+Watercraft+AircraftCarrier,Color=Blue") != std::string::npos);
+    }
+
     std::filesystem::remove_all(dir, ec);
 }

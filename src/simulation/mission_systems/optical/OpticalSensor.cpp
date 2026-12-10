@@ -88,8 +88,9 @@ double solarGlareFromPrecomputed(const double losEcef[3], const double sunDir[3]
     if (cosSep <= std::cos(kMaxGlareRad)) return 1.0;
     const double sepRad = std::acos(cosSep);
     const double midUm = 0.5 * (lowUm + highUm);
-    // Solar 5778 K blackbody radiance drops steeply into LWIR (8-12 um) relative to EO/NIR/MWIR.
-    const double bandWeight = (midUm <= 2.2) ? 1.5 : ((midUm <= 6.5) ? 1.0 : 0.14);
+    // Solar 5778 K blackbody radiance drops steeply into LWIR (8-12 um) relative to EO/NIR/MWIR:
+    // Exact Planck ratio L_sun(8-12 um) / L_sun(3-5 um) ~= 0.055.
+    const double bandWeight = (midUm <= 2.2) ? 1.5 : ((midUm <= 6.5) ? 1.0 : 0.055);
     // Multi-component optical PSF: solar disc (~0.6 deg) + dome stray light (~2.8 deg) + Mie aureole (~6.5 deg).
     const double xDisc = sepRad / (0.60 * kDeg);
     const double xDome = sepRad / (2.80 * kDeg);
@@ -952,6 +953,46 @@ double targetRadiantIntensityWSr(const sim::VehicleState& target, Role role, boo
 
     // Aircraft: negligible solar-blind UV emission
     if (uvBand) return 0.0;
+
+    // Ground military vehicle / SAM battery (SurfaceUnitModel: onGround, low speed, zero aircraft thrust/prop RPM):
+    // Model realistic chassis solar/electronics/engine-deck thermal contrast (deltaT ~ 14 K) plus compact
+    // diesel generator / APU exhaust grille (435 K, ~0.16 m^2) rather than an aircraft turbofan jet plume!
+    bool anyAircraftEngineRunning = false;
+    const int checkEngines = std::clamp(std::max(1, target.engineCount), 1, sim::VehicleState::kMaxEngines);
+    for (int e = 0; e < checkEngines; ++e) {
+        if ((std::isfinite(target.thrustN[e]) && target.thrustN[e] > 10.0) ||
+            (std::isfinite(target.engineRpm[e]) && target.engineRpm[e] > 1.0)) {
+            anyAircraftEngineRunning = true;
+            break;
+        }
+    }
+    const bool isGroundSurfaceUnit =
+        target.onGround && target.airspeedTrueMs < 25.0 && !anyAircraftEngineRunning;
+    if (isGroundSurfaceUnit) {
+        // Three-zone ground military vehicle thermal contrast (Jacobs, SPIE Thermal IR Characterization of Ground Targets):
+        // 1) Painted steel hull near ambient (solar/residual deltaT ~ 3.5 K operational, 1.0 K destroyed)
+        // 2) Hot engine deck / radar transmitter electronics cabinet (~18 K contrast over ~8% of extent^2)
+        // 3) Compact diesel generator / APU exhaust grille (~425 K over ~0.06 m^2)
+        // Gives ~8-11 W/sr MWIR (3-5 um) and ~60-80 W/sr LWIR (8-12 um) for a SAM launcher/radar truck.
+        const double extent = (std::isfinite(extentRmsM) && extentRmsM > 0.5) ? extentRmsM : 5.5;
+        const double hullAreaM2 = std::clamp(0.55 * extent * extent, 8.0, 28.0);
+        const double radAmb = std::pow(ambK, 4) * planckBandFraction(ambK, lowUm, highUm);
+        const double tHullK = ambK + (target.crashed ? 1.0 : 3.5);
+        const double radHull = std::pow(tHullK, 4) * planckBandFraction(tHullK, lowUm, highUm);
+        double iGround = (0.90 * hullAreaM2 * kStefanBoltzmann / kPi) * std::max(0.0, radHull - radAmb);
+        if (!target.crashed) {
+            const double hotBayAreaM2 = std::clamp(0.08 * extent * extent, 1.5, 4.0);
+            const double tBayK = ambK + 18.0;
+            const double radBay = std::pow(tBayK, 4) * planckBandFraction(tBayK, lowUm, highUm);
+            iGround += (0.90 * hotBayAreaM2 * kStefanBoltzmann / kPi) * std::max(0.0, radBay - radAmb);
+
+            constexpr double kDieselAreaM2 = 0.06;
+            constexpr double kDieselTempK = 425.0;
+            const double radExh = std::pow(kDieselTempK, 4) * planckBandFraction(kDieselTempK, lowUm, highUm);
+            iGround += (0.90 * kDieselAreaM2 * kStefanBoltzmann / kPi) * std::max(0.0, radExh - radAmb);
+        }
+        return std::max(0.0, iGround);
+    }
 
     // 1) Aerodynamic kinetic-heating airframe skin contrast
     const double extent = (std::isfinite(extentRmsM) && extentRmsM > 0.5) ? extentRmsM : 5.0;

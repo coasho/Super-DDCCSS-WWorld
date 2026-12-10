@@ -752,6 +752,7 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
     e->storeFlight.bind(e->ms, pool_->vehicle(slot), names != pointMasses_.end() ? &names->second : nullptr);
     (void)rcsTable(aircraft); // (its RCS table read with the vehicle: the radars then only look it up, in parallel)
     e->flapsPosition = pool_->vehicle(slot).property("fcs/flap-pos-norm");
+    e->pilotNz = pool_->vehicle(slot).property("accelerations/Nz");
     for (int k = 0; k < 3; ++k) // (its state data's: docs/architecture/modules/simulation/flight-autonomy.md, 4.21)
         e->angularAcceleration[static_cast<std::size_t>(k)] = pool_->vehicle(slot).property(k == 0 ? "accelerations/pdot-rad_sec2"
                                                                                                 : k == 1 ? "accelerations/qdot-rad_sec2"
@@ -777,7 +778,8 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
             }
             hasGSuit = (afIt->second->nLimit[1] >= 6.0);
         }
-        e->pilot.configure(hasCrew, hasGSuit, options_.seed ^ (static_cast<std::uint64_t>(id) * 0x517CC1B727220A95ull));
+        const double seatReclineDeg = (aircraft.rfind("f16", 0) == 0) ? 30.0 : 13.0;
+        e->pilot.configure(hasCrew, hasGSuit, options_.seed ^ (static_cast<std::uint64_t>(id) * 0x517CC1B727220A95ull), seatReclineDeg);
     }
     model.seed(e->rng.next());
     applyEnvironment(model);
@@ -2668,9 +2670,16 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
         e->forceApplied = false;
     }
 
-    // Step physiological pilot G-tolerance & G-LOC model on manned aircraft.
+    // Step physiological pilot G-tolerance & G-LOC model on manned aircraft using exact body-spine Nz
+    // (which properly reads +1.0 G parked on runway/deck and includes landing-gear & thrust-vectoring forces,
+    // unlike aerodynamic lift-only loadFactor = L/W which drops to 0.0 G on the ground!).
     if (e->info.role == ms::Role::Aircraft && e->pilot.manned() && !e->crewLost) {
-        const bool toggled = e->pilot.step(e->working.loadFactor, options_.dt);
+        double pilotNzG = e->working.onGround ? std::max(1.0, e->working.loadFactor) : e->working.loadFactor;
+        if (e->pilotNz.valid()) {
+            const double rawNz = e->pilotNz.get();
+            if (std::isfinite(rawNz)) pilotNzG = rawNz;
+        }
+        const bool toggled = e->pilot.step(pilotNzG, options_.dt);
         if (toggled) {
             e->pilotEventMask = static_cast<std::uint8_t>(
                 e->pilotEventMask | (e->pilot.state().gloc ? 0x01u : 0x02u));

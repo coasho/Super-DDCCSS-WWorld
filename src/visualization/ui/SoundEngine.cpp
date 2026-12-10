@@ -135,6 +135,7 @@ void SoundEngine::reset() {
     pilotGloc_ = false;
     pilotBlackout_ = false;
     pilotBloodSupply01_ = 1.0f;
+    pilotStressSmoothed_ = 0.0f;
     pilotMuffleL_ = 0.0f;
     pilotMuffleR_ = 0.0f;
     pilotTinnitusPhase_ = 0.0;
@@ -268,6 +269,7 @@ void SoundEngine::updateFrame(const AcousticFrameInput& input) {
         telemetry_.activeVoices = 0;
         telemetry_.rwrToneActive = false;
         telemetry_.mawsToneActive = false;
+        telemetry_.pilotMuffleActive = false;
         return;
     }
 
@@ -634,19 +636,27 @@ void SoundEngine::renderBlock(float* interleavedStereo, std::size_t frames) {
         }
 
         // 4. Simulation-driven physiological auditory tunnel/muffle during severe G-induced hypoperfusion / G-LOC
-        if (pilotGloc_ || pilotBlackout_ || pilotBloodSupply01_ < 0.70f) {
-            const float stress = pilotGloc_ ? 1.0f
-                                            : std::clamp((0.70f - pilotBloodSupply01_) / 0.55f, 0.0f, 0.92f);
+        // Smooth per-sample envelope (tau ~ 20 ms, ~960 samples @ 48 kHz) eliminates clicks/pops across thresholds or camera focus switches.
+        const float targetStress = pilotGloc_
+            ? 1.0f
+            : ((pilotBlackout_ || pilotBloodSupply01_ < 0.70f)
+                   ? std::clamp((0.70f - pilotBloodSupply01_) / 0.55f, pilotBlackout_ ? 0.65f : 0.0f, 0.92f)
+                   : 0.0f);
+        constexpr float kStressAlpha = 0.00104f; // 1 - exp(-1 / (48000 * 0.02))
+        pilotStressSmoothed_ += kStressAlpha * (targetStress - pilotStressSmoothed_);
+        if (pilotStressSmoothed_ > 0.002f) {
+            const float stress = pilotStressSmoothed_;
             const float muffleAlpha = std::clamp(1.0f - 0.94f * stress, 0.045f, 1.0f);
             pilotMuffleL_ += muffleAlpha * (mixL - pilotMuffleL_);
             pilotMuffleR_ += muffleAlpha * (mixR - pilotMuffleR_);
             const float atten = 1.0f - 0.55f * stress;
             mixL = pilotMuffleL_ * atten;
             mixR = pilotMuffleR_ * atten;
-            if (pilotGloc_ || pilotBlackout_) {
+            if (stress > 0.45f) {
                 pilotTinnitusPhase_ += 3420.0 * kInvSampleRate;
                 if (pilotTinnitusPhase_ >= 1.0) pilotTinnitusPhase_ -= 1.0;
-                const float ring = static_cast<float>(std::sin(kTwoPi * pilotTinnitusPhase_)) * 0.0055f * stress;
+                const float ringEnv = std::clamp((stress - 0.45f) / 0.55f, 0.0f, 1.0f);
+                const float ring = static_cast<float>(std::sin(kTwoPi * pilotTinnitusPhase_)) * 0.0055f * ringEnv;
                 mixL += ring;
                 mixR += ring;
             }

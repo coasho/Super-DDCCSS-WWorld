@@ -206,6 +206,7 @@ private:
     bool pilotGloc_ = false;
     bool pilotBlackout_ = false;
     float pilotBloodSupply01_ = 1.0f;
+    float pilotStressSmoothed_ = 0.0f;
     float pilotMuffleL_ = 0.0f, pilotMuffleR_ = 0.0f;
     double pilotTinnitusPhase_ = 0.0;
 

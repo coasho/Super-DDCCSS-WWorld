@@ -35,6 +35,10 @@ def _classify_acmi_type(type_name, callsign):
         k in n for k in ("gbu-", "mk82", "mk84", "jdam", "bomb")
     ):
         return "Weapon+Bomb"
+    if any(k in t for k in ("cvn", "carrier", "nimitz", "ford", "kuznetsov", "liaoning", "shandong", "fujian")) or any(
+        k in n for k in ("cvn", "carrier", "nimitz", "ford", "liaoning", "shandong", "fujian")
+    ):
+        return "Sea+Watercraft+AircraftCarrier"
     if any(k in t for k in ("patriot", "s400", "s-400", "s300", "s-300", "buk", "tor", "pantsir", "sa-",
                             "sam_", "ewr", "radar_site", "ground", "launcher", "battery")) or any(
         k in n for k in ("patriot", "s400", "s-400", "sam-", "sam_", "ewr", "battery")
@@ -50,17 +54,18 @@ def _classify_acmi_type(type_name, callsign):
 def _classify_acmi_color(callsign, type_name):
     n = str(callsign or "").lower()
     t = str(type_name or "").lower()
-    if any(k in n for k in ("blue", "usn", "usaf", "nato", "eagle", "viper", "raptor", "hornet",
-                            "growler", "lightning", "hawkeye", "sentry", "stratotanker", "patriot")):
+    if any(k in n for k in ("blue", "usn", "usaf", "uss", "cvn", "nimitz", "ford", "nato", "eagle", "viper", "raptor",
+                            "hornet", "growler", "lightning", "hawkeye", "sentry", "stratotanker", "patriot")):
         return "Blue"
-    if any(k in n for k in ("red", "pla", "plaf", "ruaf", "opfor", "hostile", "flanker", "fulcrum",
-                            "felon", "dragon", "firebird", "s400", "s-400", "hq9", "hq-9")):
+    if any(k in n for k in ("red", "pla", "plaf", "plan", "liaoning", "shandong", "fujian", "kuznetsov", "ruaf", "opfor",
+                            "hostile", "flanker", "fulcrum", "felon", "dragon", "firebird", "s400", "s-400", "hq9", "hq-9")):
         return "Red"
-    if any(k in t for k in ("f-15", "f15", "f-16", "f16", "f-18", "f18", "f-22", "f22", "f-35", "f35",
+    if any(k in t for k in ("f-15", "f15", "f-16", "f16", "f-18", "f18", "f-22", "f22", "f-35", "f35", "cvn", "nimitz", "ford",
                             "ea-18", "e-2", "e-3", "kc-135", "kc-46", "b-1", "b-2", "b-52", "aim-", "mim-", "gbu-")):
         return "Blue"
     if any(k in t for k in ("j-10", "j10", "j-11", "j11", "j-15", "j15", "j-16", "j16", "j-20", "j20", "j-35", "j35",
                             "su-27", "su27", "su-30", "su30", "su-35", "su35", "su-57", "su57", "mig-",
+                            "liaoning", "shandong", "fujian", "kuznetsov",
                             "kj-", "y-20", "pl-", "r-77", "r-73", "r-27", "s400", "48n6")):
         return "Red"
     return "Green"

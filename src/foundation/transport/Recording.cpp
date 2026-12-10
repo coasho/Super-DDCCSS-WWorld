@@ -1008,9 +1008,54 @@ bool IndexedRecordingReader::open(const std::filesystem::path& path, std::string
     std::vector<RecordingChunkIndexEntry> allChunks;
     std::uint32_t totalFrames = 0;
     if (!readCompressedIndexFromFooter(file_, allChunks, totalFrames)) {
-        close();
-        if (error) *error = "missing or invalid FSZ1 seek index footer: " + path.string();
-        return false;
+        // Crash-resilient fallback: if recording terminated before finishV1() wrote the EOF seek index,
+        // scan 'Z' chunk headers sequentially (skipping payloads via O(1) seek without decompressing!).
+        constexpr std::int64_t kHeaderBytes = 6 + static_cast<std::int64_t>(sizeof(RecordingHeader));
+        if (seekFile64(file_, 0, SEEK_END) != 0) {
+            close();
+            if (error) *error = "missing or invalid FSZ1 seek index footer: " + path.string();
+            return false;
+        }
+        const std::int64_t fileLen = tellFile64(file_);
+        if (fileLen <= kHeaderBytes || seekFile64(file_, kHeaderBytes, SEEK_SET) != 0) {
+            close();
+            if (error) *error = "missing or invalid FSZ1 seek index footer: " + path.string();
+            return false;
+        }
+        allChunks.clear();
+        totalFrames = 0;
+        for (std::uint32_t ci = 0; ci < kMaxChunkCount; ++ci) {
+            const std::int64_t chunkOff = tellFile64(file_);
+            if (chunkOff < kHeaderBytes || chunkOff + 29 > fileLen) break;
+            std::uint8_t kind = 0;
+            ChunkWireHeader ch{};
+            if (std::fread(&kind, 1, 1, file_) != 1 || kind != 'Z' || !readChunkHeaderAfterKind(file_, ch)) break;
+            if (ch.compressedSize == 0u || ch.uncompressedSize == 0u ||
+                ch.compressedSize > kMaxChunkBytes || ch.uncompressedSize > kMaxChunkBytes) {
+                break;
+            }
+            const std::int64_t payloadEnd = chunkOff + 29 + static_cast<std::int64_t>(ch.compressedSize);
+            if (payloadEnd > fileLen || seekFile64(file_, payloadEnd, SEEK_SET) != 0) break;
+            if (totalFrames > std::numeric_limits<std::uint32_t>::max() - ch.frameCount) break;
+
+            RecordingChunkIndexEntry e{};
+            e.fileOffset = static_cast<std::uint64_t>(chunkOff);
+            e.compressedSize = ch.compressedSize;
+            e.uncompressedSize = ch.uncompressedSize;
+            e.firstFrameIndex = totalFrames;
+            e.frameCount = ch.frameCount;
+            e.startSimTime = ch.startSimTime;
+            e.endSimTime = ch.endSimTime;
+            allChunks.push_back(e);
+            totalFrames += ch.frameCount;
+        }
+        if (allChunks.empty() || totalFrames == 0u) {
+            close();
+            if (error) *error = "missing or invalid FSZ1 seek index footer: " + path.string();
+            return false;
+        }
+        LOG_WARN("ipc") << "recovered " << allChunks.size() << " chunks (" << totalFrames
+                        << " frames) from unfinalized FSZ1 recording: " << path.string();
     }
     // Keep only chunks containing at least one snapshot frame in the time-searchable index.
     chunks_.reserve(allChunks.size());

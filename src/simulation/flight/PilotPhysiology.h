@@ -46,7 +46,7 @@ class PilotPhysiology {
 public:
     PilotPhysiology() = default;
 
-    void configure(bool manned, bool hasGSuit, std::uint64_t seed = 0) noexcept;
+    void configure(bool manned, bool hasGSuit, std::uint64_t seed = 0, double seatReclineDeg = 13.0) noexcept;
     void reset() noexcept;
 
     /// Advance physiological state by `dtS` seconds under normal load factor `loadFactorG` (+Gz).

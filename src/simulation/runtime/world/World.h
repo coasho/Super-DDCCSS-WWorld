@@ -848,6 +848,7 @@ private:
         std::shared_ptr<const control::SupportTable> support; ///< likewise: what it can do at all
         sim::PropertyHandle flapsPosition;                   ///< for flap activities that complete in position
         sim::PropertyHandle rollInertia;                     ///< live Ixx (slug*ft^2) for loaded roll-loop scheduling (B-22)
+        sim::PropertyHandle pilotNz;                         ///< exact body-spine normal load factor Nz (-a_z/g, includes gear & TVC)
         /// Its body's angular accelerations (p, q, r dot), for its state data's orientation accelerations (StateData.cpp).
         std::array<sim::PropertyHandle, 3> angularAcceleration;
         sim::EffectorInputs effectors;                       ///< as last written to the flight model

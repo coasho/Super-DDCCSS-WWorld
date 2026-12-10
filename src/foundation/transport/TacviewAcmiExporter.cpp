@@ -70,6 +70,10 @@ const char* classifyAcmiType(std::string_view typeRaw, std::string_view callsign
         containsAny(n, {"gbu-", "mk82", "mk84", "jdam", "bomb"})) {
         return "Weapon+Bomb";
     }
+    if (containsAny(t, {"cvn", "carrier", "nimitz", "ford", "kuznetsov", "liaoning", "shandong", "fujian"}) ||
+        containsAny(n, {"cvn", "carrier", "nimitz", "ford", "liaoning", "shandong", "fujian"})) {
+        return "Sea+Watercraft+AircraftCarrier";
+    }
     if (containsAny(t, {"patriot", "s400", "s-400", "s300", "s-300", "buk", "tor", "pantsir", "sa-",
                         "sam_", "ewr", "radar_site", "ground", "launcher", "battery"}) ||
         containsAny(n, {"patriot", "s400", "s-400", "sam-", "sam_", "ewr", "battery"})) {
@@ -87,20 +91,21 @@ const char* classifyAcmiType(std::string_view typeRaw, std::string_view callsign
 const char* classifyAcmiColor(std::string_view callsignRaw, std::string_view typeRaw) {
     const std::string n = toLowerAscii(callsignRaw);
     const std::string t = toLowerAscii(typeRaw);
-    if (containsAny(n, {"blue", "usn", "usaf", "nato", "eagle", "viper", "raptor", "hornet",
-                        "growler", "lightning", "hawkeye", "sentry", "stratotanker", "patriot"})) {
+    if (containsAny(n, {"blue", "usn", "usaf", "uss", "cvn", "nimitz", "ford", "nato", "eagle", "viper", "raptor",
+                        "hornet", "growler", "lightning", "hawkeye", "sentry", "stratotanker", "patriot"})) {
         return "Blue";
     }
-    if (containsAny(n, {"red", "pla", "plaf", "ruaf", "opfor", "hostile", "flanker", "fulcrum",
-                        "felon", "dragon", "firebird", "s400", "s-400", "hq9", "hq-9"})) {
+    if (containsAny(n, {"red", "pla", "plaf", "plan", "liaoning", "shandong", "fujian", "kuznetsov", "ruaf", "opfor",
+                        "hostile", "flanker", "fulcrum", "felon", "dragon", "firebird", "s400", "s-400", "hq9", "hq-9"})) {
         return "Red";
     }
-    if (containsAny(t, {"f-15", "f15", "f-16", "f16", "f-18", "f18", "f-22", "f22", "f-35", "f35",
+    if (containsAny(t, {"f-15", "f15", "f-16", "f16", "f-18", "f18", "f-22", "f22", "f-35", "f35", "cvn", "nimitz", "ford",
                         "ea-18", "e-2", "e-3", "kc-135", "kc-46", "b-1", "b-2", "b-52", "aim-", "mim-", "gbu-"})) {
         return "Blue";
     }
     if (containsAny(t, {"j-10", "j10", "j-11", "j11", "j-15", "j15", "j-16", "j16", "j-20", "j20", "j-35", "j35",
                         "su-27", "su27", "su-30", "su30", "su-35", "su35", "su-57", "su57", "mig-",
+                        "liaoning", "shandong", "fujian", "kuznetsov",
                         "kj-", "y-20", "pl-", "r-77", "r-73", "r-27", "s400", "48n6"})) {
         return "Red";
     }
@@ -167,6 +172,31 @@ void appendDoubleTrimmed(std::string& out, double v, int decimals) {
     out.append(buf, static_cast<std::size_t>(n));
 }
 
+std::string formatUtcIso8601(double utcEpochSeconds) {
+    if (!std::isfinite(utcEpochSeconds) || !(utcEpochSeconds > 0.0)) return {};
+    const std::int64_t totalSec = static_cast<std::int64_t>(std::floor(utcEpochSeconds));
+    std::int64_t days = totalSec / 86400;
+    std::int64_t rem = totalSec % 86400;
+    if (rem < 0) { rem += 86400; --days; }
+    const int hour = static_cast<int>(rem / 3600);
+    const int minute = static_cast<int>((rem % 3600) / 60);
+    const int second = static_cast<int>(rem % 60);
+    // Howard Hinnant civil-from-days Gregorian decomposition (lock-free, exact)
+    const std::int64_t z = days + 719468;
+    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const std::int64_t doe = z - era * 146097;
+    const std::int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const std::int64_t y = yoe + era * 400;
+    const std::int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const std::int64_t mp = (5 * doy + 2) / 153;
+    const int day = static_cast<int>(doy - (153 * mp + 2) / 5 + 1);
+    const int month = static_cast<int>(mp + (mp < 10 ? 3 : -9));
+    const int year = static_cast<int>(y + (month <= 2 ? 1 : 0));
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%04d-%02d-%02dT%02d:%02d:%02dZ", year, month, day, hour, minute, second);
+    return std::string(buf);
+}
+
 std::FILE* openWriteFile(const std::filesystem::path& path) noexcept {
 #ifdef _WIN32
     return _wfopen(path.wstring().c_str(), L"wb");
@@ -215,8 +245,16 @@ bool exportRecordingToTacviewAcmi(const Recording& recording,
                                 ::strnlen(recording.header().name, kNameLength));
     const std::string title = !options.title.empty() ? options.title
                             : (!worldName.empty() ? worldName : "Super-DDCCSS-WWorld Replay");
-    const std::string refTime = !options.referenceTimeUtc.empty() ? options.referenceTimeUtc
-                                                                  : "2026-01-01T00:00:00Z";
+    std::string refTime = options.referenceTimeUtc;
+    if (refTime.empty()) {
+        for (const auto& f : frames) {
+            if (f.environment && f.environment->epochUtcSeconds > 0.0) {
+                refTime = formatUtcIso8601(f.environment->epochUtcSeconds);
+                if (!refTime.empty()) break;
+            }
+        }
+        if (refTime.empty()) refTime = "2026-01-01T00:00:00Z";
+    }
     const std::string dataSource = !options.dataSource.empty() ? options.dataSource
                                                                : "Super-DDCCSS-WWorld";
 

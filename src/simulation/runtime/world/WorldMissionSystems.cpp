@@ -275,6 +275,9 @@ ms::CommandResult World::submit(std::uint32_t id, const ms::StrikeCommand& comma
                 return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::NotAllowed, 0, options.commandId};
     Entry* e = entry(id);
     if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, 0, options.commandId};
+    if (e->crewLost || (e->pilot.manned() && e->pilot.state().gloc)) {
+        return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::Restricted, 0, options.commandId};
+    }
     std::vector<std::uint16_t> selected;
     const bool previewOk = e->ms.previewStrike(command, selected) == ms::Reason::None;
     if (command.target && previewOk) {
@@ -350,6 +353,9 @@ ms::Reason World::weaponLaunchEligibility(const Entry& launcher, std::uint16_t s
 ms::CommandResult World::submit(std::uint32_t id, const ms::JettisonCommand& command, const ms::CommandOptions& options) {
     Entry* e = entry(id);
     if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, 0, options.commandId};
+    if (e->crewLost || (e->pilot.manned() && e->pilot.state().gloc)) {
+        return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::Restricted, 0, options.commandId};
+    }
     return e->ms.submit(command, options, simTime_);
 }
 

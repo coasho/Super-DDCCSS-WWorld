@@ -5567,23 +5567,27 @@ int main(int argc, char** argv) {
                     if (auto* replaySrc = dynamic_cast<app::ReplaySessionSource*>(session.get());
                         replaySrc && !replaySrc->empty()) {
                         std::filesystem::path srcPath(replaySrc->replayPath());
-                        std::filesystem::path fszPath = srcPath;
-                        fszPath.replace_extension(".fsz");
-                        std::string cmpErr;
-                        if (replaySrc->recording().saveCompressed(fszPath, &cmpErr)) {
-                            std::error_code szEc;
-                            const auto rawSz = std::filesystem::file_size(srcPath, szEc);
-                            const auto fszSz = std::filesystem::file_size(fszPath, szEc);
-                            const double mb = static_cast<double>(fszSz) / (1024.0 * 1024.0);
-                            const double ratio = (fszSz > 0u && rawSz > 0u)
-                                ? (static_cast<double>(rawSz) / static_cast<double>(fszSz))
-                                : 1.0;
-                            char toastBuf[192];
-                            std::snprintf(toastBuf, sizeof toastBuf, "已压缩录像: %s (%.1f×, %.2f MB)",
-                                          fszPath.filename().string().c_str(), ratio, mb);
-                            gui->setReplayStatusToast(toastBuf, 6.0, false);
+                        if (ipc::Recording::isCompressedFile(srcPath)) {
+                            gui->setReplayStatusToast("当前录像已是 FSZ1 压缩格式，无需重复压缩", 4.5, false);
                         } else {
-                            gui->setReplayStatusToast("压缩录像失败: " + cmpErr, 6.0, true);
+                            std::filesystem::path fszPath = srcPath;
+                            fszPath.replace_extension(".fsz");
+                            std::string cmpErr;
+                            if (replaySrc->recording().saveCompressed(fszPath, &cmpErr)) {
+                                std::error_code szEc;
+                                const auto rawSz = std::filesystem::file_size(srcPath, szEc);
+                                const auto fszSz = std::filesystem::file_size(fszPath, szEc);
+                                const double mb = static_cast<double>(fszSz) / (1024.0 * 1024.0);
+                                const double ratio = (fszSz > 0u && rawSz > 0u)
+                                    ? (static_cast<double>(rawSz) / static_cast<double>(fszSz))
+                                    : 1.0;
+                                char toastBuf[192];
+                                std::snprintf(toastBuf, sizeof toastBuf, "已压缩录像: %s (%.1f×, %.2f MB)",
+                                              fszPath.filename().string().c_str(), ratio, mb);
+                                gui->setReplayStatusToast(toastBuf, 6.0, false);
+                            } else {
+                                gui->setReplayStatusToast("压缩录像失败: " + cmpErr, 6.0, true);
+                            }
                         }
                     } else {
                         gui->setReplayStatusToast("压缩录像失败: 当前回放未加载有效录像", 5.0, true);

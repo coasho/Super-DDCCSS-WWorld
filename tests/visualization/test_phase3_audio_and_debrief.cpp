@@ -13,10 +13,12 @@
 
 #include "visualization/render/PacedDatabasePager.h"
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 using namespace fsim;
@@ -265,6 +267,28 @@ TEST_CASE("SoundEngine applies physiological G-LOC auditory muffle strictly from
     };
     CHECK(rms(normalBuf) > 0.01);
     CHECK(rms(glocBuf) < rms(normalBuf) * 0.75);
+
+    // Rising-edge LiveDebriefTracker G-LOC check: a 14 s continuous G-LOC episode must emit EXACTLY 1 event (zero duplicate spam!)
+    ui::LiveDebriefTracker tracker;
+    std::vector<sim::VehicleState> states(1);
+    std::vector<unsigned char> alive(1, 1u);
+    std::vector<std::string> names = {"blue-viper-1"};
+    std::vector<std::string> types = {"jsbsim:f16c"};
+    for (int step = 0; step < 30; ++step) {
+        const double t = static_cast<double>(step) * 0.5;
+        ipc::AvionicsShowcaseFrameV1 av{};
+        av.simTime = t;
+        ipc::AvionicsComponentStateWireV1 cw{};
+        cw.slot = 0;
+        cw.flags = ipc::kAvCompCrew | ((t >= 1.0 && t <= 14.0) ? ipc::kAvCompPilotGloc : 0u);
+        av.components.push_back(cw);
+        tracker.observeLiveFrame(t, states, alive, names, types, nullptr, nullptr, &av);
+    }
+    int glocEvents = 0;
+    for (const auto& ev : tracker.events()) {
+        if (ev.label.find("G-LOC") != std::string::npos) ++glocEvents;
+    }
+    CHECK(glocEvents == 1);
 }
 
 TEST_CASE("PacedDatabasePager enforces per-frame tile merge/byte/eviction budgets and drops stale LODs", "[phase3][pager]") {
@@ -306,4 +330,14 @@ TEST_CASE("PacedDatabasePager enforces per-frame tile merge/byte/eviction budget
     CHECK(computePagedEvictionCount(340u, 2u, 320u, 100u, budget) == 8u);
     CHECK(computePagedEvictionCount(420u, 2u, 320u, 100u, budget) == 24u); // accelerated drain under heavy backlog
     CHECK(computePagedEvictionCount(300u, 2u, 320u, 50u, budget) == 0u);
+
+    // Multi-threaded lifecycle safety: start(2) + immediate destructor teardown must join cleanly
+    // BEFORE derived readyMutex_/readyCv_/readyQueue_ are destroyed (zero UAF and zero shutdown deadlock!).
+    {
+        auto pager = PacedDatabasePager::create(budget);
+        REQUIRE(pager);
+        pager->start(2u);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        CHECK(pager->pendingReadyCount() == 0u);
+    }
 }

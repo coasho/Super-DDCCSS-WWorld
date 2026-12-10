@@ -154,6 +154,7 @@ private:
     std::vector<DebriefEvent> events_;
     std::vector<unsigned char> prevAlive_;
     std::vector<unsigned char> prevCrashed_;
+    std::vector<unsigned char> prevGloc_;
     std::vector<std::string> prevNames_;
     std::vector<WeaponCpa> weaponCpa_;
     std::vector<std::pair<std::uint64_t, double>> cooldowns_;

@@ -1353,14 +1353,20 @@ void World::prepareEngagements() {
             if (heat) {
                 const V targetForward{target.rotationBodyToEcef[0],target.rotationBodyToEcef[3],target.rotationBodyToEcef[6]};
                 const double aspect=finiteSensor?ms::components::EngineeringSeekerV3::sourceAspectCosineV3(r,targetForward):dot(r,tv)/(range*std::max(length(tv),seeker.aspectSpeedFloorMs));
-                const double weatherTau=ms::optical::weatherOpticalTransmittance(range,s.altitudeMslM,target.altitudeMslM,environment_);
-                const double losUnit[3]={r.x/range,r.y/range,r.z/range};
-                const double upUnit[3]={in.up.x,in.up.y,in.up.z};
-                const double sunGlare=ms::optical::solarGlareNoiseFactor(losUnit,upUnit,s.altitudeMslM,3.0,5.0,environment_,simTime_);
-                const double optEff=weatherTau/sunGlare;
-                acquire=e->seekerProvider->infraredRange(spec.acquireM,aspect,target.afterburner[0]>seeker.afterburnerThreshold)*std::sqrt(optEff);
-                if(finiteSensor&&spec.acquireM>0)signal*=std::pow(acquire/spec.acquireM,2);
-                else signal*=optEff;
+                if (thermalReceiver) {
+                    // Physical FPA receiver applies exact per-band weather transmittance and 5778 K solar disc/glare in thermalScene.
+                    acquire=e->seekerProvider->infraredRange(spec.acquireM,aspect,target.afterburner[0]>seeker.afterburnerThreshold);
+                    if(finiteSensor&&spec.acquireM>0)signal*=std::pow(acquire/spec.acquireM,2);
+                } else {
+                    const double weatherTau=ms::optical::weatherOpticalTransmittance(range,s.altitudeMslM,target.altitudeMslM,environment_);
+                    const double losUnit[3]={r.x/range,r.y/range,r.z/range};
+                    const double upUnit[3]={in.up.x,in.up.y,in.up.z};
+                    const double sunGlare=ms::optical::solarGlareNoiseFactor(losUnit,upUnit,s.altitudeMslM,3.0,5.0,environment_,simTime_);
+                    const double optEff=weatherTau/sunGlare;
+                    acquire=e->seekerProvider->infraredRange(spec.acquireM,aspect,target.afterburner[0]>seeker.afterburnerThreshold)*std::sqrt(optEff);
+                    if(finiteSensor&&spec.acquireM>0)signal*=std::pow(acquire/spec.acquireM,2);
+                    else signal*=optEff;
+                }
             } else {
                 ms::RcsQuery query;
                 if(finiteSensor)query.frequencyHz=semi&&illuminator?illuminator->spec().frequencyHz:seeker.engineering.frequencyHz;
@@ -1406,12 +1412,18 @@ void World::prepareEngagements() {
                 if(!scene)continue;
             }
             else if(ms::rf::computePath({s.latitudeRad,s.longitudeRad,s.altitudeMslM},terminal(p),path).terrainMasked)continue;
-            const double flareWeatherTau = heat
-                ? ms::optical::weatherOpticalTransmittance(range, s.altitudeMslM, terminal(p).heightM, environment_)
+            const double flareOptEff = (heat && !thermalReceiver)
+                ? ([&]() {
+                    const double wTau = ms::optical::weatherOpticalTransmittance(range, s.altitudeMslM, terminal(p).heightM, environment_);
+                    const double losUnit[3] = {r.x / range, r.y / range, r.z / range};
+                    const double upUnit[3] = {in.up.x, in.up.y, in.up.z};
+                    const double sGlare = ms::optical::solarGlareNoiseFactor(losUnit, upUnit, s.altitudeMslM, 3.0, 5.0, environment_, simTime_);
+                    return wTau / sGlare;
+                  }())
                 : 1.0;
             const double signal = (!heat && radioReceiver)
                 ? (chaffRcs > 1e-4 ? 1.0 : 0.0)
-                : e->seekerProvider->decoySignal(age,heat) * flareWeatherTau;
+                : e->seekerProvider->decoySignal(age,heat) * flareOptEff;
             if(signal>0){in.visible.push_back({decoy.id,p,v,true,signal});if(scene)sensorScenes.push_back(*scene);}
         }
         }
@@ -2880,11 +2892,15 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
         const auto tv=velocity(target);
         const V targetForward{target.rotationBodyToEcef[0],target.rotationBodyToEcef[3],target.rotationBodyToEcef[6]};
         const auto aspect=finiteSensor?ms::components::EngineeringSeekerV3::sourceAspectCosineV3(relative,targetForward):dot(relative,tv)/(range*std::max(length(tv),config.aspectSpeedFloorMs));
-        const double weatherTau=ms::optical::weatherOpticalTransmittance(range,own.altitudeMslM,target.altitudeMslM,environment_);
-        const double losUnit[3]={ray.x,ray.y,ray.z};
-        const double ownUpUnit[3]={std::cos(own.latitudeRad)*std::cos(own.longitudeRad),std::cos(own.latitudeRad)*std::sin(own.longitudeRad),std::sin(own.latitudeRad)};
-        const double sunGlare=ms::optical::solarGlareNoiseFactor(losUnit,ownUpUnit,own.altitudeMslM,3.0,5.0,environment_,simTime_);
-        const double optEff=weatherTau/sunGlare;
+        const double optEff = physicalThermal
+            ? 1.0
+            : ([&]() {
+                const double wTau = ms::optical::weatherOpticalTransmittance(range, own.altitudeMslM, target.altitudeMslM, environment_);
+                const double losUnit[3] = {ray.x, ray.y, ray.z};
+                const double ownUpUnit[3] = {std::cos(own.latitudeRad)*std::cos(own.longitudeRad),std::cos(own.latitudeRad)*std::sin(own.longitudeRad),std::sin(own.latitudeRad)};
+                const double sGlare = ms::optical::solarGlareNoiseFactor(losUnit, ownUpUnit, own.altitudeMslM, 3.0, 5.0, environment_, simTime_);
+                return wTau / sGlare;
+              }());
         const auto reach=cached.provider->infraredRange(configured.acquireM,aspect,target.afterburner[0]>config.afterburnerThreshold)*std::sqrt(optEff);
         if(!finiteSensor&&range>reach)continue;
         if(physicalThermal){if(!opticalClear(frame.position,point(target.positionEcef),ground_.get()))continue;}

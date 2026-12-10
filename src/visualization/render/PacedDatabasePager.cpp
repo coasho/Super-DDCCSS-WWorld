@@ -66,9 +66,22 @@ std::uint32_t computePagedEvictionCount(std::uint32_t activeAndInactiveTotal,
 PacedDatabasePager::PacedDatabasePager(TilePacingBudget budget) : budget_(budget) {}
 
 PacedDatabasePager::~PacedDatabasePager() {
-    if (status) status->set(false);
+    {
+        std::scoped_lock<std::mutex> lock(readyMutex_);
+        if (status) status->set(false);
+    }
     readyCv_.notify_all();
-    // Base ~DatabasePager() sets status=false and joins all threads.
+    // MUST join all worker threads BEFORE PacedDatabasePager destroys readyQueue_ / readyCv_ / readyMutex_
+    // (base ~DatabasePager() runs after derived members are already destroyed!).
+    for (auto& thread : threads) {
+        if (thread.joinable()) thread.join();
+    }
+    threads.clear();
+    {
+        std::scoped_lock<std::mutex> lock(readyMutex_);
+        readyQueue_.clear();
+        pendingReadyCount_.store(0u, std::memory_order_relaxed);
+    }
 }
 
 std::uint64_t PacedDatabasePager::estimateUploadBytes(const vsg::CompileResult& cr) noexcept {
@@ -281,8 +294,11 @@ void PacedDatabasePager::updateSceneGraph(vsg::ref_ptr<vsg::FrameStamp> frameSta
                     plod->requestCount.exchange(0);
                     plod->requestStatus.exchange(vsg::PagedLOD::NoRequest);
 
-                    deleteList.push_back(plod->pending);
-                    plod->pending = {};
+                    {
+                        std::scoped_lock<std::mutex> lock(pendingPagedLODMutex);
+                        deleteList.push_back(plod->pending);
+                        plod->pending = {};
+                    }
 
                     deleteList.push_back(plod);
                     pagedLODContainer->remove(plod);

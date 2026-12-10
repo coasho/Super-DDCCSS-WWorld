@@ -15,8 +15,8 @@
 namespace fsim::ipc {
 
 struct TacviewAcmiExportOptions {
-    /// ISO-8601 UTC timestamp for frame 0 (e.g. "2026-01-01T00:00:00Z").
-    std::string referenceTimeUtc = "2026-01-01T00:00:00Z";
+    /// ISO-8601 UTC timestamp for frame 0 (empty = auto-derive from recording's epochUtcSeconds, else "2026-01-01T00:00:00Z").
+    std::string referenceTimeUtc;
     /// Optional override for 0,Title=... (defaults to RecordingHeader::name).
     std::string title;
     /// Optional author / tool metadata.

@@ -534,17 +534,59 @@ TEST_CASE("Physiological pilot G-LOC model reproduces Stoll tolerance curve, rec
         CHECK(negPilot.state().controlAuthority > 0.95);
     }
 
-    // 2. Live World integration: manned F-16C vs unmanned RQ-4B + live G-LOC stick release
+    // F-16C 30 deg reclined ACES II ejection seat gives +0.5..0.6 G higher hydrostatic resting tolerance than 13 deg upright seat
+    {
+        sim::PilotPhysiology upright, reclined;
+        upright.configure(true, true, 42, 13.0);
+        reclined.configure(true, true, 42, 30.0);
+        const double gainG = reclined.state().effectiveToleranceG - upright.state().effectiveToleranceG;
+        CHECK(gainG >= 0.45);
+        CHECK(gainG <= 0.75);
+    }
+
+    // Ground surface unit thermal signature: realistic NATO diesel/radar contrast (~6-15 W/sr MWIR, ~25-65 W/sr LWIR),
+    // NEVER a bogus 300 W/sr turbofan jet plume!
+    {
+        sim::VehicleState groundSam{};
+        groundSam.onGround = true;
+        groundSam.airspeedTrueMs = 0.0;
+        groundSam.mach = 0.0;
+        groundSam.engineCount = 1;
+        groundSam.engineN2[0] = 55.0;
+        groundSam.thrustN[0] = 0.0;
+        groundSam.altitudeMslM = 10.0;
+        groundSam.positionEcef[0] = 6378137.0;
+        const double sensorPos[3] = {6378137.0 + 4000.0, 8000.0, 0.0};
+        const double iMwir = ms::optical::targetRadiantIntensityWSr(groundSam, ms::Role::Aircraft, false, sensorPos, 3.0, 5.0, 6.0);
+        const double iLwir = ms::optical::targetRadiantIntensityWSr(groundSam, ms::Role::Aircraft, false, sensorPos, 8.0, 12.0, 6.0);
+        CHECK(iMwir >= 4.0);
+        CHECK(iMwir <= 20.0);
+        CHECK(iLwir >= 20.0);
+        CHECK(iLwir <= 80.0);
+        CHECK(iLwir > iMwir * 2.0);
+    }
+
+    // 2. Live World integration: upright-seat fighter (F-15C, 13 deg ACES II seat) pulling sustained >8 G enters G-LOC
+    // and limp-stick naturally unloads; reclined-seat F-16C (30 deg ACES II seat) preserves higher cerebral perfusion
+    // during the identical break turn; unmanned UAV (RQ-4B) has manned == false and never blackouts.
     session::World w(makeOpts("pilot-gloc-live"));
-    session::VehicleSpec f16Spec;
+    session::VehicleSpec f15Spec;
+    f15Spec.type = "jsbsim:f15c";
+    f15Spec.name = "blue-f15";
+    f15Spec.initial.latitudeDeg = 37.5;
+    f15Spec.initial.longitudeDeg = -122.3;
+    f15Spec.initial.altitudeMslM = 2000.0;
+    f15Spec.initial.headingDeg = 90.0;
+    f15Spec.initial.rollDeg = 82.0;
+    f15Spec.initial.airspeedTrueMs = 470.0;
+    const std::uint32_t f15 = w.createVehicle(f15Spec);
+    REQUIRE(f15 != 0u);
+    CHECK(w.pilotPhysiology(f15).manned);
+
+    session::VehicleSpec f16Spec = f15Spec;
     f16Spec.type = "jsbsim:f16c";
     f16Spec.name = "blue-f16";
-    f16Spec.initial.latitudeDeg = 37.5;
-    f16Spec.initial.longitudeDeg = -122.3;
-    f16Spec.initial.altitudeMslM = 2000.0;
-    f16Spec.initial.headingDeg = 90.0;
-    f16Spec.initial.rollDeg = 82.0; // high-speed banked turn so airspeed sustains >8.5 G
-    f16Spec.initial.airspeedTrueMs = 420.0;
+    f16Spec.initial.latitudeDeg = 37.55;
     const std::uint32_t f16 = w.createVehicle(f16Spec);
     REQUIRE(f16 != 0u);
     CHECK(w.pilotPhysiology(f16).manned);
@@ -561,26 +603,32 @@ TEST_CASE("Physiological pilot G-LOC model reproduces Stoll tolerance curve, rec
     REQUIRE(uav != 0u);
     CHECK_FALSE(w.pilotPhysiology(uav).manned);
 
-    // Command maximum sustained high-G pull on F-16C via actuator full aft stick + full AB throttle
+    // Command identical maximum sustained high-G pull on F-15C and F-16C via full aft stick + full AB throttle
     control::ActuatorCommand maxPull{};
     maxPull.elevator = -1.0;
     maxPull.aileron = 0.0;
     maxPull.rudder = 0.0;
     maxPull.throttle = 1.0;
+    REQUIRE(w.command(f15, control::Command{maxPull}));
     REQUIRE(w.command(f16, control::Command{maxPull}));
 
     bool enteredLiveGloc = false;
     double gDuringPull = 1.0;
     double gAfterGloc = 99.0;
+    double f16BloodAtF15Gloc = 0.0;
+    bool f16GlocAtF15Gloc = true;
     for (int step = 0; step < 600; ++step) { // up to 20 s
         w.step();
-        const auto* st = w.vehicleState(f16);
+        const auto* st = w.vehicleState(f15);
         REQUIRE(st != nullptr);
-        const auto pState = w.pilotPhysiology(f16);
+        const auto pState = w.pilotPhysiology(f15);
         if (!enteredLiveGloc) {
             gDuringPull = std::max(gDuringPull, st->loadFactor);
             if (pState.gloc) {
                 enteredLiveGloc = true;
+                const auto f16Phys = w.pilotPhysiology(f16);
+                f16BloodAtF15Gloc = f16Phys.bloodSupply;
+                f16GlocAtF15Gloc = f16Phys.gloc;
             }
         } else {
             // Once unconscious, limp stick must naturally unload the aircraft from peak G
@@ -591,6 +639,68 @@ TEST_CASE("Physiological pilot G-LOC model reproduces Stoll tolerance curve, rec
     CHECK(gDuringPull > 7.5);
     CHECK(enteredLiveGloc);
     CHECK(gAfterGloc < 4.0);
+    // 30-degree reclined F-16C seat keeps the pilot conscious with >0.20 bloodSupply reserve at the exact instant upright F-15C hits G-LOC (bloodSupply == 0).
+    CHECK_FALSE(f16GlocAtF15Gloc);
+    CHECK(f16BloodAtF15Gloc > 0.20);
+
+    // While unconscious in G-LOC, manned pilot cannot pickle weapons (StrikeCommand must be refused as Restricted)
+    {
+        session::World wg(makeOpts("pilot-gloc-strike-refusal"));
+        session::VehicleSpec f15g;
+        f15g.type = "jsbsim:f15c";
+        f15g.name = "blue-f15-gloc";
+        f15g.initial.latitudeDeg = 37.5;
+        f15g.initial.longitudeDeg = -122.3;
+        f15g.initial.altitudeMslM = 2000.0;
+        f15g.initial.headingDeg = 90.0;
+        f15g.initial.rollDeg = 82.0;
+        f15g.initial.airspeedTrueMs = 470.0;
+        const std::uint32_t v = wg.createVehicle(f15g);
+        REQUIRE(v != 0u);
+        const int sta = findPayload(wg, v, ms::Family::StoreStation);
+        REQUIRE(sta >= 0);
+        REQUIRE(wg.loadStore(v, static_cast<std::uint16_t>(sta), 1, "aim-9x", 1) == ms::Reason::None);
+        setOperate(wg, v, static_cast<std::uint16_t>(sta), ms::PayloadState::Operate);
+
+        control::ActuatorCommand maxPullGloc{};
+        maxPullGloc.elevator = -1.0;
+        maxPullGloc.throttle = 1.0;
+        REQUIRE(wg.command(v, control::Command{maxPullGloc}));
+        for (int s = 0; s < 600 && !wg.pilotPhysiology(v).gloc; ++s) wg.step();
+        REQUIRE(wg.pilotPhysiology(v).gloc);
+
+        const int sIdx = findStoreIndex(wg, v, "aim-9x");
+        REQUIRE(sIdx >= 0);
+        ms::StrikeCommand sc;
+        sc.payload = static_cast<std::uint16_t>(sta);
+        sc.stores = {static_cast<std::uint16_t>(sIdx)};
+        sc.target = 0;
+        sc.consent = true;
+        const auto res = wg.submit(v, sc);
+        CHECK(res.status == control::CommandStatus::Rejected);
+        CHECK(res.reason == ms::Reason::Restricted);
+    }
+
+    // Parked aircraft on the runway must feel exact ~+1.0 G body-spine Nz (ZERO false Push-Pull zero-G penalty!)
+    {
+        session::World wp(makeOpts("pilot-parked-1g"));
+        session::VehicleSpec parked;
+        parked.type = "jsbsim:f16c";
+        parked.name = "blue-parked";
+        parked.initial.latitudeDeg = 37.6213;
+        parked.initial.longitudeDeg = -122.3790;
+        parked.initial.altitudeMslM = 5.0;
+        parked.initial.headingDeg = 280.0;
+        parked.initial.airspeedTrueMs = 0.0;
+        parked.initial.onGround = true;
+        const std::uint32_t v = wp.createVehicle(parked);
+        REQUIRE(v != 0u);
+        const double nominalTol = wp.pilotPhysiology(v).effectiveToleranceG;
+        for (int s = 0; s < 90; ++s) wp.step(); // 3 s parked on tarmac
+        const auto ps = wp.pilotPhysiology(v);
+        CHECK(ps.loadFactorG == Catch::Approx(1.0).margin(0.25));
+        CHECK(ps.effectiveToleranceG >= nominalTol - 0.05);
+    }
 }
 
 TEST_CASE("Altitude-layered WindShearProfile and MIL-F-8785C DrydenTurbulence conserve physical laws and determinism",
