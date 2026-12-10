@@ -49,7 +49,6 @@
 #include "visualization/scene/SkyDome.h"
 #include "visualization/scene/Terrain.h"
 #include "visualization/scene/VehicleVisuals.h"
-#include "visualization/ui/SoundEngine.h"
 #include "visualization/ui/AvionicsMfdGui.h"
 #include "visualization/ui/CameraPreview.h"
 #include "visualization/ui/Colour.h"
@@ -2610,33 +2609,17 @@ int main(int argc, char** argv) {
     });
     resetCoordinator.registerParticipant("monitor_gui", [&](app::SessionResetReason) { gui->setVehicles({}); });
 
-    // Physically-driven native 3-D acoustic engine & live rolling debrief event tracker.
-    audio::SoundEngine soundEngine;
-    soundEngine.start();
+    // Live rolling debrief event tracker.
     ui::LiveDebriefTracker liveDebriefTracker;
     std::uint64_t lastLiveDebriefRev = 0u;
     double lastLiveDebriefSimTimeS = -1.0;
     std::vector<std::string> liveDebriefNames;
     std::vector<std::string> liveDebriefTypes;
     int userReplayBookmarkSeq = 0;
-    vsg::dvec3 prevAudioEyeEcef(0.0, 0.0, 0.0);
-    double prevAudioWallS = -1.0;
-    double lastAudioVfxSimTimeS = -1.0;
-    double prevAudioSimTimeS = -1.0;
-    std::vector<unsigned char> prevAudioAlive(slots, 0u);
-    std::vector<std::uint8_t> prevCatapultMask;
-    std::vector<std::uint8_t> prevWireMask;
-    resetCoordinator.registerParticipant("sound_and_debrief", [&](app::SessionResetReason) {
-        soundEngine.reset();
+    resetCoordinator.registerParticipant("debrief", [&](app::SessionResetReason) {
         liveDebriefTracker.reset();
         lastLiveDebriefRev = 0u;
         lastLiveDebriefSimTimeS = -1.0;
-        prevAudioWallS = -1.0;
-        lastAudioVfxSimTimeS = -1.0;
-        prevAudioSimTimeS = -1.0;
-        std::fill(prevAudioAlive.begin(), prevAudioAlive.end(), 0u);
-        prevCatapultMask.clear();
-        prevWireMask.clear();
     });
 
     // --- Event & Environment Adapters ------------------------------------------------
@@ -2668,7 +2651,6 @@ int main(int argc, char** argv) {
             const vsg::dvec3 detPos(e.positionEcef[0], e.positionEcef[1], e.positionEcef[2]);
             combatParticles.addDetonationShockwave(
                 detPos, vsg::dvec3(e.velocityEcef[0], e.velocityEcef[1], e.velocityEcef[2]), e.amountKg, e.simTime);
-            soundEngine.triggerExplosion(e.positionEcef, e.amountKg);
             cameraDirector.recordDetonation(e);
             char msg[128];
             std::snprintf(msg, sizeof msg, "爆炸/毁伤事件: %s (%.1f kg TNT)",
@@ -5315,207 +5297,8 @@ int main(int argc, char** argv) {
             }
             gui->setEngineeringSummary(std::move(engSummary));
 
-            // --- Phase 3: Physically-Driven 3-D Audio Engine & Live Debrief Bookmarks ---
+            // --- Phase 3: Live Debrief Bookmarks & Replay Compression Status ---
             {
-                const double audDt = (prevAudioWallS >= 0.0) ? std::clamp(wallSeconds - prevAudioWallS, 0.001, 0.1) : 0.016;
-                const vsg::dvec3 eye = viewer.lookAt()->eye;
-                const vsg::dvec3 center = viewer.lookAt()->center;
-                const vsg::dvec3 up = viewer.lookAt()->up;
-                vsg::dvec3 fwd = center - eye;
-                const double fwdLen = vsg::length(fwd);
-                if (fwdLen > 1e-6) fwd /= fwdLen;
-                else fwd = vsg::dvec3(0.0, 1.0, 0.0);
-                vsg::dvec3 right = vsg::cross(fwd, up);
-                const double rLen = vsg::length(right);
-                if (rLen > 1e-6) right /= rLen;
-                else right = vsg::dvec3(1.0, 0.0, 0.0);
-
-                vsg::dvec3 eyeVel(0.0, 0.0, 0.0);
-                if (prevAudioWallS >= 0.0 && audDt > 1e-4) {
-                    const vsg::dvec3 deltaEye = eye - prevAudioEyeEcef;
-                    const double spd = vsg::length(deltaEye) / audDt;
-                    // Ignore instantaneous camera teleports (> 2,500 m/s) so jumps never cause artificial Doppler chirps.
-                    if (std::isfinite(spd) && spd < 2500.0) {
-                        eyeVel = deltaEye / audDt;
-                    }
-                }
-                prevAudioEyeEcef = eye;
-                prevAudioWallS = wallSeconds;
-
-                audio::AcousticFrameInput ain{};
-                ain.simTimeS = uiSimTime;
-                ain.realDtS = audDt;
-                ain.eyeEcef[0] = eye.x; ain.eyeEcef[1] = eye.y; ain.eyeEcef[2] = eye.z;
-                ain.eyeVelEcef[0] = eyeVel.x; ain.eyeVelEcef[1] = eyeVel.y; ain.eyeVelEcef[2] = eyeVel.z;
-                ain.rightEcef[0] = right.x; ain.rightEcef[1] = right.y; ain.rightEcef[2] = right.z;
-                ain.forwardEcef[0] = fwd.x; ain.forwardEcef[1] = fwd.y; ain.forwardEcef[2] = fwd.z;
-                ain.eyeAltM = controls->eyeAltM.load(std::memory_order_relaxed);
-                ain.masterVolume = controls->audioVolume.load(std::memory_order_relaxed);
-                ain.muted = controls->audioMuted.load(std::memory_order_relaxed);
-                ain.rwrEnabled = controls->audioRwrEnabled.load(std::memory_order_relaxed);
-                ain.paused = advInput.paused;
-                ain.activeSession = frame.hasBatch && anyAlive;
-
-                if (ain.activeSession && frame.tacticalFrame && activeSlot >= 0) {
-                    const std::uint32_t fSlot = static_cast<std::uint32_t>(activeSlot);
-                    for (const auto& er : frame.tacticalFrame->esmRays) {
-                        if (er.observerSlot != fSlot) continue;
-                        if ((er.flags & ipc::kTactEsmWarning) != 0u) {
-                            ain.mawsWarning = true;
-                        }
-                        if (er.emitterMode == 1u || er.emitterMode == 2u) { // Lock or Illumination
-                            ain.rwrSttLock = true;
-                        }
-                    }
-                    for (const auto& rv : frame.tacticalFrame->radars) {
-                        if ((rv.flags & ipc::kTactRadarSeeker) != 0u) continue;
-                        if ((rv.flags & (ipc::kTactRadarSttLock | ipc::kTactRadarIlluminating)) != 0u &&
-                            rv.targetId != 0u && rv.slot != fSlot && target) {
-                            const double dx = rv.targetEcef[0] - target->positionEcef[0];
-                            const double dy = rv.targetEcef[1] - target->positionEcef[1];
-                            const double dz = rv.targetEcef[2] - target->positionEcef[2];
-                            if (dx * dx + dy * dy + dz * dz < 1500.0 * 1500.0) {
-                                ain.rwrSttLock = true;
-                            }
-                        }
-                    }
-                }
-
-                const bool audioTimeScrubbed =
-                    (prevAudioSimTimeS >= 0.0 &&
-                     (uiSimTime + 0.25 < prevAudioSimTimeS || std::abs(uiSimTime - prevAudioSimTimeS) > 2.0));
-                if (audioTimeScrubbed) {
-                    lastAudioVfxSimTimeS = uiSimTime - 1e-3;
-                    std::fill(prevAudioAlive.begin(), prevAudioAlive.end(), 0u);
-                    prevCatapultMask.clear();
-                    prevWireMask.clear();
-                }
-                prevAudioSimTimeS = uiSimTime;
-
-                const auto& audStates = !frame.drawnStates.empty()
-                    ? frame.drawnStates
-                    : (frame.rawBatch ? frame.rawBatch->states : frame.drawnStates);
-                if (ain.activeSession && !audStates.empty()) {
-                    const std::size_t nAud = std::min({slots, alive.size(), audStates.size()});
-                    if (prevAudioAlive.size() < nAud) prevAudioAlive.resize(nAud, 0u);
-                    ain.vehicles.reserve(nAud);
-                    for (std::size_t i = 0; i < nAud; ++i) {
-                        const bool isA = (alive[i] != 0u);
-                        const bool wasA = (prevAudioAlive[i] != 0u);
-                        prevAudioAlive[i] = alive[i];
-                        if (!isA) continue;
-                        const auto& st = audStates[i];
-                        const std::string_view tp = i < meta.size() ? std::string_view(meta[i].type) : std::string_view{};
-                        const std::string_view nm = i < meta.size() ? std::string_view(meta[i].name) : std::string_view{};
-                        const auto glyph = ui::MonitorGui::classifyVehicleGlyph(tp, nm);
-
-                        audio::AcousticVehicleInput vi{};
-                        vi.slot = static_cast<std::uint32_t>(i);
-                        std::copy_n(st.positionEcef, 3, vi.posEcef);
-                        const double* R = st.rotationBodyToEcef;
-                        vi.velEcef[0] = R[0] * st.velocityBodyMs[0] + R[1] * st.velocityBodyMs[1] + R[2] * st.velocityBodyMs[2];
-                        vi.velEcef[1] = R[3] * st.velocityBodyMs[0] + R[4] * st.velocityBodyMs[1] + R[5] * st.velocityBodyMs[2];
-                        vi.velEcef[2] = R[6] * st.velocityBodyMs[0] + R[7] * st.velocityBodyMs[1] + R[8] * st.velocityBodyMs[2];
-                        vi.mach = st.mach;
-                        vi.airspeedMs = st.airspeedTrueMs;
-                        vi.engineCount = st.engineCount;
-                        vi.onGround = (st.onGround != 0);
-                        vi.isFocused = (static_cast<int>(i) == activeSlot);
-                        const int ec = std::clamp(st.engineCount, 0, 4);
-                        double thrSum = 0.0;
-                        for (int ei = 0; ei < ec; ++ei) {
-                            thrSum += st.throttlePosition[ei];
-                            vi.afterburner = std::max(vi.afterburner, st.afterburner[ei]);
-                            vi.engineN2 = std::max(vi.engineN2, st.engineN2[ei]);
-                            vi.engineRpm = std::max(vi.engineRpm, st.engineRpm[ei]);
-                            vi.totalThrustN += std::max(0.0, st.thrustN[ei]);
-                        }
-                        if (ec > 0) vi.throttle = thrSum / static_cast<double>(ec);
-
-                        if (tp.rfind("surface:", 0) == 0) {
-                            vi.kind = audio::PropulsionAudioKind::Silent;
-                        } else if (glyph == ui::MonitorGui::LabelGlyph::Missile) {
-                            vi.kind = audio::PropulsionAudioKind::Rocket;
-                            if (!wasA && !advInput.paused && !audioTimeScrubbed) {
-                                soundEngine.triggerMissileLaunch(vi.posEcef, std::max(vi.totalThrustN, 15000.0));
-                            }
-                        } else if (glyph == ui::MonitorGui::LabelGlyph::BombStore) {
-                            vi.kind = audio::PropulsionAudioKind::Silent;
-                        } else if (glyph == ui::MonitorGui::LabelGlyph::Helicopter ||
-                                   glyph == ui::MonitorGui::LabelGlyph::Multirotor) {
-                            vi.kind = audio::PropulsionAudioKind::Helicopter;
-                        } else if (glyph == ui::MonitorGui::LabelGlyph::LightGa ||
-                                   tp.find("c130") != std::string_view::npos || tp.find("e2d") != std::string_view::npos) {
-                            vi.kind = audio::PropulsionAudioKind::Propeller;
-                        } else if (st.crashed == 0) {
-                            vi.kind = audio::PropulsionAudioKind::Jet;
-                        }
-                        ain.vehicles.push_back(vi);
-                    }
-                }
-
-                // Trigger gun bursts & decoy pops strictly from live CombatVfxFrameV1 events
-                if (ain.activeSession && !advInput.paused && frame.combatVfxFrame &&
-                    frame.combatVfxFrame->simTime > lastAudioVfxSimTimeS + 1e-4) {
-                    lastAudioVfxSimTimeS = frame.combatVfxFrame->simTime;
-                    for (const auto& ev : frame.combatVfxFrame->events) {
-                        const auto ek = static_cast<ipc::CombatVfxEventKindV1>(ev.kind);
-                        if (ek == ipc::CombatVfxEventKindV1::MuzzleFlash) {
-                            soundEngine.triggerGunBurst(ev.positionEcef);
-                        } else if (ek == ipc::CombatVfxEventKindV1::CountermeasureEject) {
-                            soundEngine.triggerCountermeasure(ev.positionEcef);
-                        }
-                    }
-                }
-
-                // Trigger carrier catapult & arresting wire transients strictly on live overlay edges
-                if (ain.activeSession && !advInput.paused && !frameCarriers.empty()) {
-                    if (prevCatapultMask.size() < frameCarriers.size()) {
-                        prevCatapultMask.resize(frameCarriers.size(), 0u);
-                        prevWireMask.resize(frameCarriers.size(), 0u);
-                    }
-                    for (std::size_t ci = 0; ci < frameCarriers.size() && ci < frameCarrierOverlays.size(); ++ci) {
-                        const auto& ov = frameCarrierOverlays[ci];
-                        std::uint8_t catMask = 0u, wireMask = 0u;
-                        for (std::size_t k = 0; k < ov.catapultFiring.size() && k < 8u; ++k) {
-                            if (ov.catapultFiring[k]) catMask |= static_cast<std::uint8_t>(1u << k);
-                        }
-                        for (std::size_t k = 0; k < ov.wireEngaged.size() && k < 8u; ++k) {
-                            if (ov.wireEngaged[k]) wireMask |= static_cast<std::uint8_t>(1u << k);
-                        }
-                        const double cPos[3] = {
-                            frameCarriers[ci].positionEcef[0],
-                            frameCarriers[ci].positionEcef[1],
-                            frameCarriers[ci].positionEcef[2],
-                        };
-                        if (!audioTimeScrubbed && (catMask & ~prevCatapultMask[ci]) != 0u) soundEngine.triggerCatapult(cPos);
-                        if (!audioTimeScrubbed && (wireMask & ~prevWireMask[ci]) != 0u) soundEngine.triggerArrestingWire(cPos);
-                        prevCatapultMask[ci] = catMask;
-                        prevWireMask[ci] = wireMask;
-                    }
-                }
-
-                // Populate focused crew physiological stress strictly from live AvionicsShowcaseFrameV1
-                if (ain.activeSession && frame.avionicsFrame && activeSlot >= 0) {
-                    for (const auto& c : frame.avionicsFrame->components) {
-                        if (static_cast<int>(c.slot) == activeSlot && (c.flags & ipc::kAvCompCrew) != 0u &&
-                            (c.flags & ipc::kAvCompDestroyed) == 0u) {
-                            ain.pilotGloc = (c.flags & ipc::kAvCompPilotGloc) != 0u;
-                            ain.pilotBlackout = (c.flags & ipc::kAvCompPilotBlackout) != 0u;
-                            ain.pilotBloodSupply01 = c.fuelFraction01;
-                            break;
-                        }
-                    }
-                }
-
-                soundEngine.updateFrame(ain);
-                const auto atel = soundEngine.telemetry();
-                controls->audioDeviceOpen.store(atel.deviceOpen, std::memory_order_relaxed);
-                controls->audioActiveVoices.store(atel.activeVoices, std::memory_order_relaxed);
-                controls->audioPendingEvents.store(atel.pendingDelayedEvents, std::memory_order_relaxed);
-                controls->audioFocusedDoppler.store(atel.focusedDopplerRatio, std::memory_order_relaxed);
-                controls->audioLastExplDelayS.store(atel.lastExplosionDelayS, std::memory_order_relaxed);
-
                 // Live rolling debrief events & manual "+ 书签" bookmark button handling
                 if (!isReplay && frame.hasBatch && frame.rawBatch && !frame.rawBatch->states.empty()) {
                     if (std::abs(uiSimTime - lastLiveDebriefSimTimeS) > 1e-6) {

@@ -1446,7 +1446,7 @@ if(TARGET fsim_ui)
     fsim_set_warnings(fsim_phase3_audio_debrief_test)
     fsim_relax_third_party_warnings(fsim_phase3_audio_debrief_test)
     add_test(NAME phase3_audio_debrief COMMAND fsim_phase3_audio_debrief_test)
-    set_tests_properties(phase3_audio_debrief PROPERTIES LABELS "render;ui;audio;debrief" TIMEOUT 60)
+    set_tests_properties(phase3_audio_debrief PROPERTIES LABELS "render;ui;debrief" TIMEOUT 60)
 endif()
 
 # Req #2 / #3: Physically grounded takeoff/landing wheel friction plumes, graded scrape & mid-air collision.

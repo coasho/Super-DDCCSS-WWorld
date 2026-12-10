@@ -294,15 +294,6 @@ struct ViewerControls {
     std::atomic<bool> windowMinimizeRequested{false};   ///< Minimize native OS window
     std::atomic<bool> windowToggleModeRequested{false}; ///< Toggle fullscreen <-> resizable windowed mode
     std::atomic<bool> windowIsFullscreen{true};         ///< Current window presentation state
-    // Live 3-D acoustic engine controls & read-only telemetry (persisted in viewer_prefs.json).
-    std::atomic<float> audioVolume{0.70f};       ///< Master volume [0.0..1.0]
-    std::atomic<bool> audioMuted{false};         ///< Global mute toggle
-    std::atomic<bool> audioRwrEnabled{true};     ///< Cockpit RWR lock & MAWS missile warning audio
-    std::atomic<bool> audioDeviceOpen{false};    ///< True when native audio output device is open
-    std::atomic<int> audioActiveVoices{0};       ///< Number of live 3-D propulsion voices mixed
-    std::atomic<int> audioPendingEvents{0};      ///< Speed-of-sound delayed explosions/transients in flight
-    std::atomic<float> audioFocusedDoppler{1.0f};///< Live Doppler frequency ratio for focused entity
-    std::atomic<float> audioLastExplDelayS{0.0f};///< Speed-of-sound propagation delay of most recent explosion (s)
     std::atomic<bool> addBookmarkRequested{false};    ///< User clicked "+ 书签" in replay/debrief bar
     std::atomic<bool> exportAcmiRequested{false};     ///< User clicked "导出 ACMI" in replay/debrief bar
     std::atomic<bool> compressReplayRequested{false}; ///< User clicked "压缩录像" in replay/debrief bar

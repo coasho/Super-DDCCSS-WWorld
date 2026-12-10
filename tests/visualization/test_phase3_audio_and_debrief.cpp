@@ -1,8 +1,6 @@
-// Phase 3 verification: Physically-driven 3-D Acoustic Engine DSP/Doppler/Delay/SonicBoom/RWR,
-// LiveDebriefTracker CPA & Bookmark capture, ViewerPrefs audio & TelemetryCurves persistence,
-// and product glyph seed completeness for all Phase 2 & Phase 3 Simplified Chinese UI strings.
+// Phase 3 verification: LiveDebriefTracker CPA & Bookmark capture, ViewerPrefs TelemetryCurves persistence,
+// product glyph seed completeness, and PacedDatabasePager budgets & lifecycle safety.
 
-#include "visualization/ui/SoundEngine.h"
 #include "visualization/ui/DebriefTimeline.h"
 #include "visualization/ui/RightDockLayout.h"
 #include "visualization/ui/ScenarioHubGui.h"
@@ -25,12 +23,6 @@ using namespace fsim;
 
 namespace {
 
-double rmsOf(const std::vector<float>& interleaved) {
-    double sum = 0.0;
-    for (float s : interleaved) sum += static_cast<double>(s) * static_cast<double>(s);
-    return interleaved.empty() ? 0.0 : std::sqrt(sum / static_cast<double>(interleaved.size()));
-}
-
 bool containsAllUtf8Codepoints(std::string_view haystack, std::string_view needles) {
     std::size_t i = 0;
     while (i < needles.size()) {
@@ -50,105 +42,6 @@ bool containsAllUtf8Codepoints(std::string_view haystack, std::string_view needl
 }
 
 } // namespace
-
-TEST_CASE("SoundEngine acoustic physics: ISA speed of sound, Doppler, spatial pan, and air absorption", "[phase3][audio]") {
-    CHECK(audio::speedOfSoundMs(0.0) == Catch::Approx(340.29).margin(0.25));
-    CHECK(audio::speedOfSoundMs(11000.0) == Catch::Approx(295.07).margin(0.25));
-
-    const double eyePos[3] = {0.0, 0.0, 0.0};
-    const double eyeVel[3] = {0.0, 0.0, 0.0};
-    const double right[3] = {0.0, 1.0, 0.0};
-
-    // Approaching Mach 0.7 jet along -X toward listener at origin -> upward Doppler shift
-    const double srcPos[3] = {500.0, 0.0, 0.0};
-    const double velApproach[3] = {-238.0, 0.0, 0.0};
-    const double velRecede[3] = {+238.0, 0.0, 0.0};
-    const double dopApproach = audio::computeDopplerRatio(srcPos, velApproach, eyePos, eyeVel, 340.3);
-    const double dopRecede = audio::computeDopplerRatio(srcPos, velRecede, eyePos, eyeVel, 340.3);
-    CHECK(dopApproach > 1.8);
-    CHECK(dopRecede < 0.65);
-
-    double dNear = 0.0, dFar = 0.0;
-    float gNear = 0.0f, gFar = 0.0f, panRight = 0.0f, panLeft = 0.0f, lpfNear = 0.0f, lpfFar = 0.0f;
-    const double posRightNear[3] = {0.0, 100.0, 0.0};
-    const double posLeftFar[3] = {0.0, -3000.0, 0.0};
-    audio::computeSpatialAttenuation(posRightNear, eyePos, right, 200.0, dNear, gNear, panRight, lpfNear);
-    audio::computeSpatialAttenuation(posLeftFar, eyePos, right, 200.0, dFar, gFar, panLeft, lpfFar);
-    CHECK(gNear > gFar * 10.0f);
-    CHECK(panRight > 0.95f);
-    CHECK(panLeft < -0.95f);
-    CHECK(lpfNear > lpfFar); // Distant sounds lose high frequencies via atmospheric absorption
-}
-
-TEST_CASE("SoundEngine speed-of-sound delayed explosion, Mach-cone sonic boom, and RWR/MAWS tones", "[phase3][audio]") {
-    audio::SoundEngine engine;
-
-    audio::AcousticFrameInput frame{};
-    frame.activeSession = true;
-    frame.masterVolume = 0.9f;
-    frame.muted = false;
-    frame.rwrEnabled = true;
-    frame.eyeAltM = 0.0;
-    engine.updateFrame(frame);
-
-    // 1. Explosion 680.6 m away at sea level -> acoustic arrival delay = 2.00 s!
-    const double explPos[3] = {680.6, 0.0, 0.0};
-    engine.triggerExplosion(explPos, 80.0);
-    CHECK(engine.telemetry().lastExplosionDelayS == Catch::Approx(2.0f).margin(0.05f));
-
-    // First 1.5 s (72,000 samples) MUST remain completely silent because the blast wave has not arrived yet!
-    std::vector<float> buf(48000u * 2u, 0.0f);
-    engine.renderBlock(buf.data(), 48000u); // 0.0..1.0 s
-    CHECK(rmsOf(buf) < 1e-6);
-    std::vector<float> bufHalf(24000u * 2u, 0.0f);
-    engine.renderBlock(bufHalf.data(), 24000u); // 1.0..1.5 s
-    CHECK(rmsOf(bufHalf) < 1e-6);
-    // 1.5..2.5 s -> shockwave arrives at t=2.0 s with strong energy!
-    engine.renderBlock(buf.data(), 48000u);
-    CHECK(rmsOf(buf) > 0.02);
-
-    // 2. Supersonic Mach 1.6 flyby crossing the Mach cone triggers an N-wave sonic boom
-    engine.reset();
-    audio::AcousticFrameInput f1{};
-    f1.activeSession = true;
-    f1.masterVolume = 0.9f;
-    f1.eyeAltM = 0.0;
-    audio::AcousticVehicleInput jet{};
-    jet.slot = 1;
-    jet.kind = audio::PropulsionAudioKind::Silent; // isolate pure sonic boom transient
-    jet.mach = 1.6;
-    jet.posEcef[0] = -200.0; jet.posEcef[1] = 100.0; jet.posEcef[2] = 0.0;
-    jet.velEcef[0] = 544.0;  jet.velEcef[1] = 0.0;   jet.velEcef[2] = 0.0;
-    // Actually Mach cone checks Jet kind (Silent skipped); give zero-thrust Jet with mach=1.6
-    jet.kind = audio::PropulsionAudioKind::Jet;
-    f1.vehicles = {jet};
-    engine.updateFrame(f1); // Outside cone (observer is ahead of jet)
-
-    // Jet moves past observer so observer enters Mach cone (cosAhead < -sqrt(1 - 1/1.6^2) = -0.7806)
-    f1.vehicles[0].posEcef[0] = 400.0;
-    f1.vehicles[0].posEcef[1] = 100.0;
-    engine.updateFrame(f1);
-    CHECK(engine.telemetry().pendingDelayedEvents >= 1);
-
-    // 3. RWR / MAWS cockpit tones respect rwrEnabled and muted flags strictly
-    engine.reset();
-    audio::AcousticFrameInput fr{};
-    fr.activeSession = true;
-    fr.masterVolume = 0.8f;
-    fr.rwrEnabled = true;
-    fr.rwrSttLock = true;
-    engine.updateFrame(fr);
-    std::vector<float> rwrBuf(4800u * 2u, 0.0f);
-    engine.renderBlock(rwrBuf.data(), 4800u);
-    CHECK(rmsOf(rwrBuf) > 0.02);
-
-    fr.rwrEnabled = false;
-    engine.updateFrame(fr);
-    engine.renderBlock(rwrBuf.data(), 4800u); // Smooth DC-blocker decay tail (~4 ms)
-    CHECK(rmsOf(rwrBuf) < 1e-3);
-    engine.renderBlock(rwrBuf.data(), 4800u); // Settled steady-state silence
-    CHECK(rmsOf(rwrBuf) < 1e-6);
-}
 
 TEST_CASE("LiveDebriefTracker captures real launches, CPA near-misses, crashes, and manual bookmarks", "[phase3][debrief]") {
     ui::LiveDebriefTracker tracker;
@@ -186,15 +79,12 @@ TEST_CASE("LiveDebriefTracker captures real launches, CPA near-misses, crashes, 
     CHECK(tracker.events().back().kind == ui::DebriefEventKind::UserBookmark);
 }
 
-TEST_CASE("ViewerPrefs persists audio controls and RightWidgetId::TelemetryCurves cleanly", "[phase3][prefs]") {
+TEST_CASE("ViewerPrefs persists RightWidgetId::TelemetryCurves cleanly", "[phase3][prefs]") {
     const auto tmpPath = std::filesystem::temp_directory_path() / "fsim_phase3_prefs_test.json";
     std::error_code ec;
     std::filesystem::remove(tmpPath, ec);
 
     ui::ViewerPrefs saved{};
-    saved.audioVolume = 0.42f;
-    saved.audioMuted = true;
-    saved.audioRwrEnabled = false;
     saved.rightDockLayout = ui::defaultRightDockLayout();
     bool hasCurvesInDefault = false;
     for (const auto& tab : saved.rightDockLayout.tabs) {
@@ -205,9 +95,6 @@ TEST_CASE("ViewerPrefs persists audio controls and RightWidgetId::TelemetryCurve
     REQUIRE(ui::saveViewerPrefs(tmpPath, saved));
     ui::ViewerPrefs loaded{};
     REQUIRE(ui::loadViewerPrefs(tmpPath, loaded));
-    CHECK(loaded.audioVolume == Catch::Approx(0.42f).margin(0.005f));
-    CHECK(loaded.audioMuted == true);
-    CHECK(loaded.audioRwrEnabled == false);
     CHECK(loaded.rightDockLayout == saved.rightDockLayout);
 
     std::filesystem::remove(tmpPath, ec);
@@ -216,58 +103,12 @@ TEST_CASE("ViewerPrefs persists audio controls and RightWidgetId::TelemetryCurve
 TEST_CASE("Product glyph seed includes every Phase 2 & Phase 3 Simplified Chinese UI character", "[phase3][glyphs]") {
     const std::string_view seed = ui::ScenarioHubGui::productGlyphSeedText();
     CHECK(containsAllUtf8Codepoints(seed, "遥测曲线分析书签脱靶掠过交会几何接近信号能源"));
-    CHECK(containsAllUtf8Codepoints(seed, "物理声学音效主音量静音座舱告警音多普勒传播延迟活跃声道"));
     CHECK(containsAllUtf8Codepoints(seed, "野鼬鼠防空压制阵地咆哮者反辐射静默冷发射"));
     CHECK(containsAllUtf8Codepoints(seed, "一键导出标准复盘文件到录像同目录失败"));
     CHECK(containsAllUtf8Codepoints(seed, "失能黑灰红视脑供血抗荷倍缩"));
 }
 
-TEST_CASE("SoundEngine applies physiological G-LOC auditory muffle strictly from simulation crew flags", "[phase3][audio][gloc]") {
-    audio::SoundEngine eng;
-    audio::AcousticFrameInput in{};
-    in.activeSession = true;
-    in.masterVolume = 0.8f;
-    in.eyeEcef[0] = 6378137.0;
-    in.rightEcef[1] = 1.0;
-
-    audio::AcousticVehicleInput jet{};
-    jet.slot = 0;
-    jet.posEcef[0] = 6378137.0;
-    jet.posEcef[1] = 40.0;
-    jet.throttle = 0.9;
-    jet.afterburner = 0.6;
-    jet.engineN2 = 98.0;
-    jet.engineCount = 1;
-    jet.isFocused = true;
-    jet.kind = audio::PropulsionAudioKind::Jet;
-    in.vehicles.push_back(jet);
-
-    // Clear normal state
-    in.pilotGloc = false;
-    in.pilotBlackout = false;
-    in.pilotBloodSupply01 = 1.0f;
-    eng.updateFrame(in);
-    CHECK_FALSE(eng.telemetry().pilotMuffleActive);
-    std::vector<float> normalBuf(2048 * 2, 0.0f);
-    eng.renderBlock(normalBuf.data(), 2048);
-
-    // Simulation reports pilot G-LOC -> physiological auditory muffle engages and attenuates broadband energy
-    in.pilotGloc = true;
-    in.pilotBlackout = true;
-    in.pilotBloodSupply01 = 0.05f;
-    eng.updateFrame(in);
-    CHECK(eng.telemetry().pilotMuffleActive);
-    std::vector<float> glocBuf(2048 * 2, 0.0f);
-    eng.renderBlock(glocBuf.data(), 2048);
-
-    auto rms = [](const std::vector<float>& b) {
-        double sum = 0.0;
-        for (float v : b) sum += static_cast<double>(v) * static_cast<double>(v);
-        return std::sqrt(sum / static_cast<double>(b.size()));
-    };
-    CHECK(rms(normalBuf) > 0.01);
-    CHECK(rms(glocBuf) < rms(normalBuf) * 0.75);
-
+TEST_CASE("LiveDebriefTracker handles rising-edge G-LOC events and self-launcher CPA rejection", "[phase3][debrief][gloc]") {
     // Rising-edge LiveDebriefTracker G-LOC check: a 14 s continuous G-LOC episode must emit EXACTLY 1 event (zero duplicate spam!)
     ui::LiveDebriefTracker tracker;
     std::vector<sim::VehicleState> states(1);
@@ -329,25 +170,6 @@ TEST_CASE("SoundEngine applies physiological G-LOC auditory muffle strictly from
         CHECK(cpaCount == 1);
         CHECK(hitEnemy);
         CHECK_FALSE(hitSelf);
-    }
-
-    // SoundEngine replay backward scrub must flush queued delayed explosions cleanly (zero ghost bangs after seek!)
-    {
-        audio::SoundEngine scrubSe;
-        audio::AcousticFrameInput fi{};
-        fi.activeSession = true;
-        fi.simTimeS = 50.0;
-        fi.eyeEcef[0] = 6378137.0;
-        scrubSe.updateFrame(fi);
-        const double farBoom[3] = {6378137.0, 2000.0, 0.0};
-        scrubSe.triggerExplosion(farBoom, 50.0);
-        CHECK(scrubSe.telemetry().pendingDelayedEvents == 0); // telemetry updates on updateFrame
-        scrubSe.updateFrame(fi);
-        CHECK(scrubSe.telemetry().pendingDelayedEvents == 1);
-        // Scrub backward to t = 5.0 s
-        fi.simTimeS = 5.0;
-        scrubSe.updateFrame(fi);
-        CHECK(scrubSe.telemetry().pendingDelayedEvents == 0);
     }
 }
 

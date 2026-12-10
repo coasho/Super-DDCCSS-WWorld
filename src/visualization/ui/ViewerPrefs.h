@@ -35,9 +35,6 @@ struct ViewerPrefs {
     bool manualStripSmoke = false;
     bool manualFlightRibbons = false;
     RightDockLayout rightDockLayout = defaultRightDockLayout();
-    float audioVolume = 0.70f;
-    bool audioMuted = false;
-    bool audioRwrEnabled = true;
     std::string externalEditorPath; ///< Empty = auto-detect installed external code editor
     std::string externalEditorArgs; ///< Optional launch arg template ({dir}, {file}, {line})
 
