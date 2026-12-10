@@ -865,6 +865,8 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
     // the targets as the dwell's samples carry them: their SNR the radar equation's (as the detection level's, without
     // its clutter penalties: the signal level's clutter is its own), their monopulse ratios from their offset
     std::vector<signal::Echo> echoes;
+    const double maxOffRad = 3.0 * std::max(bwAz, bwEl);
+    const double cosMaxOff = maxOffRad < kPi ? std::cos(maxOffRad) : -2.0;
     for (std::size_t k = 0; k < n; ++k) {
         const sim::VehicleState& t = *states[k];
         double vt[3];
@@ -875,8 +877,7 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
         if (!(range > 1.0)) continue;
         for (double& c : d) c /= range;
         const double db[3] = {r[0] * d[0] + r[3] * d[1] + r[6] * d[2], r[1] * d[0] + r[4] * d[1] + r[7] * d[2], r[2] * d[0] + r[5] * d[1] + r[8] * d[2]};
-        const double off = std::acos(std::clamp(dot(db, beamBody), -1.0, 1.0));
-        if (off > 3.0 * std::max(bwAz, bwEl)) continue;
+        if (dot(db, beamBody) < cosMaxOff) continue;
         if (spec_.iffCapable && ids[k] < kDecoyIds) {
             interrogateIff(ids[k], time, own, scene);
         }

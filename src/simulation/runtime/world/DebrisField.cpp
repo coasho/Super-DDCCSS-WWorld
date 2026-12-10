@@ -1875,6 +1875,34 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
     const double windNorth = -windSpd * std::cos(windDirRad);
     const double windEast = -windSpd * std::sin(windDirRad);
 
+    // Non-standard ICAO ISA atmosphere (troposphere + isothermal stratosphere) anchored to live env sea-level T/P.
+    const double tSl = (std::isfinite(env.temperatureSeaLevelK) && env.temperatureSeaLevelK > 180.0 && env.temperatureSeaLevelK < 340.0)
+                           ? env.temperatureSeaLevelK
+                           : 288.15;
+    const double pSl = (std::isfinite(env.pressureSeaLevelPa) && env.pressureSeaLevelPa > 50000.0 && env.pressureSeaLevelPa < 120000.0)
+                           ? env.pressureSeaLevelPa
+                           : 101325.0;
+    const bool stdAtmo = (tSl == 288.15 && pSl == 101325.0);
+    auto atmoAt = [tSl, pSl, stdAtmo](double altM, double& rhoOut, double& pressRatioOut, double& ambKOut) noexcept {
+        const double hClamped = std::isfinite(altM) ? std::clamp(altM, -500.0, 45000.0) : 0.0;
+        constexpr double kR = 287.05287;
+        constexpr double kL = 0.0065;
+        constexpr double kExp = kG / (kL * kR);
+        if (hClamped < 11000.0) {
+            ambKOut = std::max(180.0, tSl - kL * hClamped);
+            const double p = pSl * std::pow(ambKOut / tSl, kExp);
+            pressRatioOut = p / 101325.0;
+            rhoOut = stdAtmo ? ms::damage::standardDensity(hClamped) : (p / (kR * ambKOut));
+        } else {
+            const double tTrop = std::max(180.0, tSl - kL * 11000.0);
+            ambKOut = tTrop;
+            const double pTrop = pSl * std::pow(tTrop / tSl, kExp);
+            const double p = pTrop * std::exp(-kG * (hClamped - 11000.0) / (kR * tTrop));
+            pressRatioOut = p / 101325.0;
+            rhoOut = stdAtmo ? ms::damage::standardDensity(hClamped) : std::max(1e-4, p / (kR * tTrop));
+        }
+    };
+
     // 1. Apply aerodynamic drag, pitch-tumbling torques & water-surface drag to Jolt rigid bodies BEFORE Jolt step.
     if (jolt_ && jolt_->initialized) {
         auto& bi = jolt_->physics.GetBodyInterfaceNoLock();
@@ -1894,7 +1922,8 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
             const V3 windEcef = north * windNorth + east * windEast;
             const V3 vRel = vel - windEcef;
             const double speed = length(vRel);
-            const double rho = ms::damage::standardDensity(h);
+            double rho = 1.225, prTmp = 1.0, ambTmp = 288.15;
+            atmoAt(h, rho, prTmp, ambTmp);
             if (speed > 0.2 && b.massKg > 0.1) {
                 const V3 vHat = vRel * (1.0 / speed);
                 const V3 plateNormal = quatRotate(b.quatBodyToEcef, {0.0, 0.0, 1.0});
@@ -1919,8 +1948,13 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
             const JPH::Vec3 v = bi.GetLinearVelocity(w.bodyId);
             const float spd = v.Length();
             if (spd > 1.0f) {
-                // Aerodynamic drag on sliding fuselage (~0.5 * 1.225 * CdA * v^2)
-                const float aeroF = 0.5f * 1.225f * static_cast<float>(w.dragAreaM2) * spd * spd;
+                // Aerodynamic drag on sliding fuselage using live altitude & non-standard air density
+                const JPH::RVec3 pw = bi.GetCenterOfMassPosition(w.bodyId);
+                double wLat = 0.0, wLon = 0.0, wAlt = 0.0;
+                ms::damage::geodetic(jolt_->posToEcef(JPH::Vec3(pw)), wLat, wLon, wAlt);
+                double wRho = 1.225, wPr = 1.0, wAmb = 288.15;
+                atmoAt(wAlt, wRho, wPr, wAmb);
+                const float aeroF = 0.5f * static_cast<float>(wRho) * static_cast<float>(w.dragAreaM2) * spd * spd;
                 bi.AddForce(w.bodyId, -v * (aeroF / spd));
             }
         }
@@ -1948,6 +1982,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
             retire(b);
             continue;
         }
+        double bodyAltM = 0.0;
 
         if (usesJoltRigidBody(b) && jolt_ && b.joltBodyId != 0xFFFFFFFFu) {
             auto& bi = jolt_->physics.GetBodyInterfaceNoLock();
@@ -2003,6 +2038,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
             store(b.velocityEcef, vel);
             for (int k = 0; k < 4; ++k) b.quatBodyToEcef[k] = qEcef[k];
             store(b.omegaBodyRadS, wBody);
+            bodyAltM = h;
         } else {
             // Lightweight ballistic/buoyant VFX particles (SparkEmber, SplashPlume, DustPlume, FoamWake, ScorchMark).
             V3 pos = v3(b.positionEcef);
@@ -2038,19 +2074,25 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
                         b.halfExtentsM[1] = 0.45;
                         b.halfExtentsM[2] = 0.85;
                     } else if (b.ageS < 1.50) {
-                        // Drogue deceleration & main canopy inflation.
+                        // Drogue deceleration & main canopy inflation (terminal rate scales as sqrt(rho_0 / rho(h))).
                         const double f = std::clamp((b.ageS - 0.65) / 0.85, 0.0, 1.0);
                         vHoriz = windEcef + (vHoriz - windEcef) * std::exp(-2.8 * dt);
-                        const double targetVert = -5.5;
+                        double pRho = 1.225, pPr = 1.0, pAmb = 288.15;
+                        atmoAt(h, pRho, pPr, pAmb);
+                        const double targetVert = std::clamp(-5.5 * std::sqrt(1.225 / std::max(pRho, 0.08)), -18.0, -4.5);
                         const double newVert = vVert + (targetVert - vVert) * std::min(1.0, (1.5 + 3.0 * f) * dt);
                         vel = vHoriz + up * newVert;
                         b.halfExtentsM[0] = 0.45 + 2.65 * f;
                         b.halfExtentsM[1] = 0.45 + 2.65 * f;
                         b.halfExtentsM[2] = 0.85 + 3.35 * f;
                     } else {
-                        // Full inflated main parachute: steady 5.5 m/s descent with wind drift & pendulum sway.
+                        // Full inflated main parachute: aerodynamic equilibrium v_t(h) = 5.5 * sqrt(rho_0 / rho(h))
+                        // (matches ACES II / Martin-Baker sea-level equivalent rate of descent + altitude thinning).
                         vHoriz = windEcef + (vHoriz - windEcef) * std::exp(-2.4 * dt);
-                        const double newVert = vVert + (-5.5 - vVert) * std::min(1.0, 4.5 * dt);
+                        double pRho = 1.225, pPr = 1.0, pAmb = 288.15;
+                        atmoAt(h, pRho, pPr, pAmb);
+                        const double targetVert = std::clamp(-5.5 * std::sqrt(1.225 / std::max(pRho, 0.08)), -18.0, -4.5);
+                        const double newVert = vVert + (targetVert - vVert) * std::min(1.0, 4.5 * dt);
                         vel = vHoriz + up * newVert;
                         b.halfExtentsM[0] = 3.10;
                         b.halfExtentsM[1] = 3.10;
@@ -2098,7 +2140,8 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
                         b.smokeIntensity *= std::exp(-2.2 * dt);
                         b.temperatureK = 288.0 + (b.temperatureK - 288.0) * std::exp(-1.5 * dt);
                     }
-                    const double rho = ms::damage::standardDensity(h);
+                    double rho = 1.225, prSeat = 1.0, ambSeat = 288.15;
+                    atmoAt(h, rho, prSeat, ambSeat);
                     const V3 vRel = vel - windEcef;
                     const double spd = length(vRel);
                     if (spd > 0.2) {
@@ -2127,7 +2170,8 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
                     store(b.velocityEcef, {0.0, 0.0, 0.0});
                     continue;
                 }
-                const double rho = ms::damage::standardDensity(h);
+                double rho = 1.225, prCan = 1.0, ambCan = 288.15;
+                atmoAt(h, rho, prCan, ambCan);
                 const V3 vRel = vel - windEcef;
                 const double spd = length(vRel);
                 V3 acc = up * (-kG);
@@ -2207,7 +2251,8 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
             }
 
             // SparkEmber ballistic arc.
-            const double rho = ms::damage::standardDensity(h);
+            double rho = 1.225, prEmb = 1.0, ambEmb = 288.15;
+            atmoAt(h, rho, prEmb, ambEmb);
             const V3 vRel = vel - windEcef;
             const double speed = length(vRel);
             V3 acc = up * (-kG);
@@ -2228,19 +2273,21 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
             }
             store(b.positionEcef, pos);
             store(b.velocityEcef, vel);
+            bodyAltM = h;
         }
 
-        // Fuel burn-down and physical cooling on solid chunks.
-        double lat = 0.0, lon = 0.0, h = 0.0;
-        ms::damage::geodetic(v3(b.positionEcef), lat, lon, h);
+        // Fuel burn-down (scaled by atmospheric oxygen pressure ratio) and physical cooling on solid chunks
+        // reusing cached bodyAltM (eliminates redundant Bowring WGS-84 geodetic() call per particle/tick).
+        double burnRho = 1.225, burnPressRatio = 1.0, ambientK = 288.15;
+        atmoAt(bodyAltM, burnRho, burnPressRatio, ambientK);
         if (b.burning && b.fuelRemainingKg > 0.0 && b.burnRateKgS > 0.0) {
-            b.fuelRemainingKg = std::max(0.0, b.fuelRemainingKg - b.burnRateKgS * dt);
+            const double oxyScale = std::sqrt(std::clamp(burnPressRatio, 0.15, 1.25));
+            b.fuelRemainingKg = std::max(0.0, b.fuelRemainingKg - b.burnRateKgS * oxyScale * dt);
             if (b.fuelRemainingKg <= 0.0) {
                 b.burning = false;
                 b.burnRateKgS = 0.0;
             }
         }
-        const double ambientK = std::isfinite(env.temperatureSeaLevelK) ? std::max(216.0, env.temperatureSeaLevelK - 0.0065 * std::max(h, 0.0)) : 288.15;
         if (b.burning) {
             const double targetK = b.archetype == ipc::DebrisArchetypeV1::SparkEmber ? 2100.0 : 1600.0;
             b.temperatureK += (targetK - b.temperatureK) * std::min(1.0, 0.5 * dt);

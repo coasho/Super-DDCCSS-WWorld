@@ -118,7 +118,7 @@ std::vector<std::vector<Hypothesis>> probabilityHypotheses(const std::vector<con
     const double gate = chiSquare4Quantile(s.pg);
     const double cz = kPi * kPi / 2.0; // (the unit 4-ball's volume)
     for (std::size_t k = 0; k < tracks.size(); ++k) {
-        const Gaussian prediction = predict(tracks[k]->state(), t, s.motion);
+        const Gaussian prediction = predictionFor(*tracks[k], t, s);
         Hypothesis missed;
         missed.prediction = prediction;
         missed.logProbability = std::log(1.0 - s.pd * s.pg);
@@ -183,15 +183,92 @@ std::vector<std::vector<double>> associateJpda(const std::vector<std::vector<Hyp
     std::vector<std::vector<std::size_t>> clusters(n);
     for (std::size_t k = 0; k < n; ++k) clusters[static_cast<std::size_t>(find(parent, static_cast<int>(k)))].push_back(k);
     std::vector<char> used(detections, 0);
+    constexpr std::size_t kMaxExactClusterTracks = 10u;
+    constexpr std::uint64_t kMaxExactCombinations = 65536ull;
     for (const auto& cluster : clusters) {
         if (cluster.empty()) continue;
-        // every joint event (each track one hypothesis, no detection twice), depth first: the largest log
-        // probability first, then each event's share
+        // Check worst-case combinatorial product before exact joint-event enumeration to prevent
+        // exponential DFS hangs in dense DRFM / chaff / multi-target clusters.
+        std::uint64_t comboBound = 1ull;
+        bool useCheapJpda = cluster.size() > kMaxExactClusterTracks;
+        if (!useCheapJpda) {
+            for (const std::size_t tk : cluster) {
+                const std::size_t m = std::max<std::size_t>(1u, hyps[tk].size());
+                if (comboBound > kMaxExactCombinations / m) {
+                    useCheapJpda = true;
+                    break;
+                }
+                comboBound *= m;
+            }
+        }
+        if (useCheapJpda) {
+            // Fitzgerald (1985/1990) Cheap JPDA (CJPDA) O(sum |H_t|) closed-form approximation:
+            //   beta_{jt} proportional to G_{jt} / (S_t + S_j - G_{jt} + 1),
+            // where G_{jt} = exp(logP_{jt} - logP_{0t}) is the detection-to-miss likelihood ratio.
+            std::vector<std::vector<double>> gMat(cluster.size());
+            std::vector<double> rowSum(cluster.size(), 0.0);
+            std::vector<double> detSum(detections, 0.0);
+            for (std::size_t c = 0; c < cluster.size(); ++c) {
+                const auto& list = hyps[cluster[c]];
+                gMat[c].assign(list.size(), 0.0);
+                if (list.empty()) continue;
+                const double logMiss = list[0].logProbability;
+                gMat[c][0] = 1.0;
+                for (std::size_t i = 1; i < list.size(); ++i) {
+                    const double lr = std::exp(std::clamp(list[i].logProbability - logMiss, -60.0, 60.0));
+                    gMat[c][i] = lr;
+                    rowSum[c] += lr;
+                    const int d = list[i].detection;
+                    if (d >= 0 && static_cast<std::size_t>(d) < detections) detSum[static_cast<std::size_t>(d)] += lr;
+                }
+            }
+            for (std::size_t c = 0; c < cluster.size(); ++c) {
+                const auto& list = hyps[cluster[c]];
+                std::vector<double> marginal(list.size(), 0.0);
+                if (!list.empty()) {
+                    double norm = 0.0;
+                    marginal[0] = 1.0 / (rowSum[c] + 1.0);
+                    norm += marginal[0];
+                    for (std::size_t i = 1; i < list.size(); ++i) {
+                        const double g = gMat[c][i];
+                        const int d = list[i].detection;
+                        const double sj = (d >= 0 && static_cast<std::size_t>(d) < detections)
+                                              ? detSum[static_cast<std::size_t>(d)]
+                                              : g;
+                        const double denom = std::max(rowSum[c] + sj - g + 1.0, 1e-12);
+                        marginal[i] = g / denom;
+                        norm += marginal[i];
+                    }
+                    if (norm > 0.0 && std::isfinite(norm)) {
+                        for (double& m : marginal) m /= norm;
+                    } else {
+                        marginal.assign(list.size(), 0.0);
+                        marginal[0] = 1.0;
+                    }
+                }
+                out[cluster[c]] = std::move(marginal);
+            }
+            continue;
+        }
+        // Exact JPDA joint-event enumeration for tractable clusters (<= 10 tracks, <= 65536 combinations):
+        // single-pass running log-sum-exp rescaling avoids traversing the joint-event tree twice.
         std::vector<std::size_t> pick(cluster.size(), 0);
+        std::vector<std::vector<double>> marginal(cluster.size());
+        for (std::size_t c = 0; c < cluster.size(); ++c) marginal[c].assign(hyps[cluster[c]].size(), 0.0);
         double best = -kInf;
-        auto visit = [&](auto&& self, std::size_t depth, double logp, auto&& onEvent) -> void {
+        double total = 0.0;
+        auto visit = [&](auto&& self, std::size_t depth, double logp) -> void {
             if (depth == cluster.size()) {
-                onEvent(logp);
+                if (logp > best) {
+                    const double scale = (best > -kInf) ? std::exp(best - logp) : 0.0;
+                    total *= scale;
+                    for (auto& row : marginal)
+                        for (double& m : row) m *= scale;
+                    best = logp;
+                }
+                const double w = std::exp(logp - best);
+                total += w;
+                for (std::size_t c = 0; c < cluster.size(); ++c) marginal[c][pick[c]] += w;
                 return;
             }
             const auto& list = hyps[cluster[depth]];
@@ -200,19 +277,11 @@ std::vector<std::vector<double>> associateJpda(const std::vector<std::vector<Hyp
                 if (d >= 0 && used[static_cast<std::size_t>(d)]) continue;
                 if (d >= 0) used[static_cast<std::size_t>(d)] = 1;
                 pick[depth] = i;
-                self(self, depth + 1, logp + list[i].logProbability, onEvent);
+                self(self, depth + 1, logp + list[i].logProbability);
                 if (d >= 0) used[static_cast<std::size_t>(d)] = 0;
             }
         };
-        visit(visit, 0, 0.0, [&](double logp) { best = std::max(best, logp); });
-        std::vector<std::vector<double>> marginal(cluster.size());
-        for (std::size_t c = 0; c < cluster.size(); ++c) marginal[c].assign(hyps[cluster[c]].size(), 0.0);
-        double total = 0.0;
-        visit(visit, 0, 0.0, [&](double logp) {
-            const double w = std::exp(logp - best);
-            total += w;
-            for (std::size_t c = 0; c < cluster.size(); ++c) marginal[c][pick[c]] += w;
-        });
+        visit(visit, 0, 0.0);
         for (std::size_t c = 0; c < cluster.size(); ++c) {
             for (double& m : marginal[c]) m /= total;
             out[cluster[c]] = std::move(marginal[c]);

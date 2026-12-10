@@ -17,11 +17,15 @@
 #include "simulation/mission_systems/esm/ComintReceiver.h"
 #include "simulation/mission_systems/esm/Receiver.h"
 #include "simulation/mission_systems/optical/OpticalSensor.h"
+#include "simulation/mission_systems/radar/Detection.h"
 #include "simulation/mission_systems/radar/Radar.h"
 #include "simulation/mission_systems/refuel/AerialRefuel.h"
 #include "simulation/mission_systems/rf/Rain.h"
 #include "simulation/mission_systems/sar/SarRadar.h"
 #include "simulation/mission_systems/smti/SmtiRadar.h"
+#include "simulation/mission_systems/track/Tracker.h"
+#include "simulation/mission_systems/weather/WeatherRadar.h"
+#include "simulation/runtime/world/DebrisField.h"
 #include "simulation/runtime/world/World.h"
 
 #include <catch2/catch_approx.hpp>
@@ -3236,4 +3240,148 @@ TEST_CASE("Pass 8: Carrier Mk 7 wire parting/spool runout limits, hot-day catapu
         REQUIRE(isaForce > 1.0e5);
         CHECK(hotForce > isaForce * 1.05);
     }
+}
+
+TEST_CASE("Pass 9: Exact overflow-free Marcum Q1, ITU-R P.838-3 weather radar rain attenuation, and bounded-time CJPDA dense clusters",
+          "[physics][pass9][radar][tracker]") {
+    // 1. Marcum Q1(a, b): exact agreement with independent Poisson-Gamma reference + extreme SNR stability
+    auto marcumRef = [](double a, double b) {
+        if (b <= 0.0) return 1.0;
+        if (a <= 0.0) return std::exp(-0.5 * b * b);
+        const double lam = 0.5 * a * a, x = 0.5 * b * b;
+        double sum = 0.0;
+        const int maxJ = static_cast<int>(std::ceil(lam + 14.0 * std::sqrt(lam) + 60.0));
+        for (int j = 0; j <= maxJ; ++j) {
+            const double p = std::exp(j * std::log(lam) - lam - std::lgamma(j + 1.0));
+            if (p < 1e-18 && j > lam) break;
+            double q = 0.0;
+            for (int i = 0; i <= j; ++i) {
+                q += std::exp(i * std::log(x) - x - std::lgamma(i + 1.0));
+            }
+            sum += p * std::min(1.0, q);
+        }
+        return std::clamp(sum, 0.0, 1.0);
+    };
+    const std::pair<double, double> cases[] = {
+        {0.0, 2.0}, {1.0, 3.0}, {3.0, 2.0}, {7.0, 5.0}, {15.0, 16.0}, {40.0, 42.0}, {100.0, 98.0}
+    };
+    for (const auto& [a, b] : cases) {
+        CHECK(ms::radar::marcumQ(a, b) == Catch::Approx(marcumRef(a, b)).epsilon(1e-12).margin(1e-13));
+    }
+    // Previously overflowed Windows 32-bit `long` (mode = 5e9) and returned 0.0!
+    CHECK(ms::radar::marcumQ(100000.0, 100000.0) == Catch::Approx(0.5).margin(1e-4));
+    CHECK(ms::radar::marcumQ(100000.0, 10.0) == 1.0);
+    CHECK(ms::radar::marcumQ(5000.0, 5002.0) == Catch::Approx(0.5 * std::erfc(2.0 / std::sqrt(2.0))).margin(1e-5));
+    CHECK(ms::radar::marcumQ(10.0, 60.0) == 0.0);
+
+    // 2. WeatherRadar::rainSpecificAttenuationDbKm matches exact ITU-R P.838-3 across S/C/X/Ku/Ka bands
+    const double freqsGhz[] = {3.0, 5.0, 9.375, 15.0, 35.0};
+    for (const double fGhz : freqsGhz) {
+        for (const double rate : {10.0, 25.0, 50.0}) {
+            const double wx = ms::weather::rainSpecificAttenuationDbKm(rate, fGhz * 1.0e9);
+            const double itu = ms::rf::rainSpecificDbPerKm(fGhz, rate, 0.0, 0.0);
+            CHECK(wx == Catch::Approx(itu).epsilon(1e-12).margin(1e-12));
+        }
+    }
+    // Ka-band 35 GHz @ 25 mm/h must sit near ITU-R P.838-3 (~6.2 dB/km), not the old broken 9.43 dB/km power law
+    const double ka25 = ms::weather::rainSpecificAttenuationDbKm(25.0, 35.0e9);
+    CHECK(ka25 > 5.0);
+    CHECK(ka25 < 7.2);
+
+    // 3. associateJpda: exact match on tractable clusters + bounded-time Fitzgerald CJPDA on dense 16x16 cluster
+    {
+        // 2 tracks x 2 detections exact verification
+        std::vector<std::vector<ms::track::Hypothesis>> small(2);
+        ms::track::Hypothesis m0; m0.detection = -1; m0.logProbability = std::log(0.2);
+        ms::track::Hypothesis d00; d00.detection = 0; d00.logProbability = std::log(0.7);
+        ms::track::Hypothesis d01; d01.detection = 1; d01.logProbability = std::log(0.1);
+        small[0] = {m0, d00, d01};
+        ms::track::Hypothesis m1; m1.detection = -1; m1.logProbability = std::log(0.2);
+        ms::track::Hypothesis d10; d10.detection = 0; d10.logProbability = std::log(0.15);
+        ms::track::Hypothesis d11; d11.detection = 1; d11.logProbability = std::log(0.65);
+        small[1] = {m1, d10, d11};
+        // Exact joint events: (m,m)=0.04, (m,0)=0.03, (m,1)=0.13, (0,m)=0.14, (0,1)=0.455, (1,m)=0.02, (1,0)=0.015; sum=0.83
+        const auto mSmall = ms::track::associateJpda(small, 2);
+        REQUIRE(mSmall.size() == 2u);
+        CHECK(mSmall[0][0] == Catch::Approx((0.04 + 0.03 + 0.13) / 0.83).margin(1e-12));
+        CHECK(mSmall[0][1] == Catch::Approx((0.14 + 0.455) / 0.83).margin(1e-12));
+        CHECK(mSmall[0][2] == Catch::Approx((0.02 + 0.015) / 0.83).margin(1e-12));
+        CHECK(mSmall[1][2] == Catch::Approx((0.13 + 0.455) / 0.83).margin(1e-12));
+
+        // 16 tracks x 16 detections fully overlapping cluster (17^16 naive joint events -> would freeze exact DFS!)
+        constexpr std::size_t kN = 16u;
+        std::vector<std::vector<ms::track::Hypothesis>> dense(kN);
+        for (std::size_t t = 0; t < kN; ++t) {
+            ms::track::Hypothesis miss;
+            miss.detection = -1;
+            miss.logProbability = std::log(0.1);
+            dense[t].push_back(miss);
+            for (std::size_t d = 0; d < kN; ++d) {
+                ms::track::Hypothesis h;
+                h.detection = static_cast<int>(d);
+                h.logProbability = (d == t) ? std::log(0.85) : std::log(0.05);
+                dense[t].push_back(h);
+            }
+        }
+        const auto mDense = ms::track::associateJpda(dense, kN);
+        REQUIRE(mDense.size() == kN);
+        for (std::size_t t = 0; t < kN; ++t) {
+            REQUIRE(mDense[t].size() == kN + 1u);
+            double rowSum = 0.0;
+            for (double p : mDense[t]) {
+                CHECK(std::isfinite(p));
+                CHECK(p >= 0.0);
+                CHECK(p <= 1.0);
+                rowSum += p;
+            }
+            CHECK(rowSum == Catch::Approx(1.0).margin(1e-12));
+            // Track t's own diagonal detection (index t + 1) must clearly beat any off-diagonal competing plot
+            CHECK(mDense[t][t + 1u] > mDense[t][(t == 0u ? 2u : 1u)] * 5.0);
+        }
+    }
+}
+
+TEST_CASE("Pass 9: High-altitude parachute sqrt(rho_0/rho) equilibrium descent rate and non-standard atmosphere scaling",
+          "[physics][pass9][debris]") {
+    auto measureParachuteDescentMs = [](double altMslM, double tempSeaK, double pressSeaPa) -> double {
+        session::DebrisField field;
+        fsim::Rng rng(909);
+        session::PilotEjectionSpawn sp{};
+        sp.ownerVehicleId = 1u;
+        // Equator (lat=0, lon=0): local zenith up = (+1, 0, 0), WGS-84 radius = 6378137 m.
+        sp.positionEcef[0] = 6378137.0 + altMslM;
+        sp.positionEcef[1] = 0.0;
+        sp.positionEcef[2] = 0.0;
+        sp.velocityEcef[0] = 0.0;
+        sp.velocityEcef[1] = 150.0;
+        sp.velocityEcef[2] = 0.0;
+        field.spawnPilotEjection(sp, rng);
+
+        sim::EnvironmentState env{};
+        env.temperatureSeaLevelK = tempSeaK;
+        env.pressureSeaLevelPa = pressSeaPa;
+        for (int i = 1; i <= 120; ++i) {
+            field.step(1.0 / 30.0, nullptr, env, static_cast<double>(i) / 30.0);
+        }
+        for (const auto& b : field.slots()) {
+            if (b.alive && b.archetype == ipc::DebrisArchetypeV1::EjectionParachute) {
+                return -b.velocityEcef[0]; // downward descent speed (+m/s)
+            }
+        }
+        return -1.0;
+    };
+
+    const double lowIsa = measureParachuteDescentMs(800.0, 288.15, 101325.0);
+    const double highIsa = measureParachuteDescentMs(10000.0, 288.15, 101325.0);
+    REQUIRE(lowIsa > 0.0);
+    REQUIRE(highIsa > 0.0);
+    // Sea-level ~5.5 m/s -> 800 m ~5.72 m/s; 10,000 m ~9.47 m/s (sqrt(rho_0 / rho(h)))
+    CHECK(lowIsa == Catch::Approx(5.72).margin(0.35));
+    CHECK(highIsa == Catch::Approx(9.47).margin(0.45));
+    CHECK(highIsa > lowIsa * 1.55);
+
+    // Non-standard hot/low-pressure air at 3000 m yields thinner air and faster equilibrium descent than cold/high-pressure
+    const double hotLow3k = measureParachuteDescentMs(3000.0, 318.15, 96000.0);
+    const double coldHigh3k = measureParachuteDescentMs(3000.0, 258.15, 104000.0);
+    CHECK(hotLow3k > coldHigh3k + 0.45);
 }

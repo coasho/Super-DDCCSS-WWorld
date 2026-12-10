@@ -2749,7 +2749,8 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
     // Step physiological pilot G-tolerance & G-LOC model on manned aircraft using exact body-spine Nz
     // (which properly reads +1.0 G parked on runway/deck and includes landing-gear & thrust-vectoring forces,
     // unlike aerodynamic lift-only loadFactor = L/W which drops to 0.0 G on the ground!).
-    if (e->info.role == ms::Role::Aircraft && e->pilot.manned() && !e->crewLost) {
+    if (e->info.role == ms::Role::Aircraft && e->pilot.manned() && !e->crewLost &&
+        !e->working.crashed && !e->working.diverged) {
         double pilotNzG = e->working.onGround ? std::max(1.0, e->working.loadFactor) : e->working.loadFactor;
         if (e->pilotNz.valid()) {
             const double rawNz = e->pilotNz.get();

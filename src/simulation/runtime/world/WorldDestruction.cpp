@@ -810,9 +810,27 @@ void World::evaluateUnsectionedDetonationTargets(const Detonation& d, const ms::
         const double reachM = std::max(kDamageReachM, sp.lengthM * 0.75 + 120.0);
         if (!std::isfinite(obbDistM) || obbDistM > reachM) continue;
 
-        const double alt = std::max(s.altitudeMslM, 0.0);
-        const double ambientK = std::max(216.65, 288.15 - 0.0065 * alt);
-        const double ambientPa = 101325.0 * std::pow(ambientK / 288.15, 5.25588);
+        // Full ICAO ISA troposphere + isothermal stratosphere anchored to live environment sea-level T/P
+        // (avoids freezing stratospheric blast ambient pressure at 11 km = 22.6 kPa during high-altitude hits).
+        const double alt = std::clamp(std::isfinite(s.altitudeMslM) ? s.altitudeMslM : 0.0, 0.0, 45000.0);
+        const double t0 = (std::isfinite(environment_.temperatureSeaLevelK) && environment_.temperatureSeaLevelK > 180.0 &&
+                           environment_.temperatureSeaLevelK < 340.0)
+                              ? environment_.temperatureSeaLevelK
+                              : 288.15;
+        const double p0 = (std::isfinite(environment_.pressureSeaLevelPa) && environment_.pressureSeaLevelPa > 50000.0 &&
+                           environment_.pressureSeaLevelPa < 120000.0)
+                              ? environment_.pressureSeaLevelPa
+                              : 101325.0;
+        double ambientK = 288.15;
+        double ambientPa = 101325.0;
+        if (alt <= 11000.0) {
+            ambientK = std::max(180.0, t0 - 0.0065 * alt);
+            ambientPa = p0 * std::pow(ambientK / t0, 5.2558797);
+        } else {
+            ambientK = std::max(180.0, t0 - 0.0065 * 11000.0);
+            const double pTrop = p0 * std::pow(ambientK / t0, 5.2558797);
+            ambientPa = std::max(100.0, pTrop * std::exp(-9.80665 * (alt - 11000.0) / (287.05287 * ambientK)));
+        }
         const double effRange = std::max(obbDistM, 0.5);
         const auto blast = ms::damage::blastAt(std::max(warhead.tntKg, 0.0), effRange, ambientPa, ambientK);
         const double presentedAreaM2 = sp.lengthM * sp.heightM * 0.75;
@@ -904,9 +922,23 @@ void World::evaluateUnsectionedDetonationTargets(const Detonation& d, const ms::
             ambientPa = matter->pressurePa;
             ambientK = matter->temperatureK;
         } else {
-            const double alt = std::max(s.altitudeMslM, 0.0);
-            ambientK = std::max(216.65, 288.15 - 0.0065 * alt);
-            ambientPa = 101325.0 * std::pow(ambientK / 288.15, 5.25588);
+            const double alt = std::clamp(std::isfinite(s.altitudeMslM) ? s.altitudeMslM : 0.0, 0.0, 45000.0);
+            const double t0 = (std::isfinite(environment_.temperatureSeaLevelK) && environment_.temperatureSeaLevelK > 180.0 &&
+                               environment_.temperatureSeaLevelK < 340.0)
+                                  ? environment_.temperatureSeaLevelK
+                                  : 288.15;
+            const double p0 = (std::isfinite(environment_.pressureSeaLevelPa) && environment_.pressureSeaLevelPa > 50000.0 &&
+                               environment_.pressureSeaLevelPa < 120000.0)
+                                  ? environment_.pressureSeaLevelPa
+                                  : 101325.0;
+            if (alt <= 11000.0) {
+                ambientK = std::max(180.0, t0 - 0.0065 * alt);
+                ambientPa = p0 * std::pow(ambientK / t0, 5.2558797);
+            } else {
+                ambientK = std::max(180.0, t0 - 0.0065 * 11000.0);
+                const double pTrop = p0 * std::pow(ambientK / t0, 5.2558797);
+                ambientPa = std::max(100.0, pTrop * std::exp(-9.80665 * (alt - 11000.0) / (287.05287 * ambientK)));
+            }
         }
 
         const double effRange = std::max(miss - 0.45 * scale.hitRadiusM, 0.25);

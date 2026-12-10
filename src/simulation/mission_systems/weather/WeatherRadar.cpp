@@ -1,5 +1,6 @@
 #include "simulation/mission_systems/weather/WeatherRadar.h"
 #include "simulation/mission_systems/ea/Jammer.h"
+#include "simulation/mission_systems/rf/Rain.h"
 
 #include <algorithm>
 #include <cmath>
@@ -327,11 +328,10 @@ double marshallPalmerDbz(double rainRateMmH) noexcept {
 }
 
 double rainSpecificAttenuationDbKm(double rainRateMmH, double frequencyHz) noexcept {
-    if (!std::isfinite(rainRateMmH) || !(rainRateMmH > 0.0)) return 0.0;
-    // ITU-R P.838-3 horizontal polarization coefficients anchored at X-band (9.375 GHz: k=0.00887, alpha=1.264)
-    const double fGhz = std::clamp(frequencyHz * 1e-9, 1.0, 35.0);
-    const double scale = std::pow(fGhz / 9.375, 2.2);
-    return 0.00887 * scale * std::pow(rainRateMmH, 1.264);
+    if (!std::isfinite(rainRateMmH) || !(rainRateMmH > 0.0) || !std::isfinite(frequencyHz) || !(frequencyHz > 0.0)) return 0.0;
+    // Exact ITU-R P.838-3 Table 1-4 horizontal-polarization specific rain attenuation (1-1000 GHz,
+    // matching rf/Path.cpp; eliminates crude (f/9.375)^2.2 C/Ka-band extrapolation error).
+    return rf::rainSpecificDbPerKm(frequencyHz * 1e-9, rainRateMmH, 0.0, 0.0);
 }
 
 std::unique_ptr<Model> makeWeatherRadar(const Card& card, std::uint16_t count) {
