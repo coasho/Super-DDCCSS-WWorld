@@ -1848,3 +1848,121 @@ TEST_CASE("Double-clicking 3-D entity labels locks camera or jumps Free camera c
 
     ImGui::DestroyContext();
 }
+
+TEST_CASE("ScenarioHubGui tactical preview parses all built-in and user-created scenarios", "[visualization][hub][hub_preview]") {
+    auto controls = std::make_shared<ui::ViewerControls>();
+    auto hub = ui::ScenarioHubGui::create(controls);
+    const std::filesystem::path scenariosDir = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "scenarios";
+
+    // 1. Every single built-in scenario in scenarios/*/main.py must resolve >= 2 tactical preview entities
+    int checkedBuiltins = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(scenariosDir)) {
+        if (!entry.is_directory()) continue;
+        const auto mainPy = entry.path() / "main.py";
+        if (!std::filesystem::is_regular_file(mainPy)) continue;
+
+        std::ifstream ifs(mainPy, std::ios::binary);
+        REQUIRE(ifs.good());
+        std::string code((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+
+        ui::LiveScenarioItem item{};
+        item.id = entry.path().filename().string();
+        item.title = item.id;
+        item.scriptPath = mainPy.string();
+        item.entryFile = "main.py";
+        item.pythonCode = code;
+        item.fileContents["main.py"] = code;
+        // Parse origin_lat / origin_lon literals from SCENARIO_META when present
+        auto extractMetaNum = [&](const char* key, double fallback) -> double {
+            const std::string pat = std::string("\"") + key + "\"";
+            const auto p = code.find(pat);
+            if (p == std::string::npos) return fallback;
+            const auto c = code.find(':', p + pat.size());
+            if (c == std::string::npos) return fallback;
+            char* end = nullptr;
+            const double v = std::strtod(code.c_str() + c + 1, &end);
+            return (end != code.c_str() + c + 1 && std::isfinite(v)) ? v : fallback;
+        };
+        item.originLatDeg = extractMetaNum("origin_lat", 37.5);
+        item.originLonDeg = extractMetaNum("origin_lon", -123.0);
+        if (item.id.find("wvr") != std::string::npos) item.tags.push_back("wvr");
+
+        const std::size_t nEnt = hub->previewEntityCount(item);
+        INFO("Built-in scenario: " << item.id << " OOB=" << hub->previewOobSummary(item));
+        CHECK(nEnt >= 2u);
+        ++checkedBuiltins;
+    }
+    CHECK(checkedBuiltins >= 14);
+
+    // 2. Built-in "新建场景" starter template uses lat=/lon=/alt_m=/speed_ms=/aircraft_type=
+    {
+        ui::LiveScenarioItem starter{};
+        starter.id = "user_starter_test";
+        starter.originLatDeg = 37.62;
+        starter.originLonDeg = -122.38;
+        starter.pythonCode = R"(
+SCENARIO_META = {"id": "user_starter_test", "title": "自定义测试", "origin_lat": 37.62, "origin_lon": -122.38}
+def setup(sim):
+    sim.add_aircraft(
+        callsign="blue-lead-1",
+        aircraft_type="jsbsim:f16c",
+        side="blue",
+        lat=37.62,
+        lon=-122.45,
+        alt_m=3000.0,
+        heading_deg=90.0,
+        speed_ms=230.0,
+    )
+)";
+        CHECK(hub->previewEntityCount(starter) == 1u);
+    }
+
+    // 3. User-created 1v1 BVR with arithmetic expressions + lat=/lon= aliases (e.g. j20_vs_f22_1v1)
+    {
+        ui::LiveScenarioItem u1{};
+        u1.id = "j20_vs_f22_1v1_expr";
+        u1.originLatDeg = 37.50;
+        u1.originLonDeg = -123.00;
+        u1.pythonCode = R"(
+SCENARIO_META = {"title": "J-20A vs F-22A", "origin_lat": 37.50, "origin_lon": -123.00}
+ORIGIN_LAT = 37.50
+ORIGIN_LON = -123.00
+SEP_KM = 90.0
+HALF_DLON = (SEP_KM * 0.5) / (111.32 * math.cos(math.radians(ORIGIN_LAT)))
+def setup(sim):
+    sim.add_aircraft(callsign="blue-f22-1", aircraft_type="jsbsim:f22a", side="blue",
+                     lat=ORIGIN_LAT, lon=ORIGIN_LON - HALF_DLON, alt_m=11000.0, heading_deg=90.0, speed_ms=340.0)
+    sim.add_aircraft(callsign="red-j20-1", aircraft_type="jsbsim:j20a", side="red",
+                     lat=ORIGIN_LAT, lon=ORIGIN_LON + HALF_DLON, alt_m=11000.0, heading_deg=270.0, speed_ms=340.0)
+)";
+        CHECK(hub->previewEntityCount(u1) == 2u);
+        CHECK(hub->previewOobSummary(u1).find("F-22A") != std::string::npos);
+        CHECK(hub->previewOobSummary(u1).find("J-20A") != std::string::npos);
+    }
+
+    // 4. User-created scenario with bare aircraft types + dict specs + multi-file helper
+    {
+        ui::LiveScenarioItem u2{};
+        u2.id = "j20_vs_f22_1v1_multifile";
+        u2.originLatDeg = 37.50;
+        u2.originLonDeg = -123.00;
+        u2.pythonCode = "SCENARIO_META = {\"title\": \"J-20A vs F-22A\"}\nfrom agents.setup_forces import deploy\ndef setup(sim): deploy(sim)\n";
+        u2.fileContents["main.py"] = u2.pythonCode;
+        u2.fileContents["agents/setup_forces.py"] = R"(
+def deploy(sim):
+    f22_lat, f22_lon = offset_deg(37.50, -123.00, 0.0, -45000.0)
+    j20_lat, j20_lon = offset_deg(37.50, -123.00, 0.0, +45000.0)
+    sim.add_aircraft("blue-f22", "f22a", side="blue", lat=f22_lat, lon=f22_lon, alt_m=10500.0, heading_deg=90.0, speed_ms=320.0)
+    sim.add_aircraft("red-j20", "j20a", side="red", lat=j20_lat, lon=j20_lon, alt_m=10500.0, heading_deg=270.0, speed_ms=320.0)
+)";
+        CHECK(hub->previewEntityCount(u2) == 2u);
+    }
+
+    // 5. Truly empty earth scenario honestly reports 0 entities ("等待脚本实体部署")
+    {
+        ui::LiveScenarioItem empty{};
+        empty.id = "empty_earth_test";
+        empty.pythonCode = "SCENARIO_META = {\"title\": \"空地球\"}\ndef setup(sim):\n    pass\n";
+        CHECK(hub->previewEntityCount(empty) == 0u);
+    }
+}

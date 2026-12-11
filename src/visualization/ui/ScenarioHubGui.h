@@ -468,6 +468,10 @@ public:
     void setScenarios(const std::vector<LiveScenarioItem>& items);
     const std::vector<LiveScenarioItem>& liveScenarios() const noexcept { return liveScenarios_; }
 
+    /// Diagnostic inspection of the parsed tactical preview entities and OOB summary for a scenario item.
+    std::size_t previewEntityCount(const LiveScenarioItem& item) const;
+    std::string previewOobSummary(const LiveScenarioItem& item) const;
+
     /// Apply an external editor or MCP disk update for `id` (syncs open editor buffer and shows notice).
     void updateScenarioCodeExternal(const std::string& id, const std::string& code);
 
@@ -758,7 +762,7 @@ private:
 
     // Live real-time tactical situation preview cache (parsed directly from scenario source/params)
     struct TacticalPreviewEntity {
-        int kind = 0;            ///< 0=Fighter, 1=Awacs, 2=Ew, 3=Tanker, 4=Carrier, 5=Runway
+        int kind = 0;            ///< 0=Fighter, 1=Awacs, 2=Ew, 3=Tanker, 4=Carrier, 5=Runway, 6=Sam/GroundSite
         int side = 0;            ///< 0=blue, 1=red, 2=infra/neutral
         std::string label;
         std::string typeShort;

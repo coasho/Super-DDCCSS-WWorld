@@ -763,9 +763,22 @@ std::string prettyAircraftShortName(const std::string& rawIn) {
     if (s == "fa18e" || s == "f/a-18e") return "F/A-18E";
     if (s == "ea18g" || s == "ea-18g") return "EA-18G";
     if (s == "e3g" || s == "e-3g") return "E-3G";
+    if (s == "e7a" || s == "e-7a") return "E-7A";
     if (s == "e2d" || s == "e-2d") return "E-2D";
+    if (s == "rc135w" || s == "rc-135w") return "RC-135W";
     if (s == "kc135r" || s == "kc-135r") return "KC-135R";
     if (s == "kc46a" || s == "kc-46a") return "KC-46A";
+    if (s == "c130j" || s == "c-130j") return "C-130J";
+    if (s == "ec130h" || s == "ec-130h") return "EC-130H";
+    if (s == "c17a" || s == "c-17a") return "C-17A";
+    if (s == "c172") return "C172";
+    if (s == "a10c" || s == "a-10c") return "A-10C";
+    if (s == "b52h" || s == "b-52h") return "B-52H";
+    if (s == "h6k" || s == "h-6k") return "H-6K";
+    if (s == "rq4b" || s == "rq-4b") return "RQ-4B";
+    if (s == "u2s" || s == "u-2s") return "U-2S";
+    if (s == "uh1h" || s == "uh-1h") return "UH-1H";
+    if (s == "uh60" || s == "uh-60") return "UH-60";
     if (s == "j20a" || s == "j-20a") return "J-20A";
     if (s == "j35" || s == "j-35") return "J-35";
     if (s == "j15" || s == "j-15") return "J-15";
@@ -775,12 +788,24 @@ std::string prettyAircraftShortName(const std::string& rawIn) {
     if (s == "kj500" || s == "kj-500") return "KJ-500";
     if (s == "su57" || s == "su-57") return "Su-57";
     if (s == "su27s" || s == "su-27s") return "Su-27S";
+    if (s == "su25" || s == "su-25") return "Su-25";
     if (s == "su35" || s == "su-35") return "Su-35";
     if (s == "mig29a" || s == "mig-29a") return "MiG-29A";
     if (s == "typhoon") return "Typhoon";
     if (s == "rafale") return "Rafale";
     if (s == "gripen") return "Gripen";
     if (s == "mirage2000") return "M2000";
+    if (s == "sam_s400" || s == "s400" || s == "s-400") return "S-400";
+    if (s == "sam_patriot" || s == "patriot") return "Patriot";
+    if (s == "sam_hq9" || s == "hq9" || s == "hq-9") return "HQ-9";
+    if (s == "sam_buk" || s == "buk") return "Buk";
+    if (s == "sam_sa10" || s == "s300") return "S-300";
+    if (s == "sam_sa2" || s == "sa2") return "SA-2";
+    if (s.rfind("sam_", 0) == 0 && s.size() > 4u) {
+        std::string tail = s.substr(4u);
+        for (char& ch : tail) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        return tail;
+    }
     if (s.empty()) return "AC";
     for (char& ch : s) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
     return s;
@@ -788,12 +813,19 @@ std::string prettyAircraftShortName(const std::string& rawIn) {
 
 int classifyAirPreviewKind(const std::string& rawIn) {
     const std::string s = toLowerAscii(rawIn);
-    if (s.find("e3g") != std::string::npos || s.find("kj500") != std::string::npos ||
+    if (s.rfind("surface:", 0) == 0 || s.find("sam_") != std::string::npos ||
+        s.find("s400") != std::string::npos || s.find("patriot") != std::string::npos ||
+        s.find("hq9") != std::string::npos || s.find("radar_site") != std::string::npos) {
+        return 6; // Surface SAM / Air-Defense Radar Site
+    }
+    if (s.find("e3g") != std::string::npos || s.find("e7a") != std::string::npos ||
+        s.find("kj500") != std::string::npos || s.find("rc135") != std::string::npos ||
         s.find("e2d") != std::string::npos || s.find("a50") != std::string::npos ||
         s.find("awacs") != std::string::npos) {
-        return 1; // AWACS
+        return 1; // AWACS / ISR
     }
-    if (s.find("ea18") != std::string::npos || s.find("growler") != std::string::npos) {
+    if (s.find("ea18") != std::string::npos || s.find("ec130") != std::string::npos ||
+        s.find("growler") != std::string::npos) {
         return 2; // EW
     }
     if (s.find("kc135") != std::string::npos || s.find("kc46") != std::string::npos ||
@@ -801,7 +833,7 @@ int classifyAirPreviewKind(const std::string& rawIn) {
         s.find("tanker") != std::string::npos) {
         return 3; // Tanker
     }
-    return 0; // Fighter
+    return 0; // Fighter / Aircraft
 }
 
 bool parseLeadingNumber(const std::string& src, std::size_t pos, double& outVal) {
@@ -837,21 +869,6 @@ bool parsePythonQuotedAt(const std::string& src, std::size_t pos, std::string& o
     nextPos = pos + 1u;
     outStr = std::move(res);
     return true;
-}
-
-bool extractKwNumber(const std::string& block, const char* key, double& outVal) {
-    const std::string pat = std::string(key) + "=";
-    const std::size_t p = block.find(pat);
-    if (p == std::string::npos) return false;
-    return parseLeadingNumber(block, p + pat.size(), outVal);
-}
-
-bool extractKwString(const std::string& block, const char* key, std::string& outVal) {
-    const std::string pat = std::string(key) + "=";
-    const std::size_t p = block.find(pat);
-    if (p == std::string::npos) return false;
-    std::size_t np = 0u;
-    return parsePythonQuotedAt(block, p + pat.size(), outVal, np);
 }
 
 void drawDocIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
@@ -1070,6 +1087,29 @@ void drawMil2525AirUnit(ImDrawList* dl, ImVec2 p, float hdgDeg, float sz, int ki
         // Tanker horizontal boom bar
         dl->AddLine(ImVec2(p.x - hw * 0.58f, p.y + hh * 0.28f), ImVec2(p.x + hw * 0.58f, p.y + hh * 0.28f), col, lw);
     }
+}
+
+/// MIL-STD-2525D surface air-defense / SAM radar site (diamond for hostile, box for friendly + internal AD dome/chevron).
+void drawMil2525SamUnit(ImDrawList* dl, ImVec2 p, float sz, int side, ImU32 col, float s) {
+    const float lw = std::max(1.4f, 1.55f * s);
+    const ImU32 fillTint = (col & 0x00FFFFFFu) | (38u << 24);
+    const float r = sz * 1.05f;
+    if (side == 1) {
+        const ImVec2 d[4] = {ImVec2(p.x, p.y - r), ImVec2(p.x + r, p.y), ImVec2(p.x, p.y + r), ImVec2(p.x - r, p.y)};
+        dl->AddConvexPolyFilled(d, 4, fillTint);
+        dl->AddPolyline(d, 4, col, lw, ImDrawFlags_Closed);
+    } else {
+        const ImVec2 b0(p.x - r * 0.92f, p.y - r * 0.72f);
+        const ImVec2 b1(p.x + r * 0.92f, p.y + r * 0.72f);
+        dl->AddRectFilled(b0, b1, fillTint);
+        dl->AddRect(b0, b1, col, 0.0f, ImDrawFlags_None, lw);
+    }
+    // Internal SAM radar dome arc + vertical missile lance
+    dl->PathClear();
+    dl->PathArcTo(ImVec2(p.x, p.y + r * 0.26f), r * 0.46f, 3.14159265f, 6.2831853f, 12);
+    dl->PathStroke(col, std::max(1.1f, 1.2f * s), ImDrawFlags_None);
+    dl->AddLine(ImVec2(p.x, p.y + r * 0.24f), ImVec2(p.x, p.y - r * 0.46f), col, std::max(1.1f, 1.2f * s));
+    dl->AddCircleFilled(p, std::max(1.6f, 1.8f * s), col, 8);
 }
 
 /// Crisp rotated top-down aircraft carrier flight-deck hull + animated sea-wake chevrons.
@@ -2534,13 +2574,541 @@ std::uintptr_t ScenarioHubGui::resolveScenarioThumbnail(const std::string& scena
     return fallbackEarthThumbnail_;
 }
 
+namespace {
+
+std::string trimAsciiCopy(std::string_view sv) {
+    std::size_t a = 0u, b = sv.size();
+    while (a < b && (sv[a] == ' ' || sv[a] == '\t' || sv[a] == '\r' || sv[a] == '\n')) ++a;
+    while (b > a && (sv[b - 1u] == ' ' || sv[b - 1u] == '\t' || sv[b - 1u] == '\r' || sv[b - 1u] == '\n')) --b;
+    return std::string(sv.substr(a, b - a));
+}
+
+bool isPyIdentChar(char c) {
+    const unsigned char u = static_cast<unsigned char>(c);
+    return std::isalnum(u) || c == '_';
+}
+
+bool isKnownAirModelSlug(const std::string& rawIn) {
+    static const std::set<std::string> kSlugs = {
+        "a10c", "b52h", "c130j", "c172", "c17a", "cf2", "e3g", "e7a", "e2d", "ea18g",
+        "ec130h", "f15c", "f16c", "f22a", "f35a", "f35c", "fa18c", "fa18e", "gripen",
+        "h6k", "iris", "j10a", "j15", "j15t", "j16", "j20a", "j35", "kc135r", "kc46a",
+        "kj500", "mig29a", "mirage2000", "rafale", "rc135w", "rq4b", "skua", "su25",
+        "su27s", "su35", "su57", "typhoon", "u2s", "uh1h", "uh60",
+        "sam_s400", "sam_patriot", "sam_hq9", "sam_buk", "sam_sa10", "sam_sa2",
+    };
+    std::string s = toLowerAscii(rawIn);
+    if (s.rfind("jsbsim:", 0) == 0 || s.rfind("surface:", 0) == 0) return true;
+    return kSlugs.find(s) != kSlugs.end();
+}
+
+/// Strip Python `# ...` comments outside string literals (preserving line structure).
+std::string stripPythonCommentsForPreview(const std::string& src) {
+    std::string out;
+    out.reserve(src.size());
+    bool inStr = false;
+    bool triple = false;
+    char quote = '\0';
+    for (std::size_t i = 0u; i < src.size(); ++i) {
+        const char c = src[i];
+        if (inStr) {
+            out.push_back(c);
+            if (!triple && c == '\\' && i + 1u < src.size()) {
+                out.push_back(src[++i]);
+                continue;
+            }
+            if (triple) {
+                if (c == quote && i + 2u < src.size() && src[i + 1u] == quote && src[i + 2u] == quote) {
+                    out.push_back(src[++i]);
+                    out.push_back(src[++i]);
+                    inStr = false;
+                    triple = false;
+                }
+            } else if (c == quote || c == '\n') {
+                inStr = false;
+            }
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            quote = c;
+            inStr = true;
+            if (i + 2u < src.size() && src[i + 1u] == c && src[i + 2u] == c) {
+                triple = true;
+                out.push_back(c);
+                out.push_back(src[++i]);
+                out.push_back(src[++i]);
+            } else {
+                triple = false;
+                out.push_back(c);
+            }
+            continue;
+        }
+        if (c == '#') {
+            while (i < src.size() && src[i] != '\n') ++i;
+            if (i < src.size()) out.push_back('\n');
+            continue;
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+/// Split top-level comma-separated Python call/tuple/list elements respecting quotes and nesting.
+std::vector<std::string> splitPyTopLevelComma(const std::string& text) {
+    std::vector<std::string> parts;
+    std::size_t start = 0u;
+    int depth = 0;
+    bool inStr = false;
+    char q = '\0';
+    for (std::size_t i = 0u; i < text.size(); ++i) {
+        const char c = text[i];
+        if (inStr) {
+            if (c == '\\' && i + 1u < text.size()) { ++i; continue; }
+            if (c == q) inStr = false;
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            inStr = true;
+            q = c;
+            continue;
+        }
+        if (c == '(' || c == '[' || c == '{') {
+            ++depth;
+        } else if (c == ')' || c == ']' || c == '}') {
+            if (depth > 0) --depth;
+        } else if (c == ',' && depth == 0) {
+            std::string seg = trimAsciiCopy(std::string_view(text).substr(start, i - start));
+            if (!seg.empty()) parts.push_back(std::move(seg));
+            start = i + 1u;
+        }
+    }
+    if (start < text.size()) {
+        std::string seg = trimAsciiCopy(std::string_view(text).substr(start));
+        if (!seg.empty()) parts.push_back(std::move(seg));
+    }
+    return parts;
+}
+
+/// Safe recursive-descent evaluator for static Python numeric expressions in scenario setup scripts.
+struct PyNumExprEval {
+    const std::string& s;
+    const std::unordered_map<std::string, double>& vars;
+    bool* isRand = nullptr;
+    std::size_t p = 0u;
+    int depth = 0;
+
+    void skipWs() {
+        while (p < s.size() && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n')) ++p;
+    }
+
+    bool parseExpr(double& out) {
+        if (++depth > 32) { --depth; return false; }
+        bool ok = parseAddSub(out);
+        --depth;
+        return ok && std::isfinite(out);
+    }
+
+    bool parseAddSub(double& out) {
+        if (!parseMulDiv(out)) return false;
+        while (true) {
+            skipWs();
+            if (p >= s.size()) break;
+            const char op = s[p];
+            if (op != '+' && op != '-') break;
+            ++p;
+            double rhs = 0.0;
+            if (!parseMulDiv(rhs)) return false;
+            out = (op == '+') ? (out + rhs) : (out - rhs);
+        }
+        return true;
+    }
+
+    bool parseMulDiv(double& out) {
+        if (!parseUnary(out)) return false;
+        while (true) {
+            skipWs();
+            if (p >= s.size()) break;
+            const char op = s[p];
+            if (op != '*' && op != '/') break;
+            if (op == '*' && p + 1u < s.size() && s[p + 1u] == '*') {
+                p += 2u;
+                double rhs = 0.0;
+                if (!parseUnary(rhs)) return false;
+                out = std::pow(out, rhs);
+                continue;
+            }
+            if (op == '/' && p + 1u < s.size() && s[p + 1u] == '/') {
+                p += 2u;
+                double rhs = 0.0;
+                if (!parseUnary(rhs) || std::abs(rhs) < 1e-12) return false;
+                out = std::floor(out / rhs);
+                continue;
+            }
+            ++p;
+            double rhs = 0.0;
+            if (!parseUnary(rhs)) return false;
+            if (op == '*') out *= rhs;
+            else {
+                if (std::abs(rhs) < 1e-12) return false;
+                out /= rhs;
+            }
+        }
+        return true;
+    }
+
+    bool parseUnary(double& out) {
+        skipWs();
+        if (p < s.size() && (s[p] == '+' || s[p] == '-')) {
+            const char op = s[p++];
+            if (!parseUnary(out)) return false;
+            if (op == '-') out = -out;
+            return true;
+        }
+        return parsePrimary(out);
+    }
+
+    bool parsePrimary(double& out) {
+        skipWs();
+        if (p >= s.size()) return false;
+        if (s[p] == '(') {
+            ++p;
+            if (!parseExpr(out)) return false;
+            skipWs();
+            if (p >= s.size() || s[p] != ')') return false;
+            ++p;
+            return true;
+        }
+        const char c = s[p];
+        if (std::isdigit(static_cast<unsigned char>(c)) || c == '.') {
+            std::string numTok;
+            while (p < s.size()) {
+                const char ch = s[p];
+                if (std::isdigit(static_cast<unsigned char>(ch)) || ch == '.' || ch == 'e' || ch == 'E') {
+                    numTok.push_back(ch);
+                    ++p;
+                } else if (ch == '_') {
+                    ++p; // Python numeric separator e.g. 10_000.0
+                } else if ((ch == '+' || ch == '-') && !numTok.empty() && (numTok.back() == 'e' || numTok.back() == 'E')) {
+                    numTok.push_back(ch);
+                    ++p;
+                } else {
+                    break;
+                }
+            }
+            char* end = nullptr;
+            out = std::strtod(numTok.c_str(), &end);
+            return end != numTok.c_str() && std::isfinite(out);
+        }
+        if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
+            std::size_t id0 = p;
+            while (p < s.size() && (isPyIdentChar(s[p]) || s[p] == '.')) ++p;
+            const std::string ident = s.substr(id0, p - id0);
+            skipWs();
+            if (p < s.size() && s[p] == '(') {
+                ++p;
+                std::vector<double> args;
+                skipWs();
+                if (p < s.size() && s[p] != ')') {
+                    while (true) {
+                        double av = 0.0;
+                        if (!parseExpr(av)) return false;
+                        args.push_back(av);
+                        skipWs();
+                        if (p < s.size() && s[p] == ',') { ++p; continue; }
+                        break;
+                    }
+                }
+                if (p >= s.size() || s[p] != ')') return false;
+                ++p;
+                std::string fn = ident;
+                const std::size_t dot = fn.rfind('.');
+                if (dot != std::string::npos) fn = fn.substr(dot + 1u);
+                if (fn == "radians" && args.size() == 1u) { out = args[0] * 0.017453292519943295; return true; }
+                if (fn == "degrees" && args.size() == 1u) { out = args[0] * 57.29577951308232; return true; }
+                if (fn == "cos" && args.size() == 1u) { out = std::cos(args[0]); return true; }
+                if (fn == "sin" && args.size() == 1u) { out = std::sin(args[0]); return true; }
+                if (fn == "tan" && args.size() == 1u) { out = std::tan(args[0]); return true; }
+                if (fn == "sqrt" && args.size() == 1u && args[0] >= 0.0) { out = std::sqrt(args[0]); return true; }
+                if (fn == "abs" && args.size() == 1u) { out = std::abs(args[0]); return true; }
+                if ((fn == "float" || fn == "int") && args.size() == 1u) { out = args[0]; return true; }
+                if (fn == "max" && args.size() >= 2u) { out = *std::max_element(args.begin(), args.end()); return true; }
+                if (fn == "min" && args.size() >= 2u) { out = *std::min_element(args.begin(), args.end()); return true; }
+                if ((fn == "uniform" || fn == "randint") && args.size() == 2u) {
+                    if (isRand) *isRand = true;
+                    out = 0.5 * (args[0] + args[1]);
+                    return true;
+                }
+                return false;
+            }
+            if (auto it = vars.find(ident); it != vars.end()) {
+                out = it->second;
+                return true;
+            }
+            const std::size_t dot = ident.rfind('.');
+            if (dot != std::string::npos) {
+                const std::string tail = ident.substr(dot + 1u);
+                if (tail == "pi") { out = 3.14159265358979323846; return true; }
+                if (auto it = vars.find(tail); it != vars.end()) {
+                    out = it->second;
+                    return true;
+                }
+            }
+            return false;
+        }
+        return false;
+    }
+};
+
+bool evalPyNumExpr(const std::string& expr, const std::unordered_map<std::string, double>& vars,
+                   double& outVal, bool* isRandOut = nullptr) {
+    const std::string trimmed = trimAsciiCopy(expr);
+    if (trimmed.empty()) return false;
+    PyNumExprEval ev{trimmed, vars, isRandOut, 0u, 0};
+    double v = 0.0;
+    if (!ev.parseExpr(v)) return false;
+    ev.skipWs();
+    if (ev.p != trimmed.size() || !std::isfinite(v)) return false;
+    outVal = v;
+    return true;
+}
+
+bool resolvePyStringExpr(const std::string& expr, const std::unordered_map<std::string, std::string>& strVars,
+                         std::string& outStr) {
+    const std::string trimmed = trimAsciiCopy(expr);
+    if (trimmed.empty()) return false;
+    std::size_t np = 0u;
+    if (parsePythonQuotedAt(trimmed, 0u, outStr, np)) {
+        // Ensure nothing trailing besides whitespace
+        while (np < trimmed.size() && (trimmed[np] == ' ' || trimmed[np] == '\t')) ++np;
+        if (np == trimmed.size()) return true;
+    }
+    if (auto it = strVars.find(trimmed); it != strVars.end()) {
+        outStr = it->second;
+        return true;
+    }
+    return false;
+}
+
+struct ParsedCallArgs {
+    std::vector<std::string> pos;
+    std::unordered_map<std::string, std::string> kw;
+};
+
+ParsedCallArgs parsePyCallArgs(const std::string& callBody) {
+    ParsedCallArgs out;
+    for (const std::string& item : splitPyTopLevelComma(callBody)) {
+        if (item.empty() || item[0] == '*') continue;
+        // Look for top-level `ident = value`
+        std::size_t eq = std::string::npos;
+        int depth = 0;
+        bool inStr = false;
+        char q = '\0';
+        for (std::size_t i = 0u; i < item.size(); ++i) {
+            const char c = item[i];
+            if (inStr) {
+                if (c == '\\' && i + 1u < item.size()) { ++i; continue; }
+                if (c == q) inStr = false;
+                continue;
+            }
+            if (c == '"' || c == '\'') { inStr = true; q = c; continue; }
+            if (c == '(' || c == '[' || c == '{') ++depth;
+            else if (c == ')' || c == ']' || c == '}') { if (depth > 0) --depth; }
+            else if (c == '=' && depth == 0) {
+                const bool prevOp = (i > 0u && (item[i - 1u] == '=' || item[i - 1u] == '!' || item[i - 1u] == '<' || item[i - 1u] == '>'));
+                const bool nextEq = (i + 1u < item.size() && item[i + 1u] == '=');
+                if (!prevOp && !nextEq) {
+                    eq = i;
+                    break;
+                }
+            }
+        }
+        if (eq != std::string::npos) {
+            const std::string k = trimAsciiCopy(std::string_view(item).substr(0u, eq));
+            const std::string v = trimAsciiCopy(std::string_view(item).substr(eq + 1u));
+            bool validIdent = !k.empty();
+            for (char ch : k) { if (!isPyIdentChar(ch)) { validIdent = false; break; } }
+            if (validIdent) {
+                out.kw[k] = v;
+                continue;
+            }
+        }
+        out.pos.push_back(item);
+    }
+    return out;
+}
+
+/// Build static numeric/string symbol tables and resolve `lat, lon = offset_deg(...)` statements.
+void extractPySymbolTables(const std::string& cleanSrc, double originLat, double originLon,
+                           std::unordered_map<std::string, double>& numVars,
+                           std::unordered_map<std::string, std::string>& strVars,
+                           bool& isRand) {
+    numVars["pi"] = 3.14159265358979323846;
+    for (const char* k : {"_ORIGIN_LAT", "ORIGIN_LAT", "origin_lat", "BASE_LAT", "LAT0", "lat0", "_LAT0"}) numVars[k] = originLat;
+    for (const char* k : {"_ORIGIN_LON", "ORIGIN_LON", "origin_lon", "BASE_LON", "LON0", "lon0", "_LON0"}) numVars[k] = originLon;
+
+    // Split into logical lines (joining lines inside unbalanced parentheses)
+    std::vector<std::string> stmts;
+    std::string cur;
+    int depth = 0;
+    bool inStr = false;
+    char q = '\0';
+    for (std::size_t i = 0u; i < cleanSrc.size(); ++i) {
+        const char c = cleanSrc[i];
+        if (inStr) {
+            cur.push_back(c);
+            if (c == '\\' && i + 1u < cleanSrc.size()) { cur.push_back(cleanSrc[++i]); continue; }
+            if (c == q) inStr = false;
+            continue;
+        }
+        if (c == '"' || c == '\'') { inStr = true; q = c; cur.push_back(c); continue; }
+        if (c == '(' || c == '[' || c == '{') { ++depth; cur.push_back(c); continue; }
+        if (c == ')' || c == ']' || c == '}') { if (depth > 0) --depth; cur.push_back(c); continue; }
+        if (c == '\n' && depth == 0) {
+            std::string t = trimAsciiCopy(cur);
+            if (!t.empty()) stmts.push_back(std::move(t));
+            cur.clear();
+            continue;
+        }
+        cur.push_back(c);
+    }
+    if (!cur.empty()) {
+        std::string t = trimAsciiCopy(cur);
+        if (!t.empty()) stmts.push_back(std::move(t));
+    }
+
+    for (const std::string& st : stmts) {
+        if (st.rfind("def ", 0) == 0 || st.rfind("class ", 0) == 0 || st.rfind("if ", 0) == 0 ||
+            st.rfind("for ", 0) == 0 || st.rfind("while ", 0) == 0 || st.rfind("return ", 0) == 0 ||
+            st.rfind("import ", 0) == 0 || st.rfind("from ", 0) == 0) {
+            continue;
+        }
+        // Find top-level '='
+        std::size_t eq = std::string::npos;
+        int d = 0;
+        bool sIn = false;
+        char sq = '\0';
+        for (std::size_t i = 0u; i < st.size(); ++i) {
+            const char c = st[i];
+            if (sIn) {
+                if (c == '\\' && i + 1u < st.size()) { ++i; continue; }
+                if (c == sq) sIn = false;
+                continue;
+            }
+            if (c == '"' || c == '\'') { sIn = true; sq = c; continue; }
+            if (c == '(' || c == '[' || c == '{') ++d;
+            else if (c == ')' || c == ']' || c == '}') { if (d > 0) --d; }
+            else if (c == '=' && d == 0) {
+                const bool prevOp = (i > 0u && (st[i - 1u] == '=' || st[i - 1u] == '!' || st[i - 1u] == '<' || st[i - 1u] == '>' ||
+                                                st[i - 1u] == '+' || st[i - 1u] == '-' || st[i - 1u] == '*' || st[i - 1u] == '/'));
+                const bool nextEq = (i + 1u < st.size() && st[i + 1u] == '=');
+                if (!prevOp && !nextEq) { eq = i; break; }
+            }
+        }
+        if (eq == std::string::npos) continue;
+        std::string lhs = trimAsciiCopy(std::string_view(st).substr(0u, eq));
+        // Strip optional type annotation `x: float`
+        if (const std::size_t col = lhs.find(':'); col != std::string::npos && lhs.find(',') == std::string::npos) {
+            lhs = trimAsciiCopy(std::string_view(lhs).substr(0u, col));
+        }
+        const std::string rhs = trimAsciiCopy(std::string_view(st).substr(eq + 1u));
+        if (lhs.empty() || rhs.empty()) continue;
+
+        // Case 1: Tuple lat, lon = offset_deg(baseLat, baseLon, northM, eastM)
+        if (const std::size_t comma = lhs.find(','); comma != std::string::npos) {
+            const std::string v1 = trimAsciiCopy(std::string_view(lhs).substr(0u, comma));
+            const std::string v2 = trimAsciiCopy(std::string_view(lhs).substr(comma + 1u));
+            bool okIds = !v1.empty() && !v2.empty();
+            for (char ch : v1) if (!isPyIdentChar(ch)) okIds = false;
+            for (char ch : v2) if (!isPyIdentChar(ch)) okIds = false;
+            if (!okIds) continue;
+            const std::size_t lp = rhs.find('(');
+            if (lp != std::string::npos && rhs.back() == ')') {
+                const std::string fnLow = toLowerAscii(trimAsciiCopy(std::string_view(rhs).substr(0u, lp)));
+                if (fnLow.find("offset") != std::string::npos || fnLow.find("displace") != std::string::npos ||
+                    fnLow.find("move_lat") != std::string::npos) {
+                    const ParsedCallArgs ca = parsePyCallArgs(rhs.substr(lp + 1u, rhs.size() - lp - 2u));
+                    double bLat = originLat, bLon = originLon, northM = 0.0, eastM = 0.0;
+                    bool gotN = false, gotE = false;
+                    if (ca.pos.size() >= 4u) {
+                        evalPyNumExpr(ca.pos[0], numVars, bLat, &isRand);
+                        evalPyNumExpr(ca.pos[1], numVars, bLon, &isRand);
+                        gotN = evalPyNumExpr(ca.pos[2], numVars, northM, &isRand);
+                        gotE = evalPyNumExpr(ca.pos[3], numVars, eastM, &isRand);
+                        if (fnLow.find("km") != std::string::npos) { northM *= 1000.0; eastM *= 1000.0; }
+                    } else {
+                        if (ca.pos.size() >= 2u) {
+                            evalPyNumExpr(ca.pos[0], numVars, bLat, &isRand);
+                            evalPyNumExpr(ca.pos[1], numVars, bLon, &isRand);
+                        }
+                        auto kwEval = [&](const char* k, double& dst, double scale) {
+                            if (auto it = ca.kw.find(k); it != ca.kw.end()) {
+                                double v = 0.0;
+                                if (evalPyNumExpr(it->second, numVars, v, &isRand)) { dst = v * scale; return true; }
+                            }
+                            return false;
+                        };
+                        kwEval("lat", bLat, 1.0); kwEval("lat_deg", bLat, 1.0); kwEval("latitude_deg", bLat, 1.0);
+                        kwEval("lon", bLon, 1.0); kwEval("lon_deg", bLon, 1.0); kwEval("longitude_deg", bLon, 1.0);
+                        gotN = kwEval("north_m", northM, 1.0) || kwEval("dn_m", northM, 1.0) || kwEval("north_km", northM, 1000.0);
+                        gotE = kwEval("east_m", eastM, 1.0) || kwEval("de_m", eastM, 1.0) || kwEval("east_km", eastM, 1000.0);
+                    }
+                    if (gotN && gotE) {
+                        const double cosL = std::max(std::cos(bLat * 0.017453292519943295), 1e-4);
+                        numVars[v1] = bLat + northM / 111320.0;
+                        numVars[v2] = bLon + eastM / (111320.0 * cosL);
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Case 2: Simple variable assignment
+        bool okId = true;
+        for (char ch : lhs) if (!isPyIdentChar(ch)) { okId = false; break; }
+        if (!okId) continue;
+
+        double numVal = 0.0;
+        std::string strVal;
+        if (evalPyNumExpr(rhs, numVars, numVal, &isRand)) {
+            numVars[lhs] = numVal;
+        } else if (resolvePyStringExpr(rhs, strVars, strVal)) {
+            strVars[lhs] = strVal;
+        }
+    }
+}
+
+} // namespace
+
+std::size_t ScenarioHubGui::previewEntityCount(const LiveScenarioItem& item) const {
+    return getOrBuildTacticalPlot(item).entities.size();
+}
+
+std::string ScenarioHubGui::previewOobSummary(const LiveScenarioItem& item) const {
+    return getOrBuildTacticalPlot(item).oobSummary;
+}
+
 const ScenarioHubGui::TacticalPreviewPlot& ScenarioHubGui::getOrBuildTacticalPlot(const LiveScenarioItem& item) const {
     std::string paramsText;
     if (auto pIt = item.fileContents.find("params.json"); pIt != item.fileContents.end()) {
         paramsText = pIt->second;
     }
+    // Combine sibling .py project files (from memory or disk) so multi-file user scenarios resolve cleanly.
+    std::string extraPyText;
+    std::set<std::string> loadedRel;
+    loadedRel.insert(item.entryFile);
+    for (const auto& kv : item.fileContents) {
+        if (kv.first == item.entryFile) continue;
+        if (kv.first.size() >= 3u && kv.first.compare(kv.first.size() - 3u, 3u, ".py") == 0) {
+            loadedRel.insert(kv.first);
+            if (kv.second.size() <= 65536u) {
+                extraPyText += "\n";
+                extraPyText += kv.second;
+            }
+        }
+    }
     std::size_t h = std::hash<std::string>{}(item.pythonCode);
     h ^= std::hash<std::string>{}(paramsText) + 0x9e3779b9u + (h << 6) + (h >> 2);
+    h ^= std::hash<std::string>{}(extraPyText) + 0x9e3779b9u + (h << 6) + (h >> 2);
     h ^= std::hash<int>{}(static_cast<int>(std::lround(item.originLatDeg * 1000.0))) + 0x9e3779b9u;
     h ^= std::hash<int>{}(static_cast<int>(std::lround(item.originLonDeg * 1000.0))) + 0x517cc1b7u;
 
@@ -2548,14 +3116,33 @@ const ScenarioHubGui::TacticalPreviewPlot& ScenarioHubGui::getOrBuildTacticalPlo
     if (cached.sourceHash == h && cached.sourceHash != 0u) {
         return cached;
     }
-    // Load sibling params.json once on cache miss (modular carrier & aerial-refuel scenarios keep initial geometry there)
-    if (paramsText.empty() && !item.scriptPath.empty()) {
+    // Load sibling params.json and small sibling .py files once on cache miss.
+    if (!item.scriptPath.empty()) {
         std::error_code ec;
-        const auto pPath = std::filesystem::path(item.scriptPath).parent_path() / "params.json";
-        if (std::filesystem::is_regular_file(pPath, ec)) {
-            std::ifstream ifs(pPath, std::ios::binary);
-            if (ifs) {
-                paramsText.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+        const auto projDir = std::filesystem::path(item.scriptPath).parent_path();
+        if (paramsText.empty()) {
+            const auto pPath = projDir / "params.json";
+            if (std::filesystem::is_regular_file(pPath, ec)) {
+                std::ifstream ifs(pPath, std::ios::binary);
+                if (ifs) {
+                    paramsText.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+                }
+            }
+        }
+        int loadedSiblings = 0;
+        for (const std::string& rel : item.projectFiles) {
+            if (loadedSiblings >= 8) break;
+            if (loadedRel.count(rel)) continue;
+            if (rel.size() < 3u || rel.compare(rel.size() - 3u, 3u, ".py") != 0) continue;
+            const auto fPath = projDir / rel;
+            const auto fSz = std::filesystem::file_size(fPath, ec);
+            if (!ec && fSz > 0u && fSz <= 65536u && std::filesystem::is_regular_file(fPath, ec)) {
+                std::ifstream ifs(fPath, std::ios::binary);
+                if (ifs) {
+                    extraPyText += "\n";
+                    extraPyText.append(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+                    ++loadedSiblings;
+                }
             }
         }
     }
@@ -2574,12 +3161,22 @@ const ScenarioHubGui::TacticalPreviewPlot& ScenarioHubGui::getOrBuildTacticalPlo
     };
 
     const std::string& src = item.pythonCode;
+    const std::string cleanSrc = stripPythonCommentsForPreview(src);
+    const std::string cleanAll = extraPyText.empty() ? cleanSrc : (cleanSrc + "\n" + stripPythonCommentsForPreview(extraPyText));
+
     for (const auto& tg : item.tags) {
         const std::string t = toLowerAscii(tg);
-        if (t == "link16" || t == "awacs" || t == "c2") plot.hasDatalink = true;
+        if (t == "link16" || t == "awacs" || t == "c2" || t == "datalink") plot.hasDatalink = true;
         if (t == "randomized") plot.isRandomized = true;
         if (t == "wvr" || t == "dogfight") plot.isWvrMerge = true;
     }
+    if (cleanAll.find("add_datalink(") != std::string::npos) {
+        plot.hasDatalink = true;
+    }
+
+    std::unordered_map<std::string, double> numVars;
+    std::unordered_map<std::string, std::string> strVars;
+    extractPySymbolTables(cleanAll, plot.originLat, plot.originLon, numVars, strVars, plot.isRandomized);
 
     // Pass A: params.json carriers and aerial refueling tracks
     if (!paramsText.empty()) {
@@ -2776,35 +3373,125 @@ const ScenarioHubGui::TacticalPreviewPlot& ScenarioHubGui::getOrBuildTacticalPlo
         }
     }
 
-    // Pass C: Direct literal sim.add_aircraft(...) calls in main.py
-    if (plot.entities.empty()) {
-        std::size_t pos = 0u;
-        while ((pos = src.find("add_aircraft(", pos)) != std::string::npos) {
-            const std::size_t openParen = pos + std::strlen("add_aircraft(");
-            int depth = 1;
-            std::size_t cur = openParen;
-            while (cur < src.size() && depth > 0) {
-                if (src[cur] == '(') ++depth;
-                else if (src[cur] == ')') --depth;
+    // Pass C: Direct sim.add_carrier(...) and sim.add_aircraft(...) calls (supports all keyword aliases,
+    // positional arguments, numeric expressions, _ORIGIN_LAT/_ORIGIN_LON and _offset_deg variables).
+    auto extractCallBodyAt = [](const std::string& text, std::size_t openParen, std::size_t& endPos) -> std::string {
+        int depth = 1;
+        bool inStr = false;
+        char q = '\0';
+        std::size_t cur = openParen;
+        while (cur < text.size() && depth > 0) {
+            const char c = text[cur];
+            if (inStr) {
+                if (c == '\\' && cur + 1u < text.size()) { cur += 2u; continue; }
+                if (c == q) inStr = false;
                 ++cur;
-            }
-            const std::string call = src.substr(openParen, cur > openParen ? (cur - openParen - 1u) : 0u);
-            pos = cur;
-
-            double lat = 0.0, lon = 0.0;
-            if (!extractKwNumber(call, "latitude_deg", lat) || !extractKwNumber(call, "longitude_deg", lon)) {
                 continue;
             }
-            if (std::abs(lat - plot.originLat) > 15.0 || std::abs(lon - plot.originLon) > 15.0) continue;
+            if (c == '"' || c == '\'') { inStr = true; q = c; ++cur; continue; }
+            if (c == '(') ++depth;
+            else if (c == ')') --depth;
+            ++cur;
+        }
+        endPos = cur;
+        return text.substr(openParen, cur > openParen ? (cur - openParen - 1u) : 0u);
+    };
+
+    if (plot.entities.empty()) {
+        std::size_t cpos = 0u;
+        while ((cpos = cleanAll.find("add_carrier(", cpos)) != std::string::npos) {
+            // Skip `def add_carrier(` definitions
+            if (cpos >= 4u && cleanAll.compare(cpos - 4u, 4u, "def ") == 0) { cpos += 12u; continue; }
+            std::size_t nextP = 0u;
+            const std::string call = extractCallBodyAt(cleanAll, cpos + std::strlen("add_carrier("), nextP);
+            cpos = nextP;
+            const ParsedCallArgs ca = parsePyCallArgs(call);
+
+            std::string nameStr = "CVN-78";
+            if (auto it = ca.kw.find("preset"); it != ca.kw.end()) resolvePyStringExpr(it->second, strVars, nameStr);
+            else if (auto it2 = ca.kw.find("name"); it2 != ca.kw.end()) resolvePyStringExpr(it2->second, strVars, nameStr);
+            else if (auto it3 = ca.kw.find("carrier_id"); it3 != ca.kw.end()) resolvePyStringExpr(it3->second, strVars, nameStr);
+            else if (!ca.pos.empty()) resolvePyStringExpr(ca.pos[0], strVars, nameStr);
+
+            double lat = plot.originLat, lon = plot.originLon, hdg = 0.0, spd = 12.0;
+            bool latOk = true, lonOk = true;
+            if (auto it = ca.kw.find("latitude_deg"); it != ca.kw.end()) latOk = evalPyNumExpr(it->second, numVars, lat, &plot.isRandomized);
+            else if (auto it2 = ca.kw.find("lat"); it2 != ca.kw.end()) latOk = evalPyNumExpr(it2->second, numVars, lat, &plot.isRandomized);
+            else if (ca.pos.size() >= 2u) latOk = evalPyNumExpr(ca.pos[1], numVars, lat, &plot.isRandomized);
+
+            if (auto it = ca.kw.find("longitude_deg"); it != ca.kw.end()) lonOk = evalPyNumExpr(it->second, numVars, lon, &plot.isRandomized);
+            else if (auto it2 = ca.kw.find("lon"); it2 != ca.kw.end()) lonOk = evalPyNumExpr(it2->second, numVars, lon, &plot.isRandomized);
+            else if (ca.pos.size() >= 3u) lonOk = evalPyNumExpr(ca.pos[2], numVars, lon, &plot.isRandomized);
+
+            if (!latOk || !lonOk) continue;
+            if (auto it = ca.kw.find("heading_deg"); it != ca.kw.end()) evalPyNumExpr(it->second, numVars, hdg, &plot.isRandomized);
+            else if (ca.pos.size() >= 4u) evalPyNumExpr(ca.pos[3], numVars, hdg, &plot.isRandomized);
+            if (auto it = ca.kw.find("speed_ms"); it != ca.kw.end()) evalPyNumExpr(it->second, numVars, spd, &plot.isRandomized);
+            else if (ca.pos.size() >= 5u) evalPyNumExpr(ca.pos[4], numVars, spd, &plot.isRandomized);
+
+            std::string sideStr;
+            if (auto it = ca.kw.find("side"); it != ca.kw.end()) resolvePyStringExpr(it->second, strVars, sideStr);
+            const auto [ek, nk] = toLocalKm(lat, lon);
+            std::string shortLbl = nameStr;
+            for (char& ch : shortLbl) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+
+            TacticalPreviewEntity car{};
+            car.kind = 4;
+            car.side = (toLowerAscii(sideStr) == "red") ? 1 : 0;
+            car.label = shortLbl;
+            car.typeShort = shortLbl;
+            car.eastKm = ek;
+            car.northKm = nk;
+            car.headingDeg = static_cast<float>(hdg);
+            car.altM = 20.0f;
+            car.speedMs = static_cast<float>(spd);
+            car.lengthKm = 0.33f;
+            plot.entities.push_back(car);
+            plot.isCarrierOps = true;
+        }
+
+        std::size_t pos = 0u;
+        while ((pos = cleanAll.find("add_aircraft(", pos)) != std::string::npos) {
+            if (pos >= 4u && cleanAll.compare(pos - 4u, 4u, "def ") == 0) { pos += 13u; continue; }
+            std::size_t nextP = 0u;
+            const std::string call = extractCallBodyAt(cleanAll, pos + std::strlen("add_aircraft("), nextP);
+            pos = nextP;
+            const ParsedCallArgs ca = parsePyCallArgs(call);
 
             std::string cs, model, sideStr;
-            std::size_t np = 0u;
-            if (parsePythonQuotedAt(call, 0u, cs, np)) {
-                while (np < call.size() && (call[np] == ',' || call[np] == ' ' || call[np] == '\t' || call[np] == '\n' || call[np] == '\r')) ++np;
-                std::size_t np2 = np;
-                parsePythonQuotedAt(call, np, model, np2);
+            bool gotCs = false, gotModel = false;
+            if (auto it = ca.kw.find("callsign"); it != ca.kw.end()) gotCs = resolvePyStringExpr(it->second, strVars, cs);
+            else if (!ca.pos.empty()) gotCs = resolvePyStringExpr(ca.pos[0], strVars, cs);
+
+            for (const char* mk : {"aircraft_type", "type", "model"}) {
+                if (auto it = ca.kw.find(mk); it != ca.kw.end()) {
+                    gotModel = resolvePyStringExpr(it->second, strVars, model);
+                    break;
+                }
             }
-            extractKwString(call, "side", sideStr);
+            if (!gotModel && ca.pos.size() >= 2u) gotModel = resolvePyStringExpr(ca.pos[1], strVars, model);
+
+            // Skip loop-body calls like `sim.add_aircraft(sh_cs, sh_mod, ...)` where neither model nor callsign is concrete.
+            if (!gotModel && !gotCs) continue;
+
+            if (auto it = ca.kw.find("side"); it != ca.kw.end()) resolvePyStringExpr(it->second, strVars, sideStr);
+            else if (ca.pos.size() >= 3u) resolvePyStringExpr(ca.pos[2], strVars, sideStr);
+
+            double lat = plot.originLat, lon = plot.originLon;
+            bool hasLatArg = false, hasLonArg = false;
+            bool latOk = true, lonOk = true;
+            if (auto it = ca.kw.find("latitude_deg"); it != ca.kw.end()) { hasLatArg = true; latOk = evalPyNumExpr(it->second, numVars, lat, &plot.isRandomized); }
+            else if (auto it2 = ca.kw.find("lat"); it2 != ca.kw.end()) { hasLatArg = true; latOk = evalPyNumExpr(it2->second, numVars, lat, &plot.isRandomized); }
+            else if (ca.pos.size() >= 4u) { hasLatArg = true; latOk = evalPyNumExpr(ca.pos[3], numVars, lat, &plot.isRandomized); }
+
+            if (auto it = ca.kw.find("longitude_deg"); it != ca.kw.end()) { hasLonArg = true; lonOk = evalPyNumExpr(it->second, numVars, lon, &plot.isRandomized); }
+            else if (auto it2 = ca.kw.find("lon"); it2 != ca.kw.end()) { hasLonArg = true; lonOk = evalPyNumExpr(it2->second, numVars, lon, &plot.isRandomized); }
+            else if (ca.pos.size() >= 5u) { hasLonArg = true; lonOk = evalPyNumExpr(ca.pos[4], numVars, lon, &plot.isRandomized); }
+
+            // If explicit lat/lon arguments were given as unresolved runtime variables (e.g. loop variables), defer to Pass D.
+            if ((hasLatArg && !latOk) || (hasLonArg && !lonOk)) continue;
+            if (std::abs(lat - plot.originLat) > 15.0 || std::abs(lon - plot.originLon) > 15.0) continue;
+
             const std::string sideLow = toLowerAscii(sideStr);
             int side = (sideLow == "red") ? 1 : 0;
             if (sideStr.empty() && toLowerAscii(cs).rfind("red", 0) == 0) side = 1;
@@ -2812,9 +3499,19 @@ const ScenarioHubGui::TacticalPreviewPlot& ScenarioHubGui::getOrBuildTacticalPlo
             double hdg = (side == 0) ? 90.0 : 270.0;
             double alt = 9000.0;
             double spd = 300.0;
-            extractKwNumber(call, "heading_deg", hdg);
-            extractKwNumber(call, "altitude_msl_m", alt);
-            extractKwNumber(call, "airspeed_ms", spd);
+            if (auto it = ca.kw.find("heading_deg"); it != ca.kw.end()) evalPyNumExpr(it->second, numVars, hdg, &plot.isRandomized);
+            else if (auto it2 = ca.kw.find("hdg_deg"); it2 != ca.kw.end()) evalPyNumExpr(it2->second, numVars, hdg, &plot.isRandomized);
+            else if (ca.pos.size() >= 7u) evalPyNumExpr(ca.pos[6], numVars, hdg, &plot.isRandomized);
+
+            if (auto it = ca.kw.find("altitude_msl_m"); it != ca.kw.end()) evalPyNumExpr(it->second, numVars, alt, &plot.isRandomized);
+            else if (auto it2 = ca.kw.find("alt_m"); it2 != ca.kw.end()) evalPyNumExpr(it2->second, numVars, alt, &plot.isRandomized);
+            else if (auto it3 = ca.kw.find("alt"); it3 != ca.kw.end()) evalPyNumExpr(it3->second, numVars, alt, &plot.isRandomized);
+            else if (ca.pos.size() >= 6u) evalPyNumExpr(ca.pos[5], numVars, alt, &plot.isRandomized);
+
+            if (auto it = ca.kw.find("airspeed_ms"); it != ca.kw.end()) evalPyNumExpr(it->second, numVars, spd, &plot.isRandomized);
+            else if (auto it2 = ca.kw.find("speed_ms"); it2 != ca.kw.end()) evalPyNumExpr(it2->second, numVars, spd, &plot.isRandomized);
+            else if (auto it3 = ca.kw.find("speed"); it3 != ca.kw.end()) evalPyNumExpr(it3->second, numVars, spd, &plot.isRandomized);
+            else if (ca.pos.size() >= 8u) evalPyNumExpr(ca.pos[7], numVars, spd, &plot.isRandomized);
 
             const auto [ek, nk] = toLocalKm(lat, lon);
             TacticalPreviewEntity ent{};
@@ -2825,26 +3522,26 @@ const ScenarioHubGui::TacticalPreviewPlot& ScenarioHubGui::getOrBuildTacticalPlo
             ent.eastKm = ek;
             ent.northKm = nk;
             ent.headingDeg = static_cast<float>(hdg);
-            ent.altM = static_cast<float>(alt);
-            ent.speedMs = static_cast<float>(spd);
+            ent.altM = (ent.kind == 6) ? 0.0f : static_cast<float>(alt);
+            ent.speedMs = (ent.kind == 6) ? 0.0f : static_cast<float>(spd);
             plot.entities.push_back(ent);
             if (ent.kind == 1) plot.hasDatalink = true;
         }
     }
 
-    // Pass D: Parameterized / randomized BVR, VLRAAM & WVR loop-spawned scenarios
+    // Pass D: Parameterized / loop-spawned lanes, dict entity specs, BVR/VLRAAM/WVR pools, and universal fallback
     if (plot.entities.empty()) {
         double sepMin = 0.0, sepMax = 0.0;
         auto parseRangePair = [&](const char* key) -> bool {
-            const std::size_t p = src.find(key);
+            const std::size_t p = cleanAll.find(key);
             if (p == std::string::npos) return false;
-            const std::size_t u = src.find("uniform(", p);
+            const std::size_t u = cleanAll.find("uniform(", p);
             if (u == std::string::npos || u > p + 48u) return false;
             double a = 0.0, b = 0.0;
-            if (!parseLeadingNumber(src, u + 8u, a)) return false;
-            const std::size_t comma = src.find(',', u + 8u);
+            if (!parseLeadingNumber(cleanAll, u + 8u, a)) return false;
+            const std::size_t comma = cleanAll.find(',', u + 8u);
             if (comma == std::string::npos || comma > u + 40u) return false;
-            if (!parseLeadingNumber(src, comma + 1u, b)) return false;
+            if (!parseLeadingNumber(cleanAll, comma + 1u, b)) return false;
             sepMin = std::min(a, b);
             sepMax = std::max(a, b);
             return sepMax > 0.1;
@@ -2856,24 +3553,188 @@ const ScenarioHubGui::TacticalPreviewPlot& ScenarioHubGui::getOrBuildTacticalPlo
             plot.sepMaxKm = static_cast<float>(sepMax);
         }
 
+        // Pass D1: Paired test-lane tuples containing 2 `jsbsim:`/`surface:` models (e.g. missile_* ranges)
+        {
+            std::size_t scan = 0u;
+            while (scan < cleanAll.size() && plot.entities.size() < 16u) {
+                const std::size_t lp = cleanAll.find('(', scan);
+                if (lp == std::string::npos) break;
+                std::size_t endP = 0u;
+                const std::string tup = extractCallBodyAt(cleanAll, lp + 1u, endP);
+                scan = endP;
+                // Only consider flat tuples (not function calls) containing >= 2 jsbsim:/surface: models
+                if (lp > 0u && isPyIdentChar(cleanAll[lp - 1u])) continue;
+                const std::vector<std::string> elems = splitPyTopLevelComma(tup);
+                if (elems.size() < 5u || elems.size() > 24u) continue;
+                std::vector<std::pair<std::size_t, std::string>> models;
+                for (std::size_t ei = 0u; ei < elems.size(); ++ei) {
+                    std::string sv;
+                    if (resolvePyStringExpr(elems[ei], strVars, sv)) {
+                        const std::string low = toLowerAscii(sv);
+                        if (low.rfind("jsbsim:", 0) == 0 || low.rfind("surface:", 0) == 0) {
+                            models.emplace_back(ei, sv);
+                        }
+                    }
+                }
+                if (models.size() == 2u) {
+                    // Collect numeric fields after the second model string: typically (rng_km, north_km, [alt], ...)
+                    std::vector<double> nums;
+                    for (std::size_t ei = models[1].first + 1u; ei < elems.size(); ++ei) {
+                        double nv = 0.0;
+                        if (evalPyNumExpr(elems[ei], numVars, nv, &plot.isRandomized)) {
+                            nums.push_back(nv);
+                        }
+                    }
+                    double rngKm = plot.isWvrMerge ? 3.5 : 80.0;
+                    double northKm = 0.0;
+                    double altM = plot.isWvrMerge ? 5200.0 : 10500.0;
+                    double shHdg = 90.0;
+                    double tgHdg = plot.isWvrMerge ? 90.0 : 270.0;
+                    if (!nums.empty() && nums[0] > 0.2 && nums[0] <= 350.0) rngKm = nums[0];
+                    if (nums.size() >= 2u && std::abs(nums[1]) <= 200.0) northKm = nums[1];
+                    for (std::size_t ni = 2u; ni < nums.size(); ++ni) {
+                        if (nums[ni] >= 1500.0 && nums[ni] <= 25000.0) { altM = nums[ni]; break; }
+                    }
+                    if (plot.isWvrMerge && nums.size() >= 4u && nums[2] >= 0.0 && nums[2] <= 360.0 && nums[3] >= 0.0 && nums[3] <= 360.0) {
+                        shHdg = nums[2];
+                        tgHdg = nums[3];
+                    }
+                    const float half = static_cast<float>(rngKm * 0.5);
+                    TacticalPreviewEntity sh{};
+                    sh.kind = classifyAirPreviewKind(models[0].second);
+                    sh.side = 0;
+                    sh.typeShort = prettyAircraftShortName(models[0].second);
+                    sh.label = sh.typeShort;
+                    sh.eastKm = -half;
+                    sh.northKm = static_cast<float>(northKm);
+                    sh.headingDeg = static_cast<float>(shHdg);
+                    sh.altM = static_cast<float>(altM);
+                    sh.speedMs = plot.isWvrMerge ? 260.0f : 340.0f;
+                    plot.entities.push_back(sh);
+
+                    TacticalPreviewEntity tg{};
+                    tg.kind = classifyAirPreviewKind(models[1].second);
+                    tg.side = 1;
+                    tg.typeShort = prettyAircraftShortName(models[1].second);
+                    tg.label = tg.typeShort;
+                    tg.eastKm = half;
+                    tg.northKm = static_cast<float>(northKm);
+                    tg.headingDeg = static_cast<float>(tgHdg);
+                    tg.altM = static_cast<float>(altM);
+                    tg.speedMs = plot.isWvrMerge ? 240.0f : 270.0f;
+                    plot.entities.push_back(tg);
+                }
+            }
+        }
+
+        // Pass D2: Dict-based entity specs `{ "callsign": ..., "type"/"aircraft_type"/"model": "jsbsim:...", ... }`
+        if (plot.entities.empty()) {
+            std::size_t scan = 0u;
+            while (scan < cleanAll.size() && plot.entities.size() < 16u) {
+                const std::size_t lb = cleanAll.find('{', scan);
+                if (lb == std::string::npos) break;
+                int depth = 1;
+                bool inStr = false;
+                char q = '\0';
+                std::size_t cur = lb + 1u;
+                while (cur < cleanAll.size() && depth > 0) {
+                    const char c = cleanAll[cur];
+                    if (inStr) {
+                        if (c == '\\' && cur + 1u < cleanAll.size()) { cur += 2u; continue; }
+                        if (c == q) inStr = false;
+                        ++cur;
+                        continue;
+                    }
+                    if (c == '"' || c == '\'') { inStr = true; q = c; ++cur; continue; }
+                    if (c == '{') ++depth;
+                    else if (c == '}') --depth;
+                    ++cur;
+                }
+                const std::string body = cleanAll.substr(lb + 1u, cur > lb + 1u ? (cur - lb - 2u) : 0u);
+                scan = cur;
+                if (body.find("jsbsim:") == std::string::npos && body.find("surface:") == std::string::npos) continue;
+                std::unordered_map<std::string, std::string> kv;
+                for (const std::string& entry : splitPyTopLevelComma(body)) {
+                    const std::size_t colon = entry.find(':');
+                    if (colon == std::string::npos) continue;
+                    std::string k;
+                    if (!resolvePyStringExpr(entry.substr(0u, colon), strVars, k)) continue;
+                    kv[toLowerAscii(k)] = trimAsciiCopy(std::string_view(entry).substr(colon + 1u));
+                }
+                std::string model, cs, sideStr;
+                for (const char* mk : {"aircraft_type", "type", "model"}) {
+                    if (auto it = kv.find(mk); it != kv.end() && resolvePyStringExpr(it->second, strVars, model)) break;
+                }
+                if (model.empty()) continue;
+                for (const char* ck : {"callsign", "name", "id"}) {
+                    if (auto it = kv.find(ck); it != kv.end() && resolvePyStringExpr(it->second, strVars, cs)) break;
+                }
+                if (auto it = kv.find("side"); it != kv.end()) resolvePyStringExpr(it->second, strVars, sideStr);
+                const std::string sideLow = toLowerAscii(sideStr);
+                int side = (sideLow == "red") ? 1 : 0;
+                if (sideStr.empty() && toLowerAscii(cs).rfind("red", 0) == 0) side = 1;
+
+                double lat = plot.originLat, lon = plot.originLon, alt = 9000.0, hdg = (side == 0 ? 90.0 : 270.0), spd = 300.0;
+                bool hasLL = false;
+                if (auto it = kv.find("latitude_deg"); it != kv.end()) hasLL = evalPyNumExpr(it->second, numVars, lat, &plot.isRandomized);
+                else if (auto it2 = kv.find("lat"); it2 != kv.end()) hasLL = evalPyNumExpr(it2->second, numVars, lat, &plot.isRandomized);
+                bool hasLon = false;
+                if (auto it = kv.find("longitude_deg"); it != kv.end()) hasLon = evalPyNumExpr(it->second, numVars, lon, &plot.isRandomized);
+                else if (auto it2 = kv.find("lon"); it2 != kv.end()) hasLon = evalPyNumExpr(it2->second, numVars, lon, &plot.isRandomized);
+
+                float ek = 0.0f, nk = 0.0f;
+                if (hasLL && hasLon && std::abs(lat - plot.originLat) <= 15.0 && std::abs(lon - plot.originLon) <= 15.0) {
+                    std::tie(ek, nk) = toLocalKm(lat, lon);
+                } else {
+                    double nVal = 0.0, eVal = 0.0;
+                    bool gotNE = false;
+                    if (auto it = kv.find("east_km"); it != kv.end() && evalPyNumExpr(it->second, numVars, eVal, &plot.isRandomized)) { ek = static_cast<float>(eVal); gotNE = true; }
+                    else if (auto it2 = kv.find("east_m"); it2 != kv.end() && evalPyNumExpr(it2->second, numVars, eVal, &plot.isRandomized)) { ek = static_cast<float>(eVal * 0.001); gotNE = true; }
+                    if (auto it = kv.find("north_km"); it != kv.end() && evalPyNumExpr(it->second, numVars, nVal, &plot.isRandomized)) { nk = static_cast<float>(nVal); gotNE = true; }
+                    else if (auto it2 = kv.find("north_m"); it2 != kv.end() && evalPyNumExpr(it2->second, numVars, nVal, &plot.isRandomized)) { nk = static_cast<float>(nVal * 0.001); gotNE = true; }
+                    if (!gotNE) {
+                        ek = (side == 0) ? -35.0f : 35.0f;
+                        nk = static_cast<float>(plot.entities.size()) * 4.0f - 4.0f;
+                    }
+                }
+                if (auto it = kv.find("altitude_msl_m"); it != kv.end()) evalPyNumExpr(it->second, numVars, alt, &plot.isRandomized);
+                else if (auto it2 = kv.find("alt_m"); it2 != kv.end()) evalPyNumExpr(it2->second, numVars, alt, &plot.isRandomized);
+                if (auto it = kv.find("heading_deg"); it != kv.end()) evalPyNumExpr(it->second, numVars, hdg, &plot.isRandomized);
+                if (auto it = kv.find("airspeed_ms"); it != kv.end()) evalPyNumExpr(it->second, numVars, spd, &plot.isRandomized);
+                else if (auto it2 = kv.find("speed_ms"); it2 != kv.end()) evalPyNumExpr(it2->second, numVars, spd, &plot.isRandomized);
+
+                TacticalPreviewEntity ent{};
+                ent.kind = classifyAirPreviewKind(model);
+                ent.side = side;
+                ent.typeShort = prettyAircraftShortName(model);
+                ent.label = ent.typeShort;
+                ent.eastKm = ek;
+                ent.northKm = nk;
+                ent.headingDeg = static_cast<float>(hdg);
+                ent.altM = (ent.kind == 6) ? 0.0f : static_cast<float>(alt);
+                ent.speedMs = (ent.kind == 6) ? 0.0f : static_cast<float>(spd);
+                plot.entities.push_back(ent);
+            }
+        }
+
         const std::string idLow = toLowerAscii(item.id);
         const bool isVlraam = (idLow.find("vlraam") != std::string::npos || idLow.find("hvaa") != std::string::npos);
 
         // Helper: scan quoted "jsbsim:<type>" tokens inside a named Python list section
         auto extractTypesInList = [&](const char* listName) -> std::vector<std::string> {
             std::vector<std::string> out;
-            const std::size_t start = src.find(listName);
+            const std::size_t start = cleanAll.find(listName);
             if (start == std::string::npos) return out;
-            const std::size_t openBr = src.find('[', start);
+            const std::size_t openBr = cleanAll.find('[', start);
             if (openBr == std::string::npos || openBr > start + 80u) return out;
             int depth = 1;
             std::size_t cur = openBr + 1u;
-            while (cur < src.size() && depth > 0) {
-                if (src[cur] == '[') ++depth;
-                else if (src[cur] == ']') --depth;
+            while (cur < cleanAll.size() && depth > 0) {
+                if (cleanAll[cur] == '[') ++depth;
+                else if (cleanAll[cur] == ']') --depth;
                 ++cur;
             }
-            const std::string body = src.substr(openBr, cur - openBr);
+            const std::string body = cleanAll.substr(openBr, cur - openBr);
             std::size_t p = 0u;
             while ((p = body.find("jsbsim:", p)) != std::string::npos) {
                 std::size_t e = p + 7u;
@@ -2896,7 +3757,7 @@ const ScenarioHubGui::TacticalPreviewPlot& ScenarioHubGui::getOrBuildTacticalPlo
             return out;
         };
 
-        if (isVlraam) {
+        if (plot.entities.empty() && isVlraam) {
             plot.hasDatalink = true;
             plot.isRandomized = true;
             const float sep = hasSepRange ? static_cast<float>(0.5 * (sepMin + sepMax)) : 155.0f;
@@ -2922,17 +3783,105 @@ const ScenarioHubGui::TacticalPreviewPlot& ScenarioHubGui::getOrBuildTacticalPlo
                 hunt.headingDeg = 270.0f; hunt.altM = 14500.0f; hunt.speedMs = 480.0f;
                 plot.entities.push_back(hunt);
             }
-        } else {
+        } else if (plot.entities.empty()) {
             auto bTypes = extractTypesInList("blue_defs");
             auto rTypes = extractTypesInList("red_defs");
             if (bTypes.empty()) bTypes = extractTypesInList("blue_specs");
             if (rTypes.empty()) rTypes = extractTypesInList("red_specs");
             if (bTypes.empty()) bTypes = extractTypesInList("_BLUE_POOL");
             if (rTypes.empty()) rTypes = extractTypesInList("_RED_POOL");
+
+            // Pass D4: Universal fallback for arbitrary user-created Python scripts that dynamically compute
+            // positions or wrap `sim.add_aircraft(...)` in helper functions/modules.
+            if (bTypes.empty() && rTypes.empty()) {
+                struct FoundModel { std::string model; int side; std::size_t pos; };
+                std::vector<FoundModel> found;
+                auto inferSideNear = [&](std::size_t at) -> int {
+                    const std::size_t lo = (at > 140u) ? (at - 140u) : 0u;
+                    const std::size_t hi = std::min(cleanAll.size(), at + 180u);
+                    const std::string ctx = toLowerAscii(cleanAll.substr(lo, hi - lo));
+                    if (ctx.find("side=\"red\"") != std::string::npos || ctx.find("side='red'") != std::string::npos ||
+                        ctx.find("side = \"red\"") != std::string::npos || ctx.find("side = 'red'") != std::string::npos) return 1;
+                    if (ctx.find("side=\"blue\"") != std::string::npos || ctx.find("side='blue'") != std::string::npos ||
+                        ctx.find("side = \"blue\"") != std::string::npos || ctx.find("side = 'blue'") != std::string::npos) return 0;
+                    if (ctx.find("\"red-") != std::string::npos || ctx.find("'red-") != std::string::npos ||
+                        ctx.find("\"red_") != std::string::npos || ctx.find("'red_") != std::string::npos ||
+                        ctx.find("red_side") != std::string::npos || ctx.find("hostile") != std::string::npos) return 1;
+                    if (ctx.find("\"blue-") != std::string::npos || ctx.find("'blue-") != std::string::npos ||
+                        ctx.find("\"blue_") != std::string::npos || ctx.find("'blue_") != std::string::npos ||
+                        ctx.find("blue_side") != std::string::npos) return 0;
+                    return -1;
+                };
+                for (const char* prefix : {"jsbsim:", "surface:"}) {
+                    const std::size_t plen = std::strlen(prefix);
+                    std::size_t p = 0u;
+                    while ((p = cleanAll.find(prefix, p)) != std::string::npos && found.size() < 12u) {
+                        std::size_t e = p + plen;
+                        while (e < cleanAll.size() && (std::isalnum(static_cast<unsigned char>(cleanAll[e])) || cleanAll[e] == '_' || cleanAll[e] == '-')) ++e;
+                        if (e > p + plen) {
+                            const std::string tok = cleanAll.substr(p, e - p);
+                            if (isKnownAirModelSlug(tok)) {
+                                found.push_back({tok, inferSideNear(p), p});
+                            }
+                        }
+                        p = e;
+                    }
+                }
+                // Also inspect bare aircraft model literals inside `add_aircraft(...)` calls (e.g. `aircraft_type="j20a"`)
+                if (found.empty()) {
+                    std::size_t p = 0u;
+                    while ((p = cleanAll.find("add_aircraft(", p)) != std::string::npos && found.size() < 12u) {
+                        if (p >= 4u && cleanAll.compare(p - 4u, 4u, "def ") == 0) { p += 13u; continue; }
+                        std::size_t nextP = 0u;
+                        const std::string call = extractCallBodyAt(cleanAll, p + std::strlen("add_aircraft("), nextP);
+                        const ParsedCallArgs ca = parsePyCallArgs(call);
+                        std::string model, sideStr;
+                        for (const char* mk : {"aircraft_type", "type", "model"}) {
+                            if (auto it = ca.kw.find(mk); it != ca.kw.end() && resolvePyStringExpr(it->second, strVars, model)) break;
+                        }
+                        if (model.empty() && ca.pos.size() >= 2u) resolvePyStringExpr(ca.pos[1], strVars, model);
+                        if (!model.empty() && isKnownAirModelSlug(model)) {
+                            if (auto it = ca.kw.find("side"); it != ca.kw.end()) resolvePyStringExpr(it->second, strVars, sideStr);
+                            int s = (toLowerAscii(sideStr) == "red") ? 1 : ((toLowerAscii(sideStr) == "blue") ? 0 : inferSideNear(p));
+                            found.push_back({model, s, p});
+                        }
+                        p = nextP;
+                    }
+                }
+                std::sort(found.begin(), found.end(), [](const FoundModel& a, const FoundModel& b) { return a.pos < b.pos; });
+                for (std::size_t fi = 0u; fi < found.size(); ++fi) {
+                    int s = found[fi].side;
+                    if (s < 0) {
+                        // Infer side for classic red-vs-blue opposition when not tagged explicitly
+                        const std::string low = toLowerAscii(found[fi].model);
+                        if (low.find("j20") != std::string::npos || low.find("j10") != std::string::npos ||
+                            low.find("su57") != std::string::npos || low.find("su27") != std::string::npos ||
+                            low.find("mig29") != std::string::npos || low.find("s400") != std::string::npos ||
+                            low.find("h6k") != std::string::npos) {
+                            s = 1;
+                        } else if (found.size() == 2u && fi == 1u && bTypes.size() == 1u && rTypes.empty()) {
+                            s = 1;
+                        } else {
+                            s = 0;
+                        }
+                    }
+                    if (s == 1) rTypes.push_back(found[fi].model);
+                    else bTypes.push_back(found[fi].model);
+                }
+            }
+
             if (!bTypes.empty() || !rTypes.empty()) {
+                double sepFromVar = 0.0;
+                for (const char* sk : {"SEP_KM", "sep_km", "RANGE_KM", "range_km", "INITIAL_RANGE_KM", "DIST_KM", "DISTANCE_KM"}) {
+                    if (auto it = numVars.find(sk); it != numVars.end() && it->second > 0.5 && it->second < 400.0) {
+                        sepFromVar = it->second;
+                        break;
+                    }
+                }
                 const float sep = hasSepRange
                     ? static_cast<float>(0.5 * (sepMin + sepMax))
-                    : (plot.isWvrMerge ? 4.4f : 72.0f);
+                    : (sepFromVar > 0.5 ? static_cast<float>(sepFromVar)
+                                        : (plot.isWvrMerge ? 4.4f : 72.0f));
                 const float half = sep * 0.5f;
                 const float latUnit = plot.isWvrMerge ? 0.65f : std::clamp(sep * 0.11f, 4.0f, 12.0f);
                 const float stagUnit = plot.isWvrMerge ? 0.35f : std::clamp(sep * 0.05f, 1.5f, 5.5f);
@@ -2946,10 +3895,10 @@ const ScenarioHubGui::TacticalPreviewPlot& ScenarioHubGui::getOrBuildTacticalPlo
                     e.typeShort = prettyAircraftShortName(bTypes[i]);
                     e.label = e.typeShort;
                     e.eastKm = -half + stagPattern[i] * stagUnit;
-                    e.northKm = latPattern[i] * latUnit;
+                    e.northKm = (bTypes.size() == 1u) ? 0.0f : (latPattern[i] * latUnit);
                     e.headingDeg = 90.0f;
-                    e.altM = plot.isWvrMerge ? 4800.0f : 10200.0f;
-                    e.speedMs = plot.isWvrMerge ? 240.0f : 330.0f;
+                    e.altM = (e.kind == 6) ? 0.0f : (plot.isWvrMerge ? 4800.0f : 10200.0f);
+                    e.speedMs = (e.kind == 6) ? 0.0f : (plot.isWvrMerge ? 240.0f : 330.0f);
                     plot.entities.push_back(e);
                 }
                 for (std::size_t i = 0; i < rTypes.size() && i < 4u; ++i) {
@@ -2959,10 +3908,10 @@ const ScenarioHubGui::TacticalPreviewPlot& ScenarioHubGui::getOrBuildTacticalPlo
                     e.typeShort = prettyAircraftShortName(rTypes[i]);
                     e.label = e.typeShort;
                     e.eastKm = half - stagPattern[i] * stagUnit;
-                    e.northKm = latPattern[i] * latUnit;
+                    e.northKm = (rTypes.size() == 1u) ? 0.0f : (latPattern[i] * latUnit);
                     e.headingDeg = 270.0f;
-                    e.altM = plot.isWvrMerge ? 4800.0f : 10200.0f;
-                    e.speedMs = plot.isWvrMerge ? 240.0f : 330.0f;
+                    e.altM = (e.kind == 6) ? 0.0f : (plot.isWvrMerge ? 4800.0f : 10200.0f);
+                    e.speedMs = (e.kind == 6) ? 0.0f : (plot.isWvrMerge ? 240.0f : 330.0f);
                     plot.entities.push_back(e);
                 }
             }
@@ -7461,6 +8410,9 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                 sp.y -= std::cos(rad) * drift;
                                 if (e.side == 0) { blueCent.x += sp.x; blueCent.y += sp.y; ++blueCentN; }
                                 else if (e.side == 1) { redCent.x += sp.x; redCent.y += sp.y; ++redCentN; }
+                            } else if (e.kind == 6) {
+                                if (e.side == 0) { blueCent.x += sp.x; blueCent.y += sp.y; ++blueCentN; }
+                                else if (e.side == 1) { redCent.x += sp.x; redCent.y += sp.y; ++redCentN; }
                             }
                             entScreenPos[ei] = sp;
                         }
@@ -7548,6 +8500,13 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                 drawDashedLine(idl, ImVec2(sp.x - fx * 105.0f * s, sp.y - fy * 105.0f * s),
                                                ImVec2(sp.x + fx * 75.0f * s, sp.y + fy * 75.0f * s),
                                                colour(47, 179, 121, 90), 1.0f, 5.0f * s, 5.0f * s);
+                            } else if (e.kind == 6) {
+                                const float samR = std::clamp(pH * 0.30f, 36.0f * s, 96.0f * s);
+                                const ImU32 sRing = (e.side == 1) ? colour(240, 78, 84, 72) : colour(56, 182, 255, 72);
+                                drawDashedCircle(idl, sp, samR, sRing, 1.0f, 32);
+                                const float ang = std::fmod(nowT * 0.72f + static_cast<float>(ei) * 1.1f, 6.2831853f);
+                                idl->AddLine(sp, ImVec2(sp.x + std::cos(ang) * samR, sp.y + std::sin(ang) * samR),
+                                             (e.side == 1) ? colour(240, 78, 84, 130) : colour(96, 198, 255, 130), 1.05f);
                             }
                         }
 
@@ -7650,6 +8609,10 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                 const ImU32 cCol = (e.side == 1) ? colHostileRed : colFriendBlue;
                                 const float deckPx = std::clamp(e.lengthKm * pxPerKm, 30.0f * s, 58.0f * s);
                                 drawTacticalCarrierUnit(idl, sp, e.headingDeg, deckPx, cCol, nowT, s);
+                                tryPlaceDataBlock(sp, e.label, (e.side == 1) ? colour(252, 152, 158, 255) : colour(156, 214, 255, 255), e.side);
+                            } else if (e.kind == 6) {
+                                const ImU32 sCol = (e.side == 1) ? colHostileRed : colFriendBlue;
+                                drawMil2525SamUnit(idl, sp, 8.6f * s, e.side, sCol, s);
                                 tryPlaceDataBlock(sp, e.label, (e.side == 1) ? colour(252, 152, 158, 255) : colour(156, 214, 255, 255), e.side);
                             }
                         }
