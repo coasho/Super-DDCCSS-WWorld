@@ -91,6 +91,7 @@ private:
         double omegaRadS = 0.8;
         double amplitudeM = 0.0;
         double phaseRad = 0.0;
+        double runningPhaseRad = 0.0;
         double dirRad = 0.0;
     };
     struct Entry {

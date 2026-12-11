@@ -142,10 +142,12 @@ double slantDensityRatio(double h1M, double h2M, const sim::EnvironmentState& en
 }
 
 // Marshall-Palmer nonlinear rain extinction (km^-1): beta_rain = 0.25 * R^0.63,
-// where normalized precipitation in [0, 1] maps to rain rate R in [0, 35] mm/h.
+// using the repo-wide rain-rate mapping R = 50 * precip^1.6 (mm/h) consistent with
+// World.cpp, WeatherRadar, GroundMapRadar, and SarRadar.
 double rainExtinctionKm(double precip01) noexcept {
     if (!(precip01 > 0.0)) return 0.0;
-    const double rainRateMmH = 35.0 * std::clamp(precip01, 0.0, 1.0);
+    const double p = std::clamp(precip01, 0.0, 1.0);
+    const double rainRateMmH = 50.0 * std::pow(p, 1.6);
     return 0.25 * std::pow(rainRateMmH, 0.63);
 }
 

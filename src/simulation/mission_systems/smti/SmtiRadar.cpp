@@ -4,6 +4,7 @@
 #include "simulation/mission_systems/radar/Radar.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -97,12 +98,21 @@ public:
         }
         contacts_.clear();
 
-        // Evaluate in-band RF noise jamming density J0 against SMTI receiver
+        // Precompute incident in-band RF noise jammer PSD (at 0 dBi receive gain) once per scan so each
+        // target receives directional Gaussian mainlobe strobe vs -8 dBi sidelobe coupling (Skolnik / Richards).
         const double lambda = kLight / std::max(frequencyHz_, 1.0);
         const double rxBwHz = std::max(1.0 / std::max(dwellS_, 1e-4), 0.5 * kLight / std::max(rangeResM_, 1.0));
         const double n0 = kBoltzmannT0 * std::pow(10.0, noiseFigureDb_ / 10.0);
-        double totalJ0 = 0.0;
+        struct JammerSource {
+            double azRad = 0.0;
+            double elRad = 0.0;
+            double basePsdWHz = 0.0;
+            bool inSector = false;
+        };
+        std::array<JammerSource, 64> jammers{};
+        std::size_t jammerCount = 0;
         for (const Emission& e : scene.emissions()) {
+            if (jammerCount >= jammers.size()) break;
             if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
                 e.state->crashed || e.state->diverged ||
                 e.deceptionMode != EaDeceptionModeV1::Noise) continue;
@@ -114,14 +124,42 @@ public:
             double jBody[3], jAz = 0.0, jEl = 0.0;
             geom::toBody(own, jLos, jBody);
             geom::angles(jBody, jAz, jEl);
-            const double rxGainDbi = geom::within(jAz, jEl, azCentreRad_, azHalfRad_, elCentreRad_, elHalfRad_)
-                                         ? (peakGainDbi_ - 8.0)
-                                         : -8.0;
             const double txGainDbi = e.gainTowardsDbi(own.positionEcef);
             const double lossDb = scene.pathLossDb(e.entity, frequencyHz_);
-            totalJ0 += ea::receivedJammerDensityWHz(e.powerW, txGainDbi, rxGainDbi, lossDb, e.bandwidthHz, overlap);
+            const double basePsd = ea::receivedJammerDensityWHz(e.powerW, txGainDbi, 0.0, lossDb, e.bandwidthHz, overlap);
+            if (!(basePsd > 0.0)) continue;
+            jammers[jammerCount++] = {
+                jAz, jEl, basePsd,
+                geom::within(jAz, jEl, azCentreRad_, azHalfRad_, elCentreRad_, elHalfRad_)};
         }
-        lastJamDegDb_ = (totalJ0 > 0.0) ? (10.0 * std::log10(1.0 + totalJ0 / n0)) : 0.0;
+
+        const double bw = std::max(beamwidthRad_, 0.2 * kDeg);
+        auto evaluateDirectionalJamJ0 = [&](double beamAz, double beamEl) noexcept {
+            double j0 = 0.0;
+            for (std::size_t ji = 0; ji < jammerCount; ++ji) {
+                const auto& jm = jammers[ji];
+                const double dAz = std::remainder(jm.azRad - beamAz, 2.0 * kPi) * std::cos(beamEl);
+                const double dEl = jm.elRad - beamEl;
+                const double angSep = std::hypot(dAz, dEl);
+                // Pencil-beam Gaussian mainlobe (-12*(theta/theta_3dB)^2 dB) floored at -8 dBi sidelobe level
+                const double rxGainDbi = std::max(-8.0, peakGainDbi_ - 12.0 * (angSep / bw) * (angSep / bw));
+                j0 += jm.basePsdWHz * std::pow(10.0, rxGainDbi / 10.0);
+            }
+            return j0;
+        };
+
+        double peakJamJ0 = 0.0;
+        if (jammerCount > 0) {
+            constexpr double kSidelobeLin = 0.15848931924611134; // 10^(-8 / 10)
+            double sidelobeSum = 0.0;
+            for (std::size_t ji = 0; ji < jammerCount; ++ji) {
+                sidelobeSum += jammers[ji].basePsdWHz * kSidelobeLin;
+                if (jammers[ji].inSector) {
+                    peakJamJ0 = std::max(peakJamJ0, evaluateDirectionalJamJ0(jammers[ji].azRad, jammers[ji].elRad));
+                }
+            }
+            peakJamJ0 = std::max(peakJamJ0, sidelobeSum);
+        }
 
         const auto& env = scene.environment();
         const double gLin = std::pow(10.0, peakGainDbi_ / 10.0);
@@ -181,7 +219,9 @@ public:
             const double clutterEnergyJ = (powerW_ * gLin * gLin * (4.0 * kPi * clutterSigmaM2 / (lambda * lambda)) * dwellS_) /
                                           (lossOneWayLin * lossOneWayLin * sysLossLin * mtiCancelLin);
 
-            const double totalNoiseJ = n0 + totalJ0 + clutterEnergyJ;
+            const double targetJ0 = (jammerCount > 0) ? evaluateDirectionalJamJ0(az, el) : 0.0;
+            peakJamJ0 = std::max(peakJamJ0, targetJ0);
+            const double totalNoiseJ = n0 + targetJ0 + clutterEnergyJ;
             const double sinrLin = sigEnergyJ / std::max(totalNoiseJ, 1e-35);
             const double pd = radar::probabilityOfDetection(sinrLin, kPfa, radar::fluctuationOf(fluct));
             if (rng.uniform() >= pd) continue;
@@ -231,6 +271,7 @@ public:
             c.truth = ids[k];
             contacts_.push_back(c);
         }
+        lastJamDegDb_ = (peakJamJ0 > 0.0) ? (10.0 * std::log10(1.0 + peakJamJ0 / n0)) : 0.0;
     }
 
     void idle(double now) override { stop(now); }

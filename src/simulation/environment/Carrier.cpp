@@ -156,6 +156,7 @@ void CarrierFleet::initWaveComponents(Entry& e) noexcept {
     const double scale = totalVar > 1e-12 ? std::sqrt(targetVar / totalVar) : 0.0;
     for (std::size_t i = 0; i < kN; ++i) {
         e.waves[i].amplitudeM = scale * std::sqrt(2.0 * sVals[i] * dw);
+        e.waves[i].runningPhaseRad = e.waves[i].phaseRad;
     }
 }
 
@@ -296,6 +297,18 @@ void CarrierFleet::stepEntryHydrodynamics(Entry& e, double dt, const EnvState& e
         const double nStep = (e.surgeVelMs * std::cos(e.meanHeadingRad) - e.swayVelMs * std::sin(e.meanHeadingRad)) * h;
         const double eStep = (e.surgeVelMs * std::sin(e.meanHeadingRad) + e.swayVelMs * std::cos(e.meanHeadingRad)) * h;
         geo::offsetLatLon(e.meanLatRad, e.meanLonRad, nStep, eStep, e.meanLatRad, e.meanLonRad);
+
+        // Incremental Fossen state-space wave-encounter phase integration (dtheta_i/dt = omega_e,i(t)):
+        // prevents multi-radian deck phase jumps during ship turns/speed changes and handles
+        // following-seas wave overtaking (signed omega_e crossing zero when U*|cos(rel)| > g/omega).
+        if (e.effectiveSeaState > 0 && hs > 0.0) {
+            for (WaveComponent& w : e.waves) {
+                if (!(w.amplitudeM > 0.0)) continue;
+                const double k = (w.omegaRadS * w.omegaRadS) / kG;
+                const double omegaESigned = w.omegaRadS + k * e.surgeVelMs * std::cos(wrapPi(w.dirRad - e.meanHeadingRad));
+                w.runningPhaseRad = wrapTwoPi(w.runningPhaseRad + omegaESigned * h);
+            }
+        }
     }
 }
 
@@ -335,19 +348,23 @@ void CarrierFleet::evaluateStateAt(Entry& e, double simTimeS, const EnvState& en
             const double relAngle = wrapPi(w.dirRad - e.meanHeadingRad);
             const double cosRel = std::cos(relAngle);
             const double sinRel = std::sin(relAngle);
-            const double omegaE = std::max(0.15, w.omegaRadS + k * e.surgeVelMs * cosRel);
-            const double theta = omegaE * simTimeS + w.phaseRad;
+            // Signed deep-water Doppler encounter frequency (Fossen Eq. 8.51; dirRad = meteorological FROM):
+            // positive in head/beam/slow following seas, crossing zero and turning negative when the carrier
+            // outruns short following waves (U*|cos(rel)| > g/omega). RAO resonance uses |omega_e|.
+            const double omegaESigned = w.omegaRadS + k * e.surgeVelMs * cosRel;
+            const double omegaEMag = std::max(0.05, std::abs(omegaESigned));
+            const double theta = w.runningPhaseRad;
             const double sT = std::sin(theta);
             const double cT = std::cos(theta);
 
             const double kL = k * L * 0.16;
             const double kB = k * B * 0.22;
             const double heaveRao = 0.42 / (1.0 + 0.14 * kL * kL);
-            const double pitchDen = std::hypot(1.0 - (omegaE / pitchNatOmega) * (omegaE / pitchNatOmega),
-                                               0.55 * (omegaE / pitchNatOmega));
+            const double pitchDen = std::hypot(1.0 - (omegaEMag / pitchNatOmega) * (omegaEMag / pitchNatOmega),
+                                               0.55 * (omegaEMag / pitchNatOmega));
             const double pitchRao = (0.24 * std::abs(cosRel) + 0.08) / (pitchDen * (1.0 + 0.08 * kL * kL));
-            const double rollDen = std::hypot(1.0 - (omegaE / rollNatOmega) * (omegaE / rollNatOmega),
-                                              0.42 * (omegaE / rollNatOmega));
+            const double rollDen = std::hypot(1.0 - (omegaEMag / rollNatOmega) * (omegaEMag / rollNatOmega),
+                                              0.42 * (omegaEMag / rollNatOmega));
             const double rollRao = (0.38 * std::abs(sinRel) + 0.14) / (rollDen * (1.0 + 0.12 * kB * kB));
 
             const double waveSlope = k * w.amplitudeM;
@@ -359,22 +376,22 @@ void CarrierFleet::evaluateStateAt(Entry& e, double simTimeS, const EnvState& en
             const double yawAmp = 0.10 * waveSlope * sinRel * cosRel;
 
             wHeaveDown += -hAmp * sT;
-            dWHeaveDown += -hAmp * omegaE * cT;
+            dWHeaveDown += -hAmp * omegaESigned * cT;
 
             wPitch += pAmp * cT;
-            dWPitch += -pAmp * omegaE * sT;
+            dWPitch += -pAmp * omegaESigned * sT;
 
             wRoll += rAmp * std::sin(theta + 0.55);
-            dWRoll += rAmp * omegaE * std::cos(theta + 0.55);
+            dWRoll += rAmp * omegaESigned * std::cos(theta + 0.55);
 
             wSurge += surgeAmp * cT;
-            dWSurge += -surgeAmp * omegaE * sT;
+            dWSurge += -surgeAmp * omegaESigned * sT;
 
             wSway += swayAmp * std::sin(theta + 0.4);
-            dWSway += swayAmp * omegaE * std::cos(theta + 0.4);
+            dWSway += swayAmp * omegaESigned * std::cos(theta + 0.4);
 
             wYawOff += yawAmp * cT;
-            dWYawOff += -yawAmp * omegaE * sT;
+            dWYawOff += -yawAmp * omegaESigned * sT;
         }
     }
 

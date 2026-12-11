@@ -10,10 +10,12 @@
 #include "foundation/core/Units.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <limits>
 #include <set>
 #include <string>
+#include <string_view>
 
 namespace fsim::session {
 
@@ -199,6 +201,38 @@ void buildExtremityProbes(const ms::damage::Airframe* frame, const AirframeScale
     addFallback(AirframeExtremityKind::Nose, 0.45 * scale.lengthM, 0.0, 0.55 * scale.wreckHalfM[2]);
 }
 
+// Factual main-gear tire inflation pressure (psi) per aircraft class for NASA TN D-2056 (Horne & Dreher)
+// / FAA AC 91-79B dynamic hydroplaning onset V_p = C * sqrt(p_psi) kt (C = 9.0 rolling, 7.7 non-rotating).
+double resolveTirePressurePsi(std::string_view aircraftRaw, double massKg, double nLimitPos) noexcept {
+    const std::size_t colon = aircraftRaw.rfind(':');
+    if (colon != std::string_view::npos) aircraftRaw = aircraftRaw.substr(colon + 1);
+    std::string id;
+    id.reserve(aircraftRaw.size());
+    for (char ch : aircraftRaw) {
+        if (std::isalnum(static_cast<unsigned char>(ch))) {
+            id.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+        }
+    }
+    if (id == "fa18c" || id == "ea18g") return 320.0;
+    if (id == "f15c" || id == "f16c" || id == "f22a" || id == "f35a" ||
+        id == "typhoon" || id == "rafale" || id == "gripen" || id == "mirage2000" ||
+        id == "j10a" || id == "j20a") return 310.0;
+    if (id == "a10c" || id == "su25" || id == "su27s" || id == "mig29a" || id == "su57") return 155.0;
+    if (id == "b52h" || id == "kc135r" || id == "kc46a" || id == "e3g" ||
+        id == "e7a" || id == "rc135w" || id == "h6k") return 195.0;
+    if (id == "c17a") return 142.0;
+    if (id == "c130j" || id == "ec130h") return 105.0;
+    if (id == "c172") return 38.0;
+    if (id == "skua") return 35.0;
+    if (id == "rq4b") return 130.0;
+    if (id == "u2s") return 115.0;
+    if (id == "uh60") return 140.0;
+    if (massKg < 2500.0) return 40.0;
+    if (massKg > 30000.0) return 185.0;
+    if (nLimitPos >= 6.0) return 260.0;
+    return 120.0;
+}
+
 } // namespace
 
 const VehicleGroundContactState* World::groundContactState(std::uint32_t id) const noexcept {
@@ -208,7 +242,7 @@ const VehicleGroundContactState* World::groundContactState(std::uint32_t id) con
 
 void World::stepGroundContacts(double dt) {
     if (!(dt > 0.0) || !std::isfinite(dt)) return;
-    const double tAmbK = std::clamp(environment_.temperatureSeaLevelK, 220.0, 330.0);
+    const double tAmbSlK = std::clamp(environment_.temperatureSeaLevelK, 220.0, 330.0);
     const double envWetness = std::clamp(environment_.precipitation, 0.0, 1.0);
 
     for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size() && s < stepStates_.size(); ++s) {
@@ -217,6 +251,10 @@ void World::stepGroundContacts(double dt) {
         const sim::VehicleState& before = stepStates_[s];
         const sim::VehicleState& after = afterStates_[s];
         if (before.crashed || after.crashed || after.diverged) continue;
+
+        // Local field-elevation ambient air temperature via ICAO ISA tropospheric lapse rate (-6.5 K/km).
+        const double altTropM = std::clamp(std::isfinite(after.altitudeMslM) ? after.altitudeMslM : 0.0, 0.0, 11000.0);
+        const double tAmbK = std::clamp(tAmbSlK - 0.0065 * altTropM, 216.65, 330.0);
 
         auto& model = pool_->vehicle(s);
         auto& gc = e->groundContact;
@@ -296,6 +334,7 @@ void World::stepGroundContacts(double dt) {
                 cache.gearDesignSinkMs = 3.2;
                 cache.gearCollapseSinkMs = 7.8;
             }
+            cache.tirePressurePsi = resolveTirePressurePsi(e->info.aircraft, massKg, nLimitPos);
             cache.extremityCrushM = std::clamp(0.28 * scale.wreckHalfM[2], 0.35, 0.75);
             buildExtremityProbes(frame, scale, cache.probes);
             cache.bound = true;
@@ -591,8 +630,12 @@ void World::stepGroundContacts(double dt) {
             double rollScale = 1.0;
             double wetFactor = 1.0;
             if (surfW == ContactSurfaceKind::CarrierDeck) {
-                // CarrierFleet frictionScale already incorporates wet vs dry non-skid deck friction.
+                // CarrierFleet frictionScale already incorporates wet vs dry deck when wheelDeck[i].wet is set;
+                // apply envWetness degradation only when the deck sample itself did not already report wet.
                 surfaceFricScale = deckFricScale;
+                if (!(onDeckW && wheelDeck[static_cast<std::size_t>(i)].wet) && envWetness > 0.0) {
+                    wetFactor = 1.0 - 0.42 * envWetness;
+                }
             } else {
                 if (surfW == ContactSurfaceKind::UnpavedSoil) {
                     surfaceFricScale = 0.65;
@@ -606,9 +649,20 @@ void World::stepGroundContacts(double dt) {
                 }
                 if (wetnessW > 0.0) {
                     wetFactor = 1.0 - 0.42 * wetnessW;
-                    // NASA TN D-2056 (Horne & Dreher) dynamic hydroplaning onset above ~70 kt on wet runways
-                    if (wetnessW > 0.25 && vGround > 35.0) {
-                        const double hydroSpeed01 = std::clamp((vGround - 35.0) / 40.0, 0.0, 1.0);
+                    // NASA TN D-2056 (Horne & Dreher 1963) / FAA AC 91-79B / ESDU 71026:
+                    // Tire-pressure & spin-state dynamic hydroplaning speed:
+                    //   Rolling tire:          V_p = 9.0 * sqrt(p_psi) kt
+                    //   Non-rotating / locked: V_p = 7.7 * sqrt(p_psi) kt
+                    // Partial hydrodynamic wedge onset from 0.65*V_p to full hydroplaning at 1.10*V_p.
+                    constexpr double kKtToMs = 0.5144444444444445;
+                    const double spinFrac =
+                        (vGround > 1.0) ? std::clamp(std::abs(w.omegaRadS * w.radiusM) / vGround, 0.0, 1.0) : 1.0;
+                    const double horneCoeffKt = 7.7 + 1.3 * spinFrac;
+                    const double vHydroMs = horneCoeffKt * std::sqrt(std::max(cache.tirePressurePsi, 15.0)) * kKtToMs;
+                    const double vOnsetMs = 0.65 * vHydroMs;
+                    if (wetnessW > 0.25 && vGround > vOnsetMs) {
+                        const double hydroSpeed01 =
+                            std::clamp((vGround - vOnsetMs) / std::max(0.45 * vHydroMs, 5.0), 0.0, 1.0);
                         const double hydroDepth01 = std::clamp((wetnessW - 0.25) / 0.75, 0.0, 1.0);
                         wetFactor *= (1.0 - 0.55 * hydroDepth01 * hydroSpeed01 * hydroSpeed01);
                     }
@@ -616,8 +670,7 @@ void World::stepGroundContacts(double dt) {
             }
             const double fricScale = std::clamp(surfaceFricScale * wetFactor, 0.16, 1.35);
             const double mu0 = (surfW == ContactSurfaceKind::CarrierDeck)
-                                   ? (std::max(baseMu0, 0.84) * deckFricScale *
-                                      ((onDeckW && wheelDeck[static_cast<std::size_t>(i)].wet) ? 1.0 : (1.0 - 0.42 * envWetness)))
+                                   ? (std::max(baseMu0, 0.84) * fricScale)
                                    : (baseMu0 * fricScale);
 
             // Feed live wet-runway / hydroplaning / unpaved-soil traction AND burst-tire / collapsed-strut

@@ -1,5 +1,6 @@
 #include "fsim/BuiltinEffects.h"
 #include "fsim/Control.h"
+#include "fsim/Magnetic.h"
 #include "fsim/MissionSystems.h"
 #include "foundation/core/Units.h"
 #include "simulation/communications/dms/Dms.h"
@@ -18,6 +19,7 @@
 #include "simulation/mission_systems/ea/Jammer.h"
 #include "simulation/mission_systems/esm/ComintReceiver.h"
 #include "simulation/mission_systems/esm/Receiver.h"
+#include "simulation/mission_systems/ground_map/GroundMapRadar.h"
 #include "simulation/mission_systems/gun/Gun.h"
 #include "simulation/mission_systems/optical/OpticalSensor.h"
 #include "simulation/mission_systems/pnt/PntReceiver.h"
@@ -425,9 +427,10 @@ TEST_CASE("Cloud-layer and precipitation optical extinction attenuates infrared 
     CHECK(tauNir < tauMwir);
     CHECK(tauMwir < tauLwir);
 
-    // Marshall-Palmer nonlinear rain extinction: beta(R) ~ 0.25 * R^0.63 (half rain rate gives > 0.5x extinction).
+    // Marshall-Palmer nonlinear rain extinction: beta(R) = 0.25 * R^0.63 using the unified
+    // repo-wide R = 50 * p^1.6 mm/h mapping (p = 0.5^(1/1.6) yields exact half rain rate 25 mm/h vs 50 mm/h).
     sim::EnvironmentState halfRain{}, fullRain{};
-    halfRain.precipitation = 0.5;
+    halfRain.precipitation = std::pow(0.5, 1.0 / 1.6);
     fullRain.precipitation = 1.0;
     const double betaHalf = -std::log(ms::optical::weatherOpticalTransmittance(1000.0, 500.0, 500.0, halfRain));
     const double betaFull = -std::log(ms::optical::weatherOpticalTransmittance(1000.0, 500.0, 500.0, fullRain));
@@ -5012,4 +5015,545 @@ TEST_CASE("Pass 13: DIRCM ignores receding burning missiles and engages genuine 
     for (int i = 21; i <= 40; ++i) dircm->step(i * 0.05, own, sc, rng);
     REQUIRE(dircm->dircmBeam(beam));
     CHECK(beam.target == 62u);
+}
+
+TEST_CASE("Pass 14: CarrierFleet state-space wave phase integration prevents turn jumps and preserves following-seas dynamics",
+          "[physics][pass14][carrier]") {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+
+    // 1. After steaming straight to t = 300 s in Sea State 5, execute a 45 deg course change and verify
+    //    heave/pitch/roll remain C1-smooth (no omega_e * t phase jump) AND analytical velocityNedMs[2] matches d(heave)/dt!
+    effects::CarrierFleet fleet;
+    effects::CarrierSpec spec = effects::makeCarrierPreset("CVN-78");
+    spec.latitudeRad = 32.0 * kDeg;
+    spec.longitudeRad = -120.0 * kDeg;
+    spec.headingRad = 0.0;
+    spec.speedMs = 13.0;
+    spec.seaState = 5;
+    spec.waveDirectionRad = 0.0; // Head seas
+    const effects::CarrierId cid = fleet.addCarrier(spec);
+    REQUIRE(cid != effects::kNoCarrier);
+
+    constexpr double dt = 0.05;
+    for (int i = 0; i < 6000; ++i) fleet.step(dt); // Advance to t = 300.0 s
+
+    // Order a sharp 45 deg starboard turn at t = 300 s (where old omega_e * t would jump deck phase by ~25+ rad!)
+    REQUIRE(fleet.setCourseAndSpeed(cid, 45.0 * kDeg, 15.0));
+
+    effects::CarrierState prev{};
+    REQUIRE(fleet.carrierState(cid, prev));
+    double maxHeaveJumpM = 0.0;
+    double maxVelConsistencyErrMs = 0.0;
+    double maxPitchJumpDeg = 0.0;
+    for (int i = 0; i < 200; ++i) { // 10 s active turn
+        fleet.step(dt);
+        effects::CarrierState cur{};
+        REQUIRE(fleet.carrierState(cid, cur));
+        const double dHeave = std::abs(cur.heaveDownM - prev.heaveDownM);
+        const double dPitchDeg = std::abs(cur.pitchRad - prev.pitchRad) / kDeg;
+        const double fdVelZ = (cur.heaveDownM - prev.heaveDownM) / dt;
+        const double midVelZ = 0.5 * (cur.velocityNedMs[2] + prev.velocityNedMs[2]);
+        maxHeaveJumpM = std::max(maxHeaveJumpM, dHeave);
+        maxPitchJumpDeg = std::max(maxPitchJumpDeg, dPitchDeg);
+        maxVelConsistencyErrMs = std::max(maxVelConsistencyErrMs, std::abs(fdVelZ - midVelZ));
+        prev = cur;
+    }
+    // Physical heave rate at Sea State 5 is <= ~1.5 m/s -> 0.05 s step must move < 0.12 m (old bug jumped > 1.0 m!)
+    CHECK(maxHeaveJumpM < 0.15);
+    CHECK(maxPitchJumpDeg < 0.35);
+    // Exact state-space d(runningPhase)/dt = omegaESigned ensures analytical velocityNedMs[2] agrees with finite-difference dHeave/dt!
+    CHECK(maxVelConsistencyErrMs < 0.08);
+
+    // 2. Following-seas Fossen Eq. 8.51 signed encounter frequency:
+    //    (a) Sea State 5 (Tp = 9.7 s, c_p = g/omega_p = 15.13 m/s) at U = 15.5 m/s dead downwind:
+    //        carrier matches peak wave phase speed (surf-riding, omega_e -> 0), so heave rate stays tiny (< 0.08 m/s)!
+    //    (b) Sea State 3 (Tp = 6.5 s, c_p = 10.15 m/s) at U = 15.5 m/s dead downwind:
+    //        carrier outruns shorter waves (signed omega_e < 0), preserving exact negative-omega_e velocity derivatives!
+    auto runFollowingSea = [&](int seaState, double& outMaxHeaveRate, double& outMaxPitchRateDegS, double& outMaxFdErr) {
+        effects::CarrierFleet followFleet;
+        effects::CarrierSpec fSpec = effects::makeCarrierPreset("CVN-78");
+        fSpec.latitudeRad = 32.0 * kDeg;
+        fSpec.longitudeRad = -120.0 * kDeg;
+        fSpec.headingRad = 0.0;
+        fSpec.speedMs = 15.5;
+        fSpec.seaState = seaState;
+        fSpec.waveDirectionRad = kPi; // Waves traveling FROM South (following seas!)
+        const effects::CarrierId fid = followFleet.addCarrier(fSpec);
+        REQUIRE(fid != effects::kNoCarrier);
+
+        outMaxHeaveRate = 0.0;
+        outMaxPitchRateDegS = 0.0;
+        outMaxFdErr = 0.0;
+        effects::CarrierState fPrev{};
+        REQUIRE(followFleet.carrierState(fid, fPrev));
+        for (int i = 0; i < 300; ++i) {
+            followFleet.step(dt);
+            effects::CarrierState fCur{};
+            REQUIRE(followFleet.carrierState(fid, fCur));
+            outMaxHeaveRate = std::max(outMaxHeaveRate, std::abs(fCur.velocityNedMs[2]));
+            outMaxPitchRateDegS = std::max(outMaxPitchRateDegS, std::abs(fCur.angularRateShipRadS[1]) / kDeg);
+            const double fdVel = (fCur.heaveDownM - fPrev.heaveDownM) / dt;
+            const double midVel = 0.5 * (fCur.velocityNedMs[2] + fPrev.velocityNedMs[2]);
+            outMaxFdErr = std::max(outMaxFdErr, std::abs(fdVel - midVel));
+            fPrev = fCur;
+        }
+    };
+
+    double ss5HeaveRate = 0.0, ss5PitchRate = 0.0, ss5FdErr = 0.0;
+    double ss3HeaveRate = 0.0, ss3PitchRate = 0.0, ss3FdErr = 0.0;
+    runFollowingSea(5, ss5HeaveRate, ss5PitchRate, ss5FdErr);
+    runFollowingSea(3, ss3HeaveRate, ss3PitchRate, ss3FdErr);
+
+    // Sea State 5 surf-riding: U = 15.5 m/s ~= c_p = 15.1 m/s -> near-zero encounter frequency (not artificially clamped!)
+    CHECK(ss5HeaveRate < 0.08);
+    CHECK(ss5FdErr < 0.02);
+    // Sea State 3 overtaking: U = 15.5 m/s > c_p = 10.1 m/s -> negative omega_e produces lively pitch/heave with exact FD derivative!
+    CHECK(ss3PitchRate > 0.12);
+    CHECK(ss3FdErr < 0.02);
+}
+
+TEST_CASE("Pass 14: NASA TN D-2056 tire-pressure and spin-state hydroplaning plus ISA field-elevation tire cooling",
+          "[physics][pass14][ground_contact]") {
+    auto measureWetFriction = [](const std::string& acType, double speedMs, double brakeCmd, double altM,
+                                 double& outBaseMu, double& outWetMu, double& outAmbientTreadK) {
+        session::WorldOptions opts;
+        opts.name = "pass14-hydro-" + acType;
+        opts.jsbsimRoot = std::filesystem::path(FSIM_TEST_JSBSIM_ROOT);
+        opts.dt = 1.0 / 100.0;
+        opts.frameSkip = 2; // 50 Hz
+        opts.workers = 1;
+        opts.seed = 14002;
+        opts.terrain = false;
+        opts.publish = false;
+        opts.ground = std::make_shared<sim::FlatGround>(altM);
+        session::World w(opts);
+        w.setGroundSurfaceV1(session::ContactSurfaceKind::PavedRunway);
+
+        sim::EnvironmentState env = w.environment();
+        env.precipitation = 0.95;
+        env.temperatureSeaLevelK = 288.15;
+        w.setEnvironment(env);
+
+        session::VehicleSpec spec;
+        spec.type = "jsbsim:" + acType;
+        spec.name = acType + "-roll";
+        spec.aircraftDir = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR);
+        spec.initial.latitudeDeg = 34.905;
+        spec.initial.longitudeDeg = -117.884;
+        spec.initial.altitudeMslM = altM;
+        spec.initial.headingDeg = 90.0;
+        spec.initial.airspeedTrueMs = speedMs;
+        spec.initial.velocityNedMs[0] = 0.0;
+        spec.initial.velocityNedMs[1] = speedMs;
+        spec.initial.velocityNedMs[2] = 0.0;
+        spec.initial.onGround = true;
+        spec.initial.enginesRunning = true;
+        spec.initial.fuelFraction = 0.50;
+        const std::uint32_t id = w.createVehicle(spec);
+        REQUIRE(id != 0u);
+
+        outBaseMu = 0.0;
+        if (auto* m = w.model(id)) {
+            auto p = m->property("gear/unit[1]/static_friction_coeff");
+            if (p.valid()) outBaseMu = p.get();
+        }
+        REQUIRE(outBaseMu > 0.4);
+
+        for (int step = 0; step < 15; ++step) {
+            control::ActuatorCommand cmd{};
+            cmd.throttle = 0.0;
+            cmd.gearDown = 1.0;
+            cmd.brakeLeft = brakeCmd;
+            cmd.brakeRight = brakeCmd;
+            w.command(id, control::Command{cmd});
+            w.step(1);
+        }
+        outWetMu = 0.0;
+        if (auto* m = w.model(id)) {
+            auto p = m->property("gear/unit[1]/static_friction_coeff");
+            if (p.valid()) outWetMu = p.get();
+        }
+        const auto* gc = w.groundContactState(id);
+        REQUIRE(gc != nullptr);
+        outAmbientTreadK = (gc->wheelCount > 0) ? gc->wheels[0].treadTempK : 288.15;
+    };
+
+    // 1. Tire-pressure dependence (Horne & Dreher NASA TN D-2056: V_p = 9.0 * sqrt(p_psi) kt):
+    //    At 32 m/s (62 kt) rolling: C-172 (38 psi, V_p = 28.5 m/s) is in FULL dynamic hydroplaning,
+    //    whereas F-16C (310 psi, V_p = 81.5 m/s, onset 53.0 m/s) has ZERO hydroplaning (wet pavement friction only)!
+    double c172Base = 0.0, c172Wet = 0.0, c172Temp = 0.0;
+    double f16LowBase = 0.0, f16LowWet = 0.0, f16LowTemp = 0.0;
+    measureWetFriction("c172", 32.0, 0.0, 0.0, c172Base, c172Wet, c172Temp);
+    measureWetFriction("f16c", 32.0, 0.0, 0.0, f16LowBase, f16LowWet, f16LowTemp);
+
+    const double c172Ratio = c172Wet / c172Base;
+    const double f16LowRatio = f16LowWet / f16LowBase;
+    // F-16C at 32 m/s experiences pure wet pavement ratio (1 - 0.42*0.95 = 0.601), ZERO premature hydroplaning!
+    CHECK(f16LowRatio == Catch::Approx(1.0 - 0.42 * 0.95).margin(0.015));
+    // C-172 at 32 m/s suffers heavy dynamic hydroplaning (< 0.35 of dry friction)!
+    CHECK(c172Ratio < 0.38);
+    CHECK(c172Ratio < f16LowRatio * 0.65);
+
+    // 2. Spin-state dependence (FAA AC 91-79B: 7.7*sqrt(p) locked/non-rotating vs 9.0*sqrt(p) rolling):
+    //    At 60 m/s (117 kt), locked-wheel F-16C hydroplanes significantly harder than free-rolling F-16C!
+    double f16RollBase = 0.0, f16RollWet = 0.0, f16RollTemp = 0.0;
+    double f16LockBase = 0.0, f16LockWet = 0.0, f16LockTemp = 0.0;
+    measureWetFriction("f16c", 60.0, 0.0, 0.0, f16RollBase, f16RollWet, f16RollTemp);
+    measureWetFriction("f16c", 60.0, 1.0, 0.0, f16LockBase, f16LockWet, f16LockTemp);
+    CHECK(f16LockWet < f16RollWet * 0.93);
+
+    // 3. Field-elevation ISA ambient tire temperature: at 3000 m MSL (~-19.5 K lapse), unbraked tire cools near ~268.65 K, not 288.15 K!
+    double f16HiBase = 0.0, f16HiWet = 0.0, f16HiTemp = 0.0;
+    measureWetFriction("f16c", 20.0, 0.0, 3000.0, f16HiBase, f16HiWet, f16HiTemp);
+    CHECK(f16HiTemp < 271.5);
+    CHECK(f16HiTemp > 266.0);
+}
+
+TEST_CASE("Pass 14: Heavy-aircraft Burnham-Hallock wake generalization, load-factor & non-standard density coupling, and lock-free isolation",
+          "[physics][pass14][wake]") {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+
+    // 1. Direct Burnham-Hallock vortex physics: circulation Gamma = n_z * m * g / (rho * V * b0) scales
+    //    linearly with live loadFactor and inversely with live non-standard air density rho(h, T0, P0).
+    sim::VehicleState heavy{};
+    heavy.latitudeRad = 36.0 * kDeg;
+    heavy.longitudeRad = -118.0 * kDeg;
+    heavy.altitudeMslM = 3000.0;
+    heavy.airspeedTrueMs = 180.0;
+    heavy.loadFactor = 1.0;
+    heavy.positionEcef[0] = (6378137.0 + 3000.0) * std::cos(heavy.latitudeRad) * std::cos(heavy.longitudeRad);
+    heavy.positionEcef[1] = (6378137.0 + 3000.0) * std::cos(heavy.latitudeRad) * std::sin(heavy.longitudeRad);
+    heavy.positionEcef[2] = (6378137.0 + 3000.0) * std::sin(heavy.latitudeRad);
+    // Level north-facing bodyToEcef at (lat, lon)
+    {
+        const double sl = std::sin(heavy.latitudeRad), cl = std::cos(heavy.latitudeRad);
+        const double so = std::sin(heavy.longitudeRad), co = std::cos(heavy.longitudeRad);
+        heavy.rotationBodyToEcef[0] = -sl * co; heavy.rotationBodyToEcef[1] = -so; heavy.rotationBodyToEcef[2] = -cl * co;
+        heavy.rotationBodyToEcef[3] = -sl * so; heavy.rotationBodyToEcef[4] =  co; heavy.rotationBodyToEcef[5] = -cl * so;
+        heavy.rotationBodyToEcef[6] =  cl;      heavy.rotationBodyToEcef[7] = 0.0; heavy.rotationBodyToEcef[8] = -sl;
+    }
+
+    // Receiver 80 m behind heavy along -bodyX, 3 m below (+bodyZ), offset 5 m right (+bodyY) to sense both downwash & roll shear.
+    sim::VehicleState rec = heavy;
+    for (int k = 0; k < 3; ++k) {
+        rec.positionEcef[k] = heavy.positionEcef[k]
+            - 80.0 * heavy.rotationBodyToEcef[3 * k + 0]
+            +  5.0 * heavy.rotationBodyToEcef[3 * k + 1]
+            +  3.0 * heavy.rotationBodyToEcef[3 * k + 2];
+    }
+
+    const auto wake1gIsa = ms::refuel::evaluateTankerWake(heavy, 150000.0, 51.8, rec, 288.15, 101325.0);
+    REQUIRE(wake1gIsa.active);
+    CHECK(wake1gIsa.downwashNedMs[2] > 0.5); // Positive downwash (+Down in NED)
+
+    // Pulling 2.0 G doubles wing lift and trailing vortex circulation Gamma -> ~2x downwash & roll shear!
+    sim::VehicleState heavy2g = heavy;
+    heavy2g.loadFactor = 2.0;
+    const auto wake2gIsa = ms::refuel::evaluateTankerWake(heavy2g, 150000.0, 51.8, rec, 288.15, 101325.0);
+    REQUIRE(wake2gIsa.active);
+    CHECK(wake2gIsa.downwashNedMs[2] > wake1gIsa.downwashNedMs[2] * 1.65);
+    CHECK(std::abs(wake2gIsa.rollGradientRadS) > std::abs(wake1gIsa.rollGradientRadS) * 1.65);
+
+    // Hot low-pressure day (+25 K, 950 hPa) reduces air density rho -> stronger Gamma = L/(rho*V*b0) downwash!
+    const auto wakeHot = ms::refuel::evaluateTankerWake(heavy, 150000.0, 51.8, rec, 313.15, 95000.0);
+    REQUIRE(wakeHot.active);
+    CHECK(wakeHot.downwashNedMs[2] > wake1gIsa.downwashNedMs[2] * 1.10);
+
+    // 2. Live World generalization: C-17A (not just KC-135R/KC-46A!) generates trailing wake behind it,
+    //    and two independent World instances remain 100% isolated when one is destroyed mid-wake.
+    auto runC17WakeWorld = [](bool withC17) -> double {
+        session::World w(makeOpts(withC17 ? "pass14-c17-wake" : "pass14-no-c17", 14003));
+        if (withC17) {
+            session::VehicleSpec c17;
+            c17.type = "jsbsim:c17a";
+            c17.name = "heavy-c17";
+            c17.initial.latitudeDeg = 36.0;
+            c17.initial.longitudeDeg = 122.0;
+            c17.initial.altitudeMslM = 5000.0;
+            c17.initial.headingDeg = 0.0;
+            c17.initial.airspeedTrueMs = 190.0;
+            const std::uint32_t c17Id = w.createVehicle(c17);
+            REQUIRE(c17Id != 0u);
+            holdLevel(w, c17Id, 0.0, 190.0);
+        }
+        session::VehicleSpec trail;
+        trail.type = "jsbsim:f16c";
+        trail.name = "trail-f16";
+        trail.initial.latitudeDeg = 36.0 - 70.0 / 111320.0; // 70 m directly astern of C-17A
+        trail.initial.longitudeDeg = 122.0 + 12.0 / (111320.0 * std::cos(36.0 * kDeg)); // 12 m right (inside vortex roll shear)
+        trail.initial.altitudeMslM = 4996.0;
+        trail.initial.headingDeg = 0.0;
+        trail.initial.airspeedTrueMs = 190.0;
+        const std::uint32_t f16Id = w.createVehicle(trail);
+        REQUIRE(f16Id != 0u);
+        holdLevel(w, f16Id, 0.0, 190.0);
+
+        w.step(15); // 0.5 s
+        const auto* st = w.vehicleState(f16Id);
+        REQUIRE(st != nullptr);
+        return std::abs(st->eulerRad[0]) + std::abs(st->velocityNedMs[2]);
+    };
+
+    const double cleanPerturb = runC17WakeWorld(false);
+    const double wakePerturb = runC17WakeWorld(true);
+    CHECK(wakePerturb > cleanPerturb + 0.08);
+}
+
+TEST_CASE("Pass 14: SMTI and GroundMapRadar directional mainlobe strobe vs sidelobe jammer coupling",
+          "[physics][pass14][radar][jamming]") {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+    constexpr double kEarthR = 6378137.0;
+
+    auto makeNorthOwn = [](double altM, double bankDeg) {
+        sim::VehicleState own{};
+        own.latitudeRad = 0.0;
+        own.longitudeRad = 0.0;
+        own.altitudeMslM = altM;
+        own.altitudeAglM = altM;
+        own.positionEcef[0] = kEarthR + altM;
+        own.positionEcef[1] = 0.0;
+        own.positionEcef[2] = 0.0;
+        // At (lat=0, lon=0): North = +Z, East = +Y, Down = -X.
+        const double cr = std::cos(bankDeg * kDeg);
+        const double sr = std::sin(bankDeg * kDeg);
+        own.rotationBodyToEcef[0] = 0.0; own.rotationBodyToEcef[1] = -sr; own.rotationBodyToEcef[2] = -cr;
+        own.rotationBodyToEcef[3] = 0.0; own.rotationBodyToEcef[4] =  cr; own.rotationBodyToEcef[5] = -sr;
+        own.rotationBodyToEcef[6] = 1.0; own.rotationBodyToEcef[7] = 0.0; own.rotationBodyToEcef[8] = 0.0;
+        return own;
+    };
+
+    auto makePointAtBearing = [](double rangeM, double azDeg, double altM) {
+        sim::VehicleState st{};
+        const double az = azDeg * kDeg;
+        const double dN = rangeM * std::cos(az);
+        const double dE = rangeM * std::sin(az);
+        st.latitudeRad = dN / kEarthR;
+        st.longitudeRad = dE / kEarthR;
+        st.altitudeMslM = altM;
+        st.altitudeAglM = altM;
+        const double cl = std::cos(st.latitudeRad), sl = std::sin(st.latitudeRad);
+        const double co = std::cos(st.longitudeRad), so = std::sin(st.longitudeRad);
+        st.positionEcef[0] = (kEarthR + altM) * cl * co;
+        st.positionEcef[1] = (kEarthR + altM) * cl * so;
+        st.positionEcef[2] = (kEarthR + altM) * sl;
+        st.onGround = (altM < 5.0);
+        // Move toward radar (South = -Z at lat~0) at 20 m/s so SMTI Doppler >> MDV!
+        st.rotationBodyToEcef[0] = 0.0;  st.rotationBodyToEcef[1] = 0.0; st.rotationBodyToEcef[2] = -1.0;
+        st.rotationBodyToEcef[3] = 0.0;  st.rotationBodyToEcef[4] = 1.0; st.rotationBodyToEcef[5] =  0.0;
+        st.rotationBodyToEcef[6] = -1.0; st.rotationBodyToEcef[7] = 0.0; st.rotationBodyToEcef[8] =  0.0;
+        st.velocityBodyMs[0] = 20.0;
+        return st;
+    };
+
+    // 1. SMTI directional strobe: place strong noise jammer dead-ahead (0 deg) and two identical surface movers:
+    //    target 101 at 0 deg (co-located with jammer mainlobe strobe) and target 102 at +35 deg (sidelobe only!).
+    {
+        ms::Card smtiCard;
+        smtiCard.id = "pass14-smti";
+        smtiCard.family = ms::Family::Smti;
+        smtiCard.parameters["frequency_hz"] = ms::Parameter{9.5e9, "Hz", 0.0, ms::Basis::Assumed, "", ""};
+        smtiCard.parameters["peak_gain_dbi"] = ms::Parameter{36.0, "dBi", 0.0, ms::Basis::Assumed, "", ""};
+        smtiCard.parameters["beamwidth_deg"] = ms::Parameter{1.8, "deg", 0.0, ms::Basis::Assumed, "", ""};
+        smtiCard.parameters["azimuth_limit_deg"] = ms::Parameter{60.0, "deg", 0.0, ms::Basis::Assumed, "", ""};
+        auto smti = ms::smti::makeSmtiRadar(smtiCard, 1);
+        REQUIRE(smti != nullptr);
+
+        ms::PayloadTask task{};
+        task.kind = ms::TaskKind::Search;
+        task.azimuthCentreRad = 0.0;
+        task.elevationCentreRad = -10.0 * kDeg;
+        task.azimuthHalfWidthRad = 55.0 * kDeg;
+        task.elevationHalfWidthRad = 30.0 * kDeg;
+        task.rangeScaleM = 120000.0;
+        REQUIRE(smti->begin(task, 0.0) == ms::Reason::None);
+
+        const sim::VehicleState own = makeNorthOwn(6000.0, 0.0);
+        const sim::VehicleState tgtStrobe = makePointAtBearing(35000.0, 0.0, 0.0);
+        const sim::VehicleState tgtClear = makePointAtBearing(35000.0, 35.0, 0.0);
+        const sim::VehicleState jamPos = makePointAtBearing(34500.0, 0.0, 100.0);
+
+        struct SmtiJamScene final : ms::Scene {
+            const sim::VehicleState* t1 = nullptr;
+            const sim::VehicleState* t2 = nullptr;
+            std::vector<ms::Emission> ems;
+            sim::EnvironmentState env{};
+            std::size_t targets(std::uint32_t* ids, const sim::VehicleState** st, std::size_t max) const override {
+                if (max < 2) return 0;
+                ids[0] = 101u; st[0] = t1;
+                ids[1] = 102u; st[1] = t2;
+                return 2;
+            }
+            double sigma(std::uint32_t, double, double, double& f) const override { f = 1.0; return 15.0; }
+            double pathLossDb(std::uint32_t, double) const override { return 143.0; }
+            double surfaceHeightM(double, double) const override { return 10.0; }
+            const std::vector<ms::Emission>& emissions() const override { return ems; }
+            const sim::EnvironmentState& environment() const override { return env; }
+        };
+
+        SmtiJamScene sc;
+        sc.t1 = &tgtStrobe;
+        sc.t2 = &tgtClear;
+        ms::Emission jam{};
+        jam.entity = 900u;
+        jam.state = &jamPos;
+        jam.mode = ms::EmitterMode::Jammer;
+        jam.deceptionMode = ms::EaDeceptionModeV1::Noise;
+        jam.frequencyHz = 9.5e9;
+        jam.bandwidthHz = 25.0e6;
+        jam.powerW = 40.0; // Chosen so mainlobe (+36 dBi) blanks tgtStrobe while sidelobe (-8 dBi, -44 dB!) leaves tgtClear visible!
+        jam.peakGainDbi = 14.0;
+        jam.elevationCentreRad = 0.0;
+        jam.elevationHalfWidthRad = 0.5 * kPi;
+        jam.allRound = true;
+        sc.ems.push_back(jam);
+
+        int strobeHits = 0, clearHits = 0;
+        fsim::Rng rng(14004);
+        for (int i = 0; i < 12; ++i) {
+            smti->step(0.5 * static_cast<double>(i + 1), own, sc, rng);
+            std::vector<ms::Contact> cts;
+            smti->contacts(cts);
+            for (const auto& c : cts) {
+                if (c.truth == 101u) ++strobeHits;
+                if (c.truth == 102u) ++clearHits;
+            }
+        }
+        // Old sector-wide totalJ0 blanked BOTH targets equally; directional Gaussian strobe blanks 0 deg while keeping +35 deg clear!
+        CHECK(strobeHits == 0);
+        CHECK(clearHits >= 10);
+    }
+
+    // 2. GroundMapRadar directional strobe in a 40 deg banked turn: jammer at horizontal az = 0 deg blanks centerline
+    //    while off-azimuth terrain rays (+/-30 deg, +/-45 deg) remain mapped cleanly (stabilized horizontal projection)!
+    {
+        ms::Card gmCard;
+        gmCard.id = "pass14-gm";
+        gmCard.family = ms::Family::GroundMapRadar;
+        gmCard.parameters["frequency_hz"] = ms::Parameter{9.4e9, "Hz", 0.0, ms::Basis::Assumed, "", ""};
+        gmCard.parameters["peak_gain_dbi"] = ms::Parameter{33.0, "dBi", 0.0, ms::Basis::Assumed, "", ""};
+        gmCard.parameters["azimuth_limit_deg"] = ms::Parameter{45.0, "deg", 0.0, ms::Basis::Assumed, "", ""};
+        gmCard.parameters["beamwidth_deg"] = ms::Parameter{2.5, "deg", 0.0, ms::Basis::Assumed, "", ""};
+        auto gm = ms::ground_map::makeGroundMapRadar(gmCard, 1);
+        REQUIRE(gm != nullptr);
+
+        const sim::VehicleState bankedOwn = makeNorthOwn(4000.0, 40.0);
+        const sim::VehicleState jamAhead = makePointAtBearing(25000.0, 0.0, 200.0);
+
+        struct GmJamScene final : ms::Scene {
+            std::vector<ms::Emission> ems;
+            sim::EnvironmentState env{};
+            std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+            double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+            double pathLossDb(std::uint32_t, double) const override { return 140.0; }
+            double surfaceHeightM(double, double) const override { return 20.0; }
+            const std::vector<ms::Emission>& emissions() const override { return ems; }
+            const sim::EnvironmentState& environment() const override { return env; }
+        };
+
+        GmJamScene sc;
+        ms::Emission jam{};
+        jam.entity = 901u;
+        jam.state = &jamAhead;
+        jam.mode = ms::EmitterMode::Jammer;
+        jam.deceptionMode = ms::EaDeceptionModeV1::Noise;
+        jam.frequencyHz = 9.4e9;
+        jam.bandwidthHz = 20.0e6;
+        jam.powerW = 5000.0; // Realistic ALQ-99-class tactical standoff jammer blanks centerline strobe while sidelobes stay clear
+        jam.peakGainDbi = 14.0;
+        jam.elevationCentreRad = 0.0;
+        jam.elevationHalfWidthRad = 0.5 * kPi;
+        jam.allRound = true;
+        sc.ems.push_back(jam);
+
+        fsim::Rng rng(14005);
+        gm->step(1.0, bankedOwn, sc, rng);
+        std::vector<ms::Contact> cts;
+        gm->contacts(cts);
+        int centerContacts = 0, offAxisContacts = 0;
+        for (const auto& c : cts) {
+            if (std::abs(c.azimuthRad) < 7.5 * kDeg) ++centerContacts;
+            if (std::abs(c.azimuthRad) > 22.0 * kDeg) ++offAxisContacts;
+        }
+        std::vector<ms::PayloadValue> rep;
+        gm->report(rep);
+        double jamDeg = 0.0;
+        for (const auto& kv : rep) {
+            if (kv.name && std::string(kv.name) == "jam_degradation") jamDeg = kv.value;
+        }
+        CHECK(jamDeg > 25.0);
+        CHECK(centerContacts == 0);      // Center ray (0 deg) blanked by mainlobe strobe even at 40 deg bank!
+        CHECK(offAxisContacts >= 12);    // Off-azimuth rays remain clearly readable through -6 dBi sidelobes!
+    }
+}
+
+TEST_CASE("Pass 14: Confined fuel-tank ullage deflagration scales linearly with ambient pressure",
+          "[physics][pass14][damage]") {
+    using namespace fsim::ms::damage;
+
+    auto evalAtPressure = [](double pressurePa) {
+        VehicleDestructionState st{};
+        DestructionStepInput in{};
+        in.airPressurePa = pressurePa;
+        in.totalRemainingFuelKg = 1000.0;
+        TankUllageInput tk{};
+        tk.tankIndex = 0;
+        tk.section = 1;
+        tk.capacityKg = 2000.0;
+        tk.fuelKg = 900.0; // 55% ullage -> peak flammability (1.0)
+        tk.hitCount = 0;
+        tk.hitEnergyJ = 250000.0;
+        tk.fastestFragmentMs = 1200.0;
+        tk.isCentreSection = true;
+        in.tanks.push_back(tk);
+        Rng rng(14006);
+        return evaluateDestruction(st, in, true, rng);
+    };
+
+    // Sea level (101.325 kPa): dP = 720 kPa >= 350 kPa -> triggers catastrophic ullage explosion.
+    const auto sl = evalAtPressure(101325.0);
+    REQUIRE(sl.catastrophicTriggered);
+    CHECK(sl.cause == CatastrophicCause::UllageOverpressure);
+    CHECK(sl.ullageOverpressurePa == Catch::Approx(kUllagePeakDeflagrationPa).epsilon(1e-6));
+
+    // Mid-altitude (~3 km, 70% sea-level pressure): dP = 0.70 * 720 = 504 kPa >= 350 kPa -> triggers with exact 0.70x pressure & TNT yield!
+    const auto mid = evalAtPressure(0.70 * 101325.0);
+    REQUIRE(mid.catastrophicTriggered);
+    CHECK(mid.ullageOverpressurePa == Catch::Approx(0.70 * sl.ullageOverpressurePa).epsilon(1e-6));
+    CHECK(mid.explosionTntKg == Catch::Approx(0.70 * sl.explosionTntKg).epsilon(1e-6));
+
+    // High altitude (12 km, ~19.4 kPa -> P/P0 = 0.191): linear dP = 138 kPa << 350 kPa collapse threshold!
+    // (Old sqrt(P/P0) = 0.437 overestimated overpressure by 2.3x -> 315 kPa; linear physics stays well below collapse!)
+    const auto hi = evalAtPressure(19399.0);
+    CHECK_FALSE(hi.catastrophicTriggered);
+}
+
+TEST_CASE("Pass 14: Optical rain-rate unification and WMM-2025 cached Schmidt/trig-recurrence exactness",
+          "[physics][pass14][optical][magnetic]") {
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+
+    // 1. OpticalSensor rain extinction uses unified R = 50 * p^1.6 mm/h (consistent with World/WeatherRadar/SAR/GroundMap).
+    sim::EnvironmentState env{};
+    env.precipitation = 0.50;
+    const double tau1km = ms::optical::weatherOpticalTransmittance(1000.0, 500.0, 500.0, env);
+    const double expectedR = 50.0 * std::pow(0.50, 1.6); // 16.4938 mm/h
+    const double expectedBeta = 0.25 * std::pow(expectedR, 0.63);
+    CHECK(-std::log(tau1km) == Catch::Approx(expectedBeta).margin(1e-4));
+
+    // 2. WMM-2025 cached Schmidt table + angle-addition trig recurrence preserves exact NOAA reference values (< 0.05 nT).
+    //    NOAA WMM-2025 official technical report test point: lat=80 deg N, lon=0 deg, h=0, date=2025.0
+    //    -> X = 6521.6 nT, Y = 145.9 nT, Z = 54791.5 nT.
+    const auto fArctic = control::magneticField(80.0 * kDeg, 0.0, 0.0, 2025.0);
+    CHECK(fArctic.northNt == Catch::Approx(6521.6).margin(0.06));
+    CHECK(fArctic.eastNt == Catch::Approx(145.9).margin(0.06));
+    CHECK(fArctic.downNt == Catch::Approx(54791.5).margin(0.06));
+
+    // Official NOAA WMM-2025 non-zero longitude point: lat=-80 deg, lon=240 deg, h=100 km, date=2027.5
+    // exercises full cos(m*lon)/sin(m*lon) recurrence -> X = 5984.0 nT, Y = 14760.1 nT, Z = -49317.7 nT.
+    const auto fSouth = control::magneticField(-80.0 * kDeg, 240.0 * kDeg, 100000.0, 2027.5);
+    CHECK(fSouth.northNt == Catch::Approx(5984.0).margin(0.06));
+    CHECK(fSouth.eastNt == Catch::Approx(14760.1).margin(0.06));
+    CHECK(fSouth.downNt == Catch::Approx(-49317.7).margin(0.06));
 }

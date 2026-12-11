@@ -48,7 +48,9 @@ HitAspect classifyHitAspect(const V3& fromBody) noexcept {
 DestructionOutcome evaluateDestruction(VehicleDestructionState& state, const DestructionStepInput& input,
                                        bool allowCatastrophic, Rng& rng) noexcept {
     DestructionOutcome out;
-    const double pressureScale = std::sqrt(std::clamp(input.airPressurePa / 101325.0, 0.05, 1.0));
+    // Confined fuel-tank ullage deflagration peak overpressure dP_max = (xi - 1) * P_amb and oxygen molar
+    // energy density both scale linearly with ambient pressure P / P_0 (Caltech EDL / FAA TWA-800 / Ball).
+    const double pressureScale = std::clamp(input.airPressurePa / 101325.0, 0.02, 1.25);
 
     if (input.fragmentsStriking > 0) {
         state.hitFragmentsTotal += input.fragmentsStriking;

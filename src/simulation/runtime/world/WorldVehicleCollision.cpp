@@ -12,12 +12,9 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <limits>
-#include <mutex>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 namespace fsim::session {
@@ -320,21 +317,6 @@ int closestPanelInSection(const ms::damage::Airframe& frame, int secIdx, const V
     return best;
 }
 
-std::mutex& tankerWakeMutex() {
-    static std::mutex m;
-    return m;
-}
-
-std::unordered_set<const sim::FlightModel*>& tankerWakeActiveModels() {
-    static std::unordered_set<const sim::FlightModel*> s;
-    return s;
-}
-
-std::atomic<std::size_t>& tankerWakeActiveCount() {
-    static std::atomic<std::size_t> n{0};
-    return n;
-}
-
 double airframeMaxOriginRadiusM(const ms::damage::Airframe* frame) noexcept {
     if (!frame || frame->panels.empty()) return 60.0;
     struct CacheEntry {
@@ -505,7 +487,7 @@ void World::stepVehicleCollisions(double dt) {
         }
         if (anyRefuelPayload) break;
     }
-    const bool anyActiveWake = tankerWakeActiveCount().load(std::memory_order_relaxed) > 0;
+    const bool anyActiveWake = activeTankerWakeCount_ > 0u;
     if (anyRefuelPayload || anyActiveWake) {
         for (std::size_t s = 0; s < poolStates.size(); ++s) {
             const sim::VehicleState* stPtr = &poolStates[s];
@@ -534,59 +516,56 @@ void World::stepVehicleCollisions(double dt) {
                     ms::refuel::unregisterRefuelCouplingByTanker(stPtr);
                     ms::refuel::unregisterRefuelRigVisual(stPtr);
                 }
-                if (anyActiveWake && s < entries_.size() && entries_[s]) {
-                    std::lock_guard<std::mutex> lock(tankerWakeMutex());
-                    if (tankerWakeActiveModels().erase(&pool_->vehicle(s)) > 0) {
-                        tankerWakeActiveCount().store(tankerWakeActiveModels().size(), std::memory_order_relaxed);
-                    }
+                if (e && e->inTankerWake) {
+                    e->inTankerWake = false;
+                    if (activeTankerWakeCount_ > 0u) --activeTankerWakeCount_;
                 }
             }
         }
     }
 
-    // 0b. Tanker trailing-vortex downwash, unsteady vortex meandering gusts & jetwash aerodynamic coupling
-    // behind airborne heavy tankers (KC-135R / KC-46A), applying Biot-Savart induced velocity + gusts.
+    // 0b. Heavy/large aircraft trailing-vortex downwash, unsteady Crow meandering gusts & jetwash aerodynamic
+    // coupling (Burnham-Hallock 1982 + Kutta-Joukowski Gamma = n_z*m*g/(rho*V*b0)) behind all airborne heavy
+    // fixed-wing generators (wingspan >= 20 m and mass >= 25 t: KC-135R, KC-46A, C-17A, C-130J, B-52H, E-3G, etc.).
     {
-        struct HeavyTanker {
+        struct HeavyWakeSource {
             std::size_t slot = 0;
             double massKg = 100000.0;
             double wingspanM = 40.0;
         };
-        std::vector<HeavyTanker> tankers;
+        std::vector<HeavyWakeSource> wakeSources;
         for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size(); ++s) {
             Entry* e = entries_[s].get();
             if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
             const sim::VehicleState& st = afterStates_[s];
             if (st.onGround || st.crashed || st.diverged || st.airspeedTrueMs < 60.0) continue;
-            if (e->info.aircraft != "kc135r" && e->info.aircraft != "kc46a") continue;
-            const auto* hw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
             const double massKg = pool_->vehicle(s).energy().massKg;
-            tankers.push_back({s, (std::isfinite(massKg) && massKg > 20000.0) ? massKg : 100000.0,
-                               (hw && hw->wingspanM > 15.0) ? hw->wingspanM : 40.0});
+            if (!std::isfinite(massKg) || massKg < 25000.0) continue;
+            const auto* hw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
+            const double wingspanM = (hw && hw->wingspanM > 0.0) ? hw->wingspanM : 0.0;
+            if (wingspanM < 20.0) continue;
+            wakeSources.push_back({s, massKg, wingspanM});
         }
 
-        if (!tankers.empty() || tankerWakeActiveCount().load(std::memory_order_relaxed) > 0) {
+        if (!wakeSources.empty() || activeTankerWakeCount_ > 0u) {
             const double windDirRad = environment_.windDirectionDeg * (3.14159265358979323846 / 180.0);
             const double ambWindN = -environment_.windSpeedMs * std::cos(windDirRad);
             const double ambWindE = -environment_.windSpeedMs * std::sin(windDirRad);
             const double turb01 = std::clamp(environment_.turbulence, 0.0, 1.0);
+            std::size_t nextWakeCount = 0u;
 
             for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size(); ++s) {
                 Entry* e = entries_[s].get();
-                if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
+                if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) {
+                    if (e) e->inTankerWake = false;
+                    continue;
+                }
                 const sim::VehicleState& rSt = afterStates_[s];
                 auto& rModel = pool_->vehicle(s);
                 if (rSt.onGround || rSt.crashed || rSt.diverged || e->windApplied) {
-                    if (tankerWakeActiveCount().load(std::memory_order_relaxed) > 0) {
-                        bool erased = false;
-                        {
-                            std::lock_guard<std::mutex> lock(tankerWakeMutex());
-                            if (tankerWakeActiveModels().erase(&rModel) > 0) {
-                                tankerWakeActiveCount().store(tankerWakeActiveModels().size(), std::memory_order_relaxed);
-                                erased = true;
-                            }
-                        }
-                        if (erased && !e->windApplied) {
+                    if (e->inTankerWake) {
+                        e->inTankerWake = false;
+                        if (!e->windApplied) {
                             rModel.setWindNed(ambWindN, ambWindE, 0.0);
                         }
                     }
@@ -595,9 +574,11 @@ void World::stepVehicleCollisions(double dt) {
                 double wakeN = 0.0, wakeE = 0.0, wakeD = 0.0;
                 double rollGradRadS = 0.0;
                 bool inWake = false;
-                for (const auto& tk : tankers) {
+                for (const auto& tk : wakeSources) {
                     if (tk.slot == s) continue;
-                    const auto sample = ms::refuel::evaluateTankerWake(afterStates_[tk.slot], tk.massKg, tk.wingspanM, rSt);
+                    const auto sample = ms::refuel::evaluateTankerWake(
+                        afterStates_[tk.slot], tk.massKg, tk.wingspanM, rSt,
+                        environment_.temperatureSeaLevelK, environment_.pressureSeaLevelPa);
                     if (!sample.active) continue;
                     inWake = true;
                     wakeN += sample.downwashNedMs[0];
@@ -615,12 +596,9 @@ void World::stepVehicleCollisions(double dt) {
                     const double gRoll = (0.008 + 0.055 * turb01) * std::sin(simTime_ * 2.71 + ph * 2.1);
 
                     rModel.setWindNed(ambWindN + wakeN + gN, ambWindE + wakeE + gE, wakeD + gD);
-                    {
-                        std::lock_guard<std::mutex> lock(tankerWakeMutex());
-                        if (tankerWakeActiveModels().insert(&rModel).second) {
-                            tankerWakeActiveCount().store(tankerWakeActiveModels().size(), std::memory_order_relaxed);
-                        }
-                    }
+                    e->inTankerWake = true;
+                    ++nextWakeCount;
+
                     const double netRollGrad = rollGradRadS + gRoll;
                     if (std::abs(netRollGrad) > 1e-4 && rSt.airspeedTrueMs > 30.0) {
                         const auto* recHw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
@@ -639,20 +617,12 @@ void World::stepVehicleCollisions(double dt) {
                         pool_->refreshState(s);
                         afterStates_[s] = pool_->states()[s];
                     }
-                } else if (tankerWakeActiveCount().load(std::memory_order_relaxed) > 0) {
-                    bool wasInWake = false;
-                    {
-                        std::lock_guard<std::mutex> lock(tankerWakeMutex());
-                        if (tankerWakeActiveModels().erase(&rModel) > 0) {
-                            tankerWakeActiveCount().store(tankerWakeActiveModels().size(), std::memory_order_relaxed);
-                            wasInWake = true;
-                        }
-                    }
-                    if (wasInWake) {
-                        rModel.setWindNed(ambWindN, ambWindE, 0.0);
-                    }
+                } else if (e->inTankerWake) {
+                    e->inTankerWake = false;
+                    rModel.setWindNed(ambWindN, ambWindE, 0.0);
                 }
             }
+            activeTankerWakeCount_ = nextWakeCount;
         }
     }
 

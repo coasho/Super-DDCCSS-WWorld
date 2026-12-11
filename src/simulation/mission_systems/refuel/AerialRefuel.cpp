@@ -2500,7 +2500,9 @@ HoseDrogueSolution solveHoseCatenary(double payoutM, double altitudeMslM, double
 TankerWakeSample evaluateTankerWake(const sim::VehicleState& tanker,
                                     double tankerMassKg,
                                     double tankerWingspanM,
-                                    const sim::VehicleState& receiver) noexcept {
+                                    const sim::VehicleState& receiver,
+                                    double seaLevelTempK,
+                                    double seaLevelPressurePa) noexcept {
     TankerWakeSample out{};
     if (tanker.onGround || tanker.crashed || tanker.diverged ||
         receiver.onGround || receiver.crashed || receiver.diverged) {
@@ -2523,7 +2525,7 @@ TankerWakeSample evaluateTankerWake(const sim::VehicleState& tanker,
     const double y = dBody[1];
     const double z = dBody[2]; // +z down in tanker body frame
 
-    // Active from behind tanker tail (~0.45 b) through full 1.5..6.0 wingspans wake zone, tapering cleanly to zero.
+    // Active from behind generator tail (~0.45 b) through full 1.5..6.0 wingspans wake zone, tapering cleanly to zero.
     const double minX = 0.45 * b;
     const double maxX = 6.2 * b;
     if (!(xAft > minX && xAft < maxX) || std::fabs(y) > 1.8 * b || std::fabs(z) > 1.2 * b) {
@@ -2536,15 +2538,20 @@ TankerWakeSample evaluateTankerWake(const sim::VehicleState& tanker,
     const double decay = std::exp(-0.07 * (xAft / b));
     const double envWeight = rampIn * rampOut * decay;
 
-    const double rho = 1.225 * geom::densityRatio(std::max(tanker.altitudeMslM, 0.0));
+    // Live U.S. Standard Atmosphere 1976 density anchored to (seaLevelTempK, seaLevelPressurePa) and
+    // Kutta-Joukowski lifting circulation Gamma_0 = (n_z * m * g) / (rho * V * b_0) (Burnham & Hallock 1982).
+    const double rho = refuelAirDensityKgM3(std::max(tanker.altitudeMslM, 0.0), seaLevelTempK, seaLevelPressurePa);
+    const double nz = (std::isfinite(tanker.loadFactor) && tanker.loadFactor > 0.05)
+                          ? std::clamp(tanker.loadFactor, 0.2, 3.0)
+                          : 1.0;
     const double b0 = (geom::kPi * 0.25) * b; // Elliptic-loading vortex spacing
-    const double gamma0 = (massKg * kGravityMs2) / std::max(rho * tas * b0, 1.0);
+    const double gamma0 = (nz * massKg * kGravityMs2) / std::max(rho * tas * b0, 1.0);
 
     // Vortex pair self-induced downward descent over wake age t = xAft / tas.
     const double wakeAgeS = xAft / tas;
     const double sinkRateMs = gamma0 / (2.0 * geom::kPi * b0);
     const double zVortex = 0.5 + sinkRateMs * wakeAgeS; // Wing trailing edge (~0.5 m below CG) + descent
-    const double rc0 = 0.055 * b0;
+    const double rc0 = 0.052 * b0; // Published Burnham-Hallock initial core radius
     const double rc2 = rc0 * rc0 + 0.12 * wakeAgeS; // Viscous/turbulent core diffusion
     const double halfB0 = 0.5 * b0;
 
@@ -2573,12 +2580,13 @@ TankerWakeSample evaluateTankerWake(const sim::VehicleState& tanker,
     // Spanwise downwash gradient dw/dy across receiver wing (~4 m span sample) drives vortex rolling moment.
     const double dwDy = sheetScale * (inducedWz(y + 2.0, z) - inducedWz(y - 2.0, z)) / 4.0;
 
-    // Engine exhaust jetwash plume behind inboard/outboard nacelles (Gaussian spreading jet).
+    // Engine exhaust jetwash plume behind inboard wing-mounted nacelles (~0.17 * wingspan: ~6.8 m on KC-135R, ~8.1 m on KC-46A).
     const double sigmaJet = 1.4 + 0.065 * xAft;
+    const double nacelleY = 0.17 * b;
     const double jetZ = z - 1.2;
     const double plume =
-        std::exp(-((y - 6.8) * (y - 6.8) + jetZ * jetZ) / (2.0 * sigmaJet * sigmaJet)) +
-        std::exp(-((y + 6.8) * (y + 6.8) + jetZ * jetZ) / (2.0 * sigmaJet * sigmaJet));
+        std::exp(-((y - nacelleY) * (y - nacelleY) + jetZ * jetZ) / (2.0 * sigmaJet * sigmaJet)) +
+        std::exp(-((y + nacelleY) * (y + nacelleY) + jetZ * jetZ) / (2.0 * sigmaJet * sigmaJet));
     const double jetAft = std::clamp(envWeight * 5.5 * plume / std::pow(1.0 + xAft / 35.0, 1.1), 0.0, 6.0);
 
     out.active = (std::fabs(wz) > 0.05 || std::fabs(wy) > 0.05 || jetAft > 0.05);
@@ -2599,6 +2607,13 @@ TankerWakeSample evaluateTankerWake(const sim::VehicleState& tanker,
     out.downwashNedMs[1] = -so * wakeEcef[0] + co * wakeEcef[1];
     out.downwashNedMs[2] = -cl * co * wakeEcef[0] - cl * so * wakeEcef[1] - sl * wakeEcef[2];
     return out;
+}
+
+TankerWakeSample evaluateTankerWake(const sim::VehicleState& tanker,
+                                    double tankerMassKg,
+                                    double tankerWingspanM,
+                                    const sim::VehicleState& receiver) noexcept {
+    return evaluateTankerWake(tanker, tankerMassKg, tankerWingspanM, receiver, 288.15, 101325.0);
 }
 
 RefuelEnvelopeV1 envelopeOf(const Card& card) noexcept {

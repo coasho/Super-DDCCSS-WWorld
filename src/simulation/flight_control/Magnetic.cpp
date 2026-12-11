@@ -5,6 +5,7 @@
 #include "fsim/Magnetic.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace fsim::control {
@@ -113,6 +114,24 @@ constexpr double kReferenceRadiusM = 6371200.0; ///< the model's
 constexpr double kWgs84A = 6378137.0, kWgs84F = 1.0 / 298.257223563;
 constexpr double kPi = 3.14159265358979323846;
 
+using SchmidtGrid = std::array<std::array<double, kDegree + 1>, kDegree + 1>;
+
+const SchmidtGrid& schmidtTable() noexcept {
+    static const SchmidtGrid table = []() {
+        SchmidtGrid s{};
+        s[0][0] = 1.0;
+        for (std::size_t n = 1; n <= static_cast<std::size_t>(kDegree); ++n) {
+            s[n][0] = s[n - 1][0] * static_cast<double>(2u * n - 1u) / static_cast<double>(n);
+            for (std::size_t m = 1; m <= n; ++m) {
+                s[n][m] = s[n][m - 1] *
+                          std::sqrt(static_cast<double>((n - m + 1u) * (m == 1u ? 2u : 1u)) / static_cast<double>(n + m));
+            }
+        }
+        return s;
+    }();
+    return table;
+}
+
 } // namespace
 
 MagneticField magneticField(double latitudeRad, double longitudeRad, double heightAboveEllipsoidM, double year) noexcept {
@@ -130,10 +149,10 @@ MagneticField magneticField(double latitudeRad, double longitudeRad, double heig
     double g[kDegree + 1][kDegree + 1] = {}, h[kDegree + 1][kDegree + 1] = {};
     for (const Coefficient& c : kWmm2025) g[c.n][c.m] = c.g + t * c.gDot, h[c.n][c.m] = c.h + t * c.hDot;
 
-    // the associated Legendre functions of the colatitude, Gauss-normalized, and their derivatives by it; and the
-    // factors that make them Schmidt semi-normalized, as the coefficients are
-    double pnm[kDegree + 1][kDegree + 1] = {}, dpnm[kDegree + 1][kDegree + 1] = {}, schmidt[kDegree + 1][kDegree + 1] = {};
-    pnm[0][0] = 1.0, schmidt[0][0] = 1.0;
+    // the associated Legendre functions of the colatitude, Gauss-normalized, and their derivatives by it;
+    // Schmidt semi-normalization factors are precomputed once in schmidtTable().
+    double pnm[kDegree + 1][kDegree + 1] = {}, dpnm[kDegree + 1][kDegree + 1] = {};
+    pnm[0][0] = 1.0;
     for (int n = 1; n <= kDegree; ++n) {
         for (int m = 0; m <= n; ++m) {
             if (m == n) {
@@ -146,9 +165,19 @@ MagneticField magneticField(double latitudeRad, double longitudeRad, double heig
                 dpnm[n][m] = ct * dpnm[n - 1][m] - st * pnm[n - 1][m] - k * dBefore;
             }
         }
-        schmidt[n][0] = schmidt[n - 1][0] * static_cast<double>(2 * n - 1) / static_cast<double>(n);
-        for (int m = 1; m <= n; ++m)
-            schmidt[n][m] = schmidt[n][m - 1] * std::sqrt(static_cast<double>((n - m + 1) * (m == 1 ? 2 : 1)) / static_cast<double>(n + m));
+    }
+    const SchmidtGrid& schmidt = schmidtTable();
+
+    // Angle-addition recurrence for cos(m*lon) and sin(m*lon) replaces 90 trig pairs with 1 pair + 11 FMA steps.
+    double cosM[kDegree + 1], sinM[kDegree + 1];
+    const double c1 = std::cos(longitudeRad), s1 = std::sin(longitudeRad);
+    cosM[0] = 1.0;
+    sinM[0] = 0.0;
+    cosM[1] = c1;
+    sinM[1] = s1;
+    for (int m = 2; m <= kDegree; ++m) {
+        cosM[m] = cosM[m - 1] * c1 - sinM[m - 1] * s1;
+        sinM[m] = sinM[m - 1] * c1 + cosM[m - 1] * s1;
     }
 
     // the field in the geocentric frame: radial, colatitudinal and east (the potential's gradient)
@@ -158,8 +187,9 @@ MagneticField magneticField(double latitudeRad, double longitudeRad, double heig
     for (int n = 1; n <= kDegree; ++n) {
         power *= ratio;
         for (int m = 0; m <= n; ++m) {
-            const double cm = std::cos(m * longitudeRad), sm = std::sin(m * longitudeRad);
-            const double gs = schmidt[n][m] * g[n][m], hs = schmidt[n][m] * h[n][m];
+            const double cm = cosM[m], sm = sinM[m];
+            const double gs = schmidt[static_cast<std::size_t>(n)][static_cast<std::size_t>(m)] * g[n][m];
+            const double hs = schmidt[static_cast<std::size_t>(n)][static_cast<std::size_t>(m)] * h[n][m];
             const double along = gs * cm + hs * sm;
             radial += (n + 1) * power * along * pnm[n][m];
             colatitudinal -= power * along * dpnm[n][m];

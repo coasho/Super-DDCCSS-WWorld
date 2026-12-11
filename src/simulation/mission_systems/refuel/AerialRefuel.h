@@ -158,12 +158,20 @@ struct TankerWakeSample {
     double downwashNedMs[3] = {};   ///< net induced airmass velocity in local NED (m/s)
 };
 
-/// Evaluate physical Biot-Savart trailing-vortex downwash & jetwash behind a heavy tanker
-/// (active for 1.5..6.0 tanker wingspans aft, zero outside).
+/// Evaluate physical Biot-Savart trailing-vortex downwash & jetwash behind a heavy aircraft
+/// (active for 0.45..6.2 wingspans aft, zero outside; ISA standard sea-level atmosphere).
 TankerWakeSample evaluateTankerWake(const sim::VehicleState& tanker,
                                     double tankerMassKg,
                                     double tankerWingspanM,
                                     const sim::VehicleState& receiver) noexcept;
+
+/// Non-standard atmosphere overload incorporating live sea-level temperature (K) and pressure (Pa).
+TankerWakeSample evaluateTankerWake(const sim::VehicleState& tanker,
+                                    double tankerMassKg,
+                                    double tankerWingspanM,
+                                    const sim::VehicleState& receiver,
+                                    double seaLevelTempK,
+                                    double seaLevelPressurePa) noexcept;
 
 /// Physical mechanical coupling force & moment arm exchanged between a coupled tanker boom/drogue
 /// and its receiver aircraft during Contact (Newton's 3rd law, keyed strictly per World state pointer).

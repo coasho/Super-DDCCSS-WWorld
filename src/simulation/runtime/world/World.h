@@ -935,6 +935,7 @@ private:
         bool refuelProbeCommanded = false;
         bool refuelProbeExplicit = false;
         bool refuelProbeDamaged = false;
+        bool inTankerWake = false;
         double refuelProbePos01 = 0.0; ///< Live hydraulic probe / UARRSI slipway door extension [0..1]
         Rng refuelVisualRng;
         double refuelVisualJitterM[3] = {0.0, 0.0, 0.0}; ///< Correlated optical tracking jitter (AR(1), m)
@@ -959,6 +960,7 @@ private:
             std::vector<AirframeExtremityProbe> probes;
             double gearDesignSinkMs = 4.5;
             double gearCollapseSinkMs = 9.5;
+            double tirePressurePsi = 200.0;
             double extremityCrushM = 0.45;
             double massKgEstimate = 8000.0;
             double sizeScale = 1.0;
@@ -1611,6 +1613,7 @@ private:
     Rng rng_;
     std::uint32_t nextId_ = 1;
     std::size_t liveCount_ = 0;
+    std::size_t activeTankerWakeCount_ = 0;
     double simTime_ = 0.0;
     std::uint64_t vehicleSteps_ = 0, worldSteps_ = 0;
     // Lock-free simulation-layer step timing telemetry published into WorldHeader.

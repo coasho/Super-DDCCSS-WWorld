@@ -1986,8 +1986,10 @@ TEST_CASE("Track 2C: Pilot ejection uses dedicated archetypes for ejection-seat 
                 dmg::geodetic({b.positionEcef[0], b.positionEcef[1], b.positionEcef[2]}, lat, lon, alt);
                 const dmg::V3 up{std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
                 const double descentMs = -dmg::dot({b.velocityEcef[0], b.velocityEcef[1], b.velocityEcef[2]}, up);
-                CHECK(descentMs >= 4.8);
-                CHECK(descentMs <= 6.2);
+                // At ~2550 m MSL, ISA density ratio rho/rho0 ~= 0.776 -> ACES II / Martin-Baker aerodynamic
+                // equilibrium terminal rate v_t(h) = 5.5 * sqrt(rho0 / rho(h)) ~= 6.24 m/s (thin-air scaling).
+                CHECK(descentMs >= 5.7);
+                CHECK(descentMs <= 6.7);
                 chuteSteady = true;
             }
         }

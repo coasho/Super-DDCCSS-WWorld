@@ -5,6 +5,7 @@
 #include "simulation/mission_systems/rf/Rain.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -76,11 +77,45 @@ public:
         shadowedCells_ = 0;
         lastJamDegDb_ = 0.0;
 
-        // Evaluate in-band RF noise jamming against real-beam ground-map receiver
+        // Roll/pitch-stabilized local horizontal basis at ownship so both azimuth terrain scans and
+        // directional jammer strobe coupling stay level in Earth tangent plane during banked turns/climbs.
+        const double slOwn = std::sin(own.latitudeRad), clOwn = std::cos(own.latitudeRad);
+        const double soOwn = std::sin(own.longitudeRad), coOwn = std::cos(own.longitudeRad);
+        const double ownUp[3] = {clOwn * coOwn, clOwn * soOwn, slOwn};
+        const double bodyFwd[3] = {1.0, 0.0, 0.0};
+        double fwdEcef[3];
+        geom::toEcef(own, bodyFwd, fwdEcef);
+        const double fwdUpDot = fwdEcef[0] * ownUp[0] + fwdEcef[1] * ownUp[1] + fwdEcef[2] * ownUp[2];
+        double fwdHoriz[3] = {
+            fwdEcef[0] - fwdUpDot * ownUp[0],
+            fwdEcef[1] - fwdUpDot * ownUp[1],
+            fwdEcef[2] - fwdUpDot * ownUp[2]};
+        const double fwdLen = std::sqrt(fwdHoriz[0] * fwdHoriz[0] + fwdHoriz[1] * fwdHoriz[1] + fwdHoriz[2] * fwdHoriz[2]);
+        if (fwdLen > 1e-6) {
+            fwdHoriz[0] /= fwdLen; fwdHoriz[1] /= fwdLen; fwdHoriz[2] /= fwdLen;
+        } else {
+            // Near-vertical pitch fallback: local geodetic North
+            fwdHoriz[0] = -slOwn * coOwn; fwdHoriz[1] = -slOwn * soOwn; fwdHoriz[2] = clOwn;
+        }
+        // Right-hand horizontal unit vector: fwdHoriz x ownUp
+        const double rightHoriz[3] = {
+            fwdHoriz[1] * ownUp[2] - fwdHoriz[2] * ownUp[1],
+            fwdHoriz[2] * ownUp[0] - fwdHoriz[0] * ownUp[2],
+            fwdHoriz[0] * ownUp[1] - fwdHoriz[1] * ownUp[0]};
+
+        // Precompute incident in-band RF noise jammer PSD in stabilized horizontal frame once per scan
+        // so each azimuth ray receives true directional mainlobe strobe vs -6 dBi sidelobe coupling.
         const double rxBwHz = std::max(1.0e6, 0.5 * kLight / std::max(rangeResM_, 1.0));
         const double n0 = kBoltzmannT0 * std::pow(10.0, noiseFigureDb_ / 10.0);
-        double totalJ0 = 0.0;
+        struct JammerSource {
+            double azRad = 0.0;
+            double elRad = 0.0;
+            double basePsdWHz = 0.0;
+        };
+        std::array<JammerSource, 64> jammers{};
+        std::size_t jammerCount = 0;
         for (const Emission& e : scene.emissions()) {
+            if (jammerCount >= jammers.size()) break;
             if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
                 e.state->crashed || e.state->diverged ||
                 e.deceptionMode != EaDeceptionModeV1::Noise) continue;
@@ -89,18 +124,17 @@ public:
             double los[3];
             const double r = geom::lineOfSight(own, e.state->positionEcef, los);
             if (!(r > 1.0)) continue;
-            double body[3], jAz = 0.0, jEl = 0.0;
-            geom::toBody(own, los, body);
-            geom::angles(body, jAz, jEl);
-            // Main-sector average coupling vs sidelobe coupling for scanning real-beam dish
-            const double rxGainDbi = (std::fabs(jAz) <= azLimitRad_ && jEl >= -40.0 * kDeg && jEl <= 15.0 * kDeg)
-                                         ? (peakGainDbi_ - 10.0)
-                                         : -6.0;
+            const double jFwd = los[0] * fwdHoriz[0] + los[1] * fwdHoriz[1] + los[2] * fwdHoriz[2];
+            const double jRight = los[0] * rightHoriz[0] + los[1] * rightHoriz[1] + los[2] * rightHoriz[2];
+            const double jUp = los[0] * ownUp[0] + los[1] * ownUp[1] + los[2] * ownUp[2];
+            const double jAzHoriz = std::atan2(jRight, jFwd);
+            const double jElHoriz = std::atan2(jUp, std::hypot(jFwd, jRight));
             const double txGainDbi = e.gainTowardsDbi(own.positionEcef);
             const double lossDb = scene.pathLossDb(e.entity, frequencyHz_);
-            totalJ0 += ea::receivedJammerDensityWHz(e.powerW, txGainDbi, rxGainDbi, lossDb, e.bandwidthHz, overlap);
+            const double basePsd = ea::receivedJammerDensityWHz(e.powerW, txGainDbi, 0.0, lossDb, e.bandwidthHz, overlap);
+            if (!(basePsd > 0.0)) continue;
+            jammers[jammerCount++] = {jAzHoriz, jElHoriz, basePsd};
         }
-        lastJamDegDb_ = (totalJ0 > 0.0) ? (10.0 * std::log10(1.0 + totalJ0 / n0)) : 0.0;
 
         // Constant-gamma land/sea surface backscatter model (Nathanson 1999; Long 2001; wind-coupled sea state)
         const auto& env = scene.environment();
@@ -111,7 +145,6 @@ public:
 
         const double gLin = std::pow(10.0, peakGainDbi_ / 10.0);
         const double lossSysLin = std::pow(10.0, systemLossDb_ / 10.0);
-        const double effNoiseEnergyJ = (n0 + totalJ0); // J (= W/Hz), matched against coherent dwell energy P_r * T_dwell
         const double snrMinLin = 10.0;                 // 10 dB real-beam mapping display detection threshold
 
         const double belowH = scene.surfaceHeightM(own.latitudeRad, own.longitudeRad);
@@ -126,32 +159,7 @@ public:
         constexpr int kRangeBins = 7;
         const double ratio = std::pow(rMax / rMin, 1.0 / static_cast<double>(kRangeBins - 1));
         const double azStep = (kAzRays > 1) ? (2.0 * azLimitRad_ / static_cast<double>(kAzRays - 1)) : 0.0;
-
-        // Roll/pitch-stabilized local horizontal basis at ownship so azimuth ground scans stay
-        // level in Earth tangent plane during banked turns, climbs, and dives.
-        const double slOwn = std::sin(own.latitudeRad), clOwn = std::cos(own.latitudeRad);
-        const double soOwn = std::sin(own.longitudeRad), coOwn = std::cos(own.longitudeRad);
-        const double ownUp[3] = {clOwn * coOwn, clOwn * soOwn, slOwn};
-        const double bodyFwd[3] = {1.0, 0.0, 0.0};
-        double fwdEcef[3];
-        geom::toEcef(own, bodyFwd, fwdEcef);
-        const double fwdUpDot = fwdEcef[0] * ownUp[0] + fwdEcef[1] * ownUp[1] + fwdEcef[2] * ownUp[2];
-        double fwdHoriz[3] = {
-            fwdEcef[0] - fwdUpDot * ownUp[0],
-            fwdEcef[1] - fwdUpDot * ownUp[1],
-            fwdEcef[2] - fwdUpDot * ownUp[2]};
-        double fwdLen = std::sqrt(fwdHoriz[0] * fwdHoriz[0] + fwdHoriz[1] * fwdHoriz[1] + fwdHoriz[2] * fwdHoriz[2]);
-        if (fwdLen > 1e-6) {
-            fwdHoriz[0] /= fwdLen; fwdHoriz[1] /= fwdLen; fwdHoriz[2] /= fwdLen;
-        } else {
-            // Near-vertical pitch fallback: local geodetic North
-            fwdHoriz[0] = -slOwn * coOwn; fwdHoriz[1] = -slOwn * soOwn; fwdHoriz[2] = clOwn;
-        }
-        // Right-hand horizontal unit vector: fwdHoriz x ownUp
-        const double rightHoriz[3] = {
-            fwdHoriz[1] * ownUp[2] - fwdHoriz[2] * ownUp[1],
-            fwdHoriz[2] * ownUp[0] - fwdHoriz[0] * ownUp[2],
-            fwdHoriz[0] * ownUp[1] - fwdHoriz[1] * ownUp[0]};
+        const double effBw = std::max(beamwidthRad_, 0.35 * azStep);
 
         const double precip = (std::isfinite(env.precipitation) && env.precipitation > 0.0)
                                   ? std::clamp(env.precipitation, 0.0, 1.0)
@@ -160,6 +168,7 @@ public:
         const double cloudBaseM = std::isfinite(env.cloudBaseM) ? env.cloudBaseM : 2000.0;
         const double rainHeightM = std::clamp(cloudBaseM + 1500.0, 1000.0, 8000.0);
 
+        double peakRayJ0 = 0.0;
         for (int ia = 0; ia < kAzRays; ++ia) {
             const double az = -azLimitRad_ + static_cast<double>(ia) * azStep;
             const double ca = std::cos(az), sa = std::sin(az);
@@ -167,6 +176,22 @@ public:
                 ca * fwdHoriz[0] + sa * rightHoriz[0],
                 ca * fwdHoriz[1] + sa * rightHoriz[1],
                 ca * fwdHoriz[2] + sa * rightHoriz[2]};
+
+            // Per-azimuth-ray directional strobe jamming density (cosecant-squared elevation fan [-55,+20] deg,
+            // Gaussian azimuth beamwidth floored at -6 dBi sidelobes).
+            double rayJ0 = 0.0;
+            for (std::size_t ji = 0; ji < jammerCount; ++ji) {
+                const auto& jm = jammers[ji];
+                double rxGainDbi = -6.0;
+                if (jm.elRad >= -55.0 * kDeg && jm.elRad <= 20.0 * kDeg) {
+                    const double dAz = std::remainder(jm.azRad - az, 2.0 * kPi);
+                    const double mainGainDbi = peakGainDbi_ - 12.0 * (dAz / effBw) * (dAz / effBw);
+                    rxGainDbi = std::max(-6.0, mainGainDbi);
+                }
+                rayJ0 += jm.basePsdWHz * std::pow(10.0, rxGainDbi / 10.0);
+            }
+            peakRayJ0 = std::max(peakRayJ0, rayJ0);
+            const double effNoiseEnergyJ = n0 + rayJ0; // J (= W/Hz), matched against coherent dwell energy P_r * T_dwell
 
             // Track highest terrain grazing elevation seen so far along this azimuth ray for true ridge shadowing.
             double maxElevRad = -0.5 * kPi;
@@ -263,6 +288,7 @@ public:
                 contacts_.push_back(c);
             }
         }
+        lastJamDegDb_ = (peakRayJ0 > 0.0) ? (10.0 * std::log10(1.0 + peakRayJ0 / n0)) : 0.0;
     }
 
     void idle(double) override {
