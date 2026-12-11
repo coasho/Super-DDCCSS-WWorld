@@ -426,48 +426,57 @@ PathResult computePathCore(const Terminal& a, const Terminal& b, const PathOptio
         }
     }
 
-    // Rain below the rain height along the 4/3-Earth curved RF ray (ITU-R P.618 / P.838-3 / Doviak & Zrnic Eq. 2.28):
-    //   h(s) = lowH + ((highH - lowH) / d) * s - s * (d - s) / (2 * R_e)
-    //        = A * s^2 + B * s + lowH  (strictly convex parabola, A = 1 / (2 * R_e) > 0).
-    // Evaluating on sorted (lowH, highH) guarantees exact path reciprocity and captures long-range
-    // air-to-air rays dipping into the rain layer via Earth curvature even when both ends are above rainHeightM.
-    if (o.rainRateMmH > 0.0) {
+    // Exact 4/3-Earth convex-parabola fraction of the slant path lying below `ceilingM`
+    // (ITU-R P.618 / P.838-3 / P.840-9 / Doviak & Zrnic Eq. 2.28):
+    //   h(s) = lowH + ((highH - lowH) / d) * s - s * (d - s) / (2 * R_e) = A*s^2 + B*s + lowH.
+    // Evaluated on sorted (lowH, highH) for exact path reciprocity, capturing long-range
+    // air-to-air rays dipping into the rain/cloud layer via Earth curvature.
+    auto curvedFractionBelow = [&](double ceilingM) noexcept -> double {
         const double lowH = std::min(a.heightM, b.heightM), highH = std::max(a.heightM, b.heightM);
-        double fraction = 0.0;
         if (d <= 1.0) {
-            if (lowH < o.rainHeightM) {
-                fraction = (highH <= o.rainHeightM) ? 1.0 : (o.rainHeightM - lowH) / std::max(highH - lowH, 1e-9);
-            }
-        } else {
-            const double A = bulge; // 1 / (2 * kEffectiveRadiusM) > 0
-            const double B = (highH - lowH) / d - A * d;
-            const double C = lowH - o.rainHeightM;
-            const double disc = B * B - 4.0 * A * C;
-            if (disc > 0.0) {
-                const double sqrtD = std::sqrt(disc);
-                double rainS1 = 0.0, rainS2 = 0.0;
-                if (B == 0.0) {
-                    rainS1 = -0.5 * sqrtD / A;
-                    rainS2 = 0.5 * sqrtD / A;
-                } else {
-                    const double q = -0.5 * (B + std::copysign(sqrtD, B));
-                    const double r1 = q / A;
-                    const double r2 = (q != 0.0) ? (C / q) : 0.0;
-                    rainS1 = std::min(r1, r2);
-                    rainS2 = std::max(r1, r2);
-                }
-                const double loS = std::clamp(rainS1, 0.0, d);
-                const double hiS = std::clamp(rainS2, 0.0, d);
-                fraction = std::clamp((hiS - loS) / d, 0.0, 1.0);
-            }
+            if (lowH >= ceilingM) return 0.0;
+            return (highH <= ceilingM) ? 1.0 : (ceilingM - lowH) / std::max(highH - lowH, 1e-9);
         }
+        const double A = bulge; // 1 / (2 * kEffectiveRadiusM) > 0
+        const double B = (highH - lowH) / d - A * d;
+        const double C = lowH - ceilingM;
+        const double disc = B * B - 4.0 * A * C;
+        if (!(disc > 0.0)) return 0.0;
+        const double sqrtD = std::sqrt(disc);
+        double rootS1 = 0.0, rootS2 = 0.0;
+        if (B == 0.0) {
+            rootS1 = -0.5 * sqrtD / A;
+            rootS2 = 0.5 * sqrtD / A;
+        } else {
+            const double q = -0.5 * (B + std::copysign(sqrtD, B));
+            const double r1 = q / A;
+            const double r2 = (q != 0.0) ? (C / q) : 0.0;
+            rootS1 = std::min(r1, r2);
+            rootS2 = std::max(r1, r2);
+        }
+        const double loS = std::clamp(rootS1, 0.0, d);
+        const double hiS = std::clamp(rootS2, 0.0, d);
+        return std::clamp((hiS - loS) / d, 0.0, 1.0);
+    };
+
+    if (o.rainRateMmH > 0.0) {
+        const double fraction = curvedFractionBelow(o.rainHeightM);
         if (fraction > 0.0) {
             const double elevation = std::fabs(a.heightM <= b.heightM ? r.elevationRad[0] : r.elevationRad[1]); // (at the lower end)
             const double tilt = o.polarization == 1 ? kPi / 2.0 : 0.0;
             r.rainDb = rainSpecificDbPerKm(o.frequencyHz / 1e9, o.rainRateMmH, elevation, tilt) * slant * fraction / 1000.0;
         }
     }
-    r.totalDb = r.basicDb + r.terrainDb + r.rainDb;
+    if (o.cloudLwcGm3 > 0.0 && o.cloudTopM > o.cloudBaseM) {
+        // Because h(s) is convex, {h <= cloudBaseM} is a subset of {h <= cloudTopM}, so the exact
+        // path measure inside [cloudBaseM, cloudTopM] equals fractionBelow(top) - fractionBelow(base),
+        // even when a curved ray dips below cloudBaseM and traverses the cloud deck twice.
+        const double cloudFrac = std::clamp(curvedFractionBelow(o.cloudTopM) - curvedFractionBelow(o.cloudBaseM), 0.0, 1.0);
+        if (cloudFrac > 0.0) {
+            r.cloudDb = cloudSpecificDbPerKm(o.frequencyHz / 1e9, o.cloudLwcGm3, o.cloudTempK) * slant * cloudFrac / 1000.0;
+        }
+    }
+    r.totalDb = r.basicDb + r.terrainDb + r.rainDb + r.cloudDb;
     return r;
 }
 

@@ -1362,8 +1362,9 @@ void World::stepDms() {
                 10.0 * std::log10(std::max(txPowerW, 1e-12)) + txGainDbi + rxGainDbi - sigFsplDb;
 
             // Exact conservative O(1) fast-path for unjammed clear-air sub-10 GHz links with abundant thermal SNR margin
-            // (Where::locate + Dms terrain LOS already enforces horizon/terrain clearance; ITU-R P.676/P.838 loss < 2 dB).
+            // (Where::locate + Dms terrain LOS already enforces horizon/terrain clearance; ITU-R P.676/P.838/P.840 loss < 2 dB).
             if (world.noiseJammers_.empty() && world.environment_.precipitation <= 0.01 &&
+                world.environment_.cloudCover <= 0.01 &&
                 spec.frequencyHz < 10.0e9 && (clearAirRxDbw - thermalNoiseDbw) > (kRequiredSirDb + 15.0)) {
                 return false;
             }
@@ -2564,13 +2565,26 @@ void World::applyEnvironment(sim::FlightModel& model) const {
 }
 
 void World::applyEnvironmentRain(ms::rf::PathOptions& po) const noexcept {
-    if (!(environment_.precipitation > 0.0) || !std::isfinite(environment_.precipitation)) return;
-    const double p = std::clamp(environment_.precipitation, 0.0, 1.0);
-    // Marshall-Palmer precipitation rate (mm/h) consistent with OpticalSensor.cpp:
-    // p=0.25 -> ~5.4 mm/h (moderate), p=0.50 -> ~16.5 mm/h (heavy), p=1.0 -> 50 mm/h (thunderstorm).
-    po.rainRateMmH = 50.0 * std::pow(p, 1.6);
-    const double cloudBase = std::isfinite(environment_.cloudBaseM) ? environment_.cloudBaseM : 2000.0;
-    po.rainHeightM = std::clamp(cloudBase + 1500.0, 1000.0, 8000.0);
+    const double cloudBase = std::isfinite(environment_.cloudBaseM) ? std::max(0.0, environment_.cloudBaseM) : 2000.0;
+    if (environment_.precipitation > 0.0 && std::isfinite(environment_.precipitation)) {
+        const double p = std::clamp(environment_.precipitation, 0.0, 1.0);
+        // Marshall-Palmer precipitation rate (mm/h) consistent with OpticalSensor.cpp:
+        // p=0.25 -> ~5.4 mm/h (moderate), p=0.50 -> ~16.5 mm/h (heavy), p=1.0 -> 50 mm/h (thunderstorm).
+        po.rainRateMmH = 50.0 * std::pow(p, 1.6);
+        po.rainHeightM = std::clamp(cloudBase + 1500.0, 1000.0, 8000.0);
+    }
+    if (environment_.cloudCover > 0.0 && std::isfinite(environment_.cloudCover)) {
+        // ITU-R P.840-8/9 cloud liquid water density M (g/m^3) consistent with Pruppacher-Klett /
+        // Salonen-Uppala (scattered fair cumulus ~0.12 g/m^3, stratocumulus ~0.5 g/m^3, dense overcast/cumulus 1.0 g/m^3).
+        const double c = std::clamp(environment_.cloudCover, 0.0, 1.0);
+        const double thickM = 800.0 + 2200.0 * c;
+        po.cloudLwcGm3 = 0.15 * c + 0.85 * c * c;
+        po.cloudBaseM = cloudBase;
+        po.cloudTopM = cloudBase + thickM;
+        const double tSl = std::isfinite(environment_.temperatureSeaLevelK) ? environment_.temperatureSeaLevelK : 288.15;
+        const double hMidM = cloudBase + 0.5 * thickM;
+        po.cloudTempK = std::clamp(tSl - 0.0065 * std::min(hMidM, 11000.0), 243.15, 310.0);
+    }
 }
 
 void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim::ControlInputs& inputs) {
@@ -3032,8 +3046,8 @@ void World::step(unsigned n) {
                     }
                     if (e->host.afterStep(after[s], positions, simTime_)) levelChanged(*e); // (what waited started)
                     e->ms.step(simTime_);
-                    const auto dispRequests = e->ms.takeDispenseRequests();
-                    for (const auto& req : dispRequests) {
+                    e->ms.takeDispenseRequests(dispenseReqBuf_);
+                    for (const auto& req : dispenseReqBuf_) {
                         const ms::Reason dr = dispense(e->info.id, req.flare);
                         e->ms.dispenseResult(req.activity, req.flare, dr, simTime_);
                     }
@@ -3049,7 +3063,7 @@ void World::step(unsigned n) {
             // and mass transitions; later stepDamage cannot publish C twice.
             advanceDetonationEffects();
             // a weapon that struck the ground has ended (its fuze and warhead: MS-7)
-            std::vector<std::uint32_t> impacts;
+            stepImpactsBuf_.clear();
             for (std::size_t s = 0; s < entries_.size(); ++s)
                 if (Entry* e = entries_[s].get(); e && s < after.size() && e->info.role == ms::Role::Weapon && after[s].crashed) {
                     if(e->arrestedBurst)continue; // a native contact delay owns the stationary release
@@ -3072,9 +3086,9 @@ void World::step(unsigned n) {
                         }
                     }
                     if(!e->arrestedBurst)endWeapon(*e, ms::WeaponEnd::Impact, at);
-                    if(e->weaponEnded)impacts.push_back(e->info.id);
+                    if(e->weaponEnded)stepImpactsBuf_.push_back(e->info.id);
                 }
-            for (const std::uint32_t id : impacts) removeVehicle(id);
+            for (const std::uint32_t id : stepImpactsBuf_) removeVehicle(id);
             const double stepDtS = options_.dt * options_.frameSkip;
             // Req #3: continuous swept aircraft-to-aircraft mid-air physical collision solver.
             stepVehicleCollisions(stepDtS);
@@ -3152,15 +3166,15 @@ void World::step(unsigned n) {
             if (publisher_->due()) { // (its vehicles' flight status worked out only as a snapshot is copied)
                 fillStatus();
                 const auto rawStates = pool_->states();
-                std::vector<sim::VehicleState> pubStates(rawStates.begin(), rawStates.end());
-                for (std::size_t s = 0; s < entries_.size() && s < pubStates.size(); ++s)
-                    applySlidePose(s, pubStates[s]);
+                pubStatesBuf_.assign(rawStates.begin(), rawStates.end());
+                for (std::size_t s = 0; s < entries_.size() && s < pubStatesBuf_.size(); ++s)
+                    applySlidePose(s, pubStatesBuf_[s]);
                 publisher_->setDebris(collectDebrisFrame());
                 publisher_->setCombatVfx(collectCombatVfxFrame());
                 publisher_->setTacticalOverlay(collectTacticalOverlayFrame());
                 publisher_->setAvionicsShowcase(collectAvionicsShowcaseFrame());
                 const auto wCtrls = collectWeaponControls();
-                if (publisher_->publish(simTime_, Span<const sim::VehicleState>(pubStates), Span<const sim::ControlInputs>(poolInputs_), false,
+                if (publisher_->publish(simTime_, Span<const sim::VehicleState>(pubStatesBuf_), Span<const sim::ControlInputs>(poolInputs_), false,
                                         Span<const ipc::FlightStatus>(poolStatus_), wCtrls)) {
                     publishMission();
                     publishWeaponDiagnosticsV1();

@@ -80,6 +80,27 @@ double laserReturnSnr(double rangeM, double hSensorM, double hTargetM,
                       double reflectance, double nepW,
                       const sim::EnvironmentState& env) noexcept;
 
+/// Atmospheric optical refractive-index structure constant C_n^2(h) (m^-2/3) using the
+/// Hufnagel-Valley (HV-5/7) altitude profile generalized with upper-air RMS wind and
+/// boundary-layer thermal turbulence (Andrews & Phillips, Laser Beam Propagation through Random Media).
+double hufnagelValleyCn2(double altitudeM, double windSpeedMs, double turbulence01) noexcept;
+
+/// Slant-path optical turbulence metrics integrated along a finite atmospheric path.
+struct OpticalTurbulenceMetrics {
+    double friedR0M = 1.0e9;       ///< Fried atmospheric coherence diameter r_0 (m)
+    double rytovVariance = 0.0;    ///< Spherical-wave Rytov log-amplitude variance sigma_R^2 (1)
+    double scintillationIndex = 0.0; ///< Strong-fluctuation Gamma-Gamma irradiance variance sigma_I^2 (1)
+    double seeingBlurRad = 0.0;    ///< Long-exposure turbulence seeing angular spread lambda/r_0 (rad)
+    double snrPenaltyFactor = 1.0; ///< Multiplicative SNR fade margin penalty (>= 1.0)
+};
+
+/// Evaluate slant-path optical turbulence (Fried r_0, spherical-wave Rytov variance, Gamma-Gamma
+/// scintillation index, and seeing blur) via 3-point Gauss-Legendre integration of C_n^2(h).
+/// Returns ideal no-turbulence defaults when `env.turbulence <= 0` and `env.windSpeedMs <= 0.5`.
+OpticalTurbulenceMetrics opticalTurbulenceAlongPath(double rangeM, double hSensorM, double hTargetM,
+                                                    double wavelengthUm,
+                                                    const sim::EnvironmentState& env) noexcept;
+
 /// Construct a passive/active optical sensor model from its payload card.
 std::unique_ptr<Model> makeOpticalSensor(const Card& card, std::uint16_t count);
 

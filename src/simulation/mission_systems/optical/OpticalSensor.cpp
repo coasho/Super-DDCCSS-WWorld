@@ -498,7 +498,13 @@ public:
             const double sunGlare = (tauSunStep > 1e-6)
                                         ? solarGlareFromPrecomputed(los, sunDirStep, tauSunStep, bandMinUm_, bandMaxUm_)
                                         : 1.0;
-            const double neiEff = neiWm2_ * (lookDown ? lookdownFactor_ : 1.0) * sunGlare * domeNoiseStep;
+            const bool hasOpticalTurb = (!uvOnly_) && (env.turbulence > 0.0 || env.windSpeedMs > 0.5);
+            const OpticalTurbulenceMetrics turb =
+                hasOpticalTurb
+                    ? opticalTurbulenceAlongPath(rangeM, own.altitudeMslM, st.altitudeMslM,
+                                                 0.5 * (bandMinUm_ + bandMaxUm_), env)
+                    : OpticalTurbulenceMetrics{};
+            const double neiEff = neiWm2_ * (lookDown ? lookdownFactor_ : 1.0) * sunGlare * domeNoiseStep * turb.snrPenaltyFactor;
             const double snr = irradiance / std::max(neiEff, 1e-24);
             if (!(snr >= 1.0)) return;
 
@@ -514,7 +520,8 @@ public:
             }
 
             const double snrGain = std::sqrt(std::max(1.0, snr / std::max(detectionSnr_, 1.0)));
-            const double sigmaEff = std::clamp(angleSigmaRad_ / snrGain, angleFloorRad_, angleSigmaRad_);
+            const double baseSigmaEff = std::clamp(angleSigmaRad_ / snrGain, angleFloorRad_, angleSigmaRad_);
+            const double sigmaEff = (turb.seeingBlurRad > 0.0) ? std::hypot(baseSigmaEff, turb.seeingBlurRad) : baseSigmaEff;
             if (newMeas) {
                 h->measuredS = now;
                 h->sigmaEff = sigmaEff;
@@ -578,6 +585,10 @@ public:
                 const double tau1 = atmosphericTransmittance(
                     rangeM, own.altitudeMslM, st.altitudeMslM,
                     laserWavelengthUm_, laserWavelengthUm_ + 0.02, env);
+                const OpticalTurbulenceMetrics laserTurb =
+                    (env.turbulence > 0.0 || env.windSpeedMs > 0.5)
+                        ? opticalTurbulenceAlongPath(rangeM, own.altitudeMslM, st.altitudeMslM, laserWavelengthUm_, env)
+                        : OpticalTurbulenceMetrics{};
                 if (!isFlare && rangeM <= laserMaxRangeM_ && tau1 > 1e-4) {
                     activeSpot_ = LaserSpot{};
                     activeSpot_.target = id;
@@ -592,7 +603,9 @@ public:
                     activeSpot_.attenuatedPowerW = laserPeakPowerW_ * tau1;
                     activeSpot_.prfCode = laserPrfCode_;
                     activeSpot_.rangeM = rangeM;
-                    activeSpot_.beamDivergenceMrad = 0.30;
+                    // Combine intrinsic laser beam divergence (0.30 mrad) with turbulence-induced
+                    // long-exposure beam spread (2 * lambda / r_0 in mrad) in quadrature.
+                    activeSpot_.beamDivergenceMrad = std::hypot(0.30, 2.0 * laserTurb.seeingBlurRad * 1.0e3);
                     const bool isSurfaceTarget = st.onGround || st.airspeedTrueMs < 20.0;
                     activeSpot_.targetRadiusM = isSurfaceTarget ? 5.0 : 4.0;
                     // Outward illuminated target facet normal (STANAG 3733 3-D Lambertian bistatic geometry):
@@ -1307,8 +1320,73 @@ double laserReturnSnr(double rangeM, double hSensorM, double hTargetM,
     constexpr double kOpticalEta = 0.50;
     const double prW = (peakPowerW * rxAreaM2 * reflectance * kOpticalEta * tau * tau) /
                        (kPi * rangeM * rangeM);
-    const double snr = prW / nepW;
+    const double turbPenalty = (env.turbulence > 0.0 || env.windSpeedMs > 0.5)
+                                   ? opticalTurbulenceAlongPath(rangeM, hSensorM, hTargetM, wavelengthUm, env).snrPenaltyFactor
+                                   : 1.0;
+    const double snr = prW / (nepW * turbPenalty);
     return (std::isfinite(snr) && snr > 0.0) ? snr : 0.0;
+}
+
+double hufnagelValleyCn2(double altitudeM, double windSpeedMs, double turbulence01) noexcept {
+    const double h = std::isfinite(altitudeM) ? std::clamp(altitudeM, 0.0, 30000.0) : 0.0;
+    const double w = (std::isfinite(windSpeedMs) && windSpeedMs > 0.0) ? std::max(21.0, windSpeedMs) : 21.0;
+    const double t01 = std::isfinite(turbulence01) ? std::clamp(turbulence01, 0.0, 1.0) : 0.0;
+    // Boundary-layer ground turbulence A: quiet ~4.25e-15, HV-5/7 nominal ~1.7e-14 (t01 ~= 0.28),
+    // severe midday thermal convection ~1.7e-13 m^-2/3 (Andrews & Phillips Table 12.1).
+    const double A = 1.7e-14 * (0.25 + 9.75 * t01 * t01);
+    const double hNorm = h * 1.0e-5;
+    const double hNorm10 = std::pow(hNorm, 10.0);
+    const double jetTerm = 0.00594 * (w / 27.0) * (w / 27.0) * hNorm10 * std::exp(-h / 1000.0);
+    const double freeAtmTerm = 2.7e-16 * std::exp(-h / 1500.0);
+    const double blTerm = A * std::exp(-h / 100.0);
+    return std::max(0.0, jetTerm + freeAtmTerm + blTerm);
+}
+
+OpticalTurbulenceMetrics opticalTurbulenceAlongPath(double rangeM, double hSensorM, double hTargetM,
+                                                    double wavelengthUm,
+                                                    const sim::EnvironmentState& env) noexcept {
+    OpticalTurbulenceMetrics out{};
+    if (!std::isfinite(rangeM) || !(rangeM > 1.0) || !std::isfinite(wavelengthUm) || !(wavelengthUm > 0.1)) {
+        return out;
+    }
+    const double t01 = std::isfinite(env.turbulence) ? std::clamp(env.turbulence, 0.0, 1.0) : 0.0;
+    const double wMs = (std::isfinite(env.windSpeedMs) && env.windSpeedMs > 0.0) ? env.windSpeedMs : 0.0;
+    if (!(t01 > 0.0) && !(wMs > 0.5)) {
+        return out; // Exact ideal clear/calm defaults for synthetic zero-turbulence tests
+    }
+    const double h0 = std::isfinite(hSensorM) ? std::max(0.0, hSensorM) : 0.0;
+    const double h1 = std::isfinite(hTargetM) ? std::max(0.0, hTargetM) : 0.0;
+    const double lambdaM = wavelengthUm * 1.0e-6;
+    const double k = (2.0 * kPi) / lambdaM;
+
+    // 3-point Gauss-Legendre quadrature on u in [0, 1] along the slant path.
+    static constexpr double kU[3] = {0.11270166537925831, 0.5, 0.88729833462074169};
+    static constexpr double kW[3] = {5.0 / 18.0, 8.0 / 18.0, 5.0 / 18.0};
+    double intFried = 0.0;
+    double intRytov = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        const double u = kU[i];
+        const double hu = h0 + (h1 - h0) * u;
+        const double cn2 = hufnagelValleyCn2(hu, wMs, t01);
+        intFried += kW[i] * cn2 * std::pow(1.0 - u, 5.0 / 3.0);
+        intRytov += kW[i] * cn2 * std::pow(u * (1.0 - u), 5.0 / 6.0);
+    }
+    const double friedIntegral = 0.423 * k * k * rangeM * intFried;
+    if (friedIntegral > 1e-18 && std::isfinite(friedIntegral)) {
+        out.friedR0M = std::clamp(std::pow(friedIntegral, -0.6), 1.0e-3, 1.0e6);
+        out.seeingBlurRad = std::clamp(lambdaM / out.friedR0M, 0.0, 5.0e-3);
+    }
+    // Spherical-wave Rytov variance (Andrews & Phillips Eq. 8.33): 2.25 * B(11/6,11/6) = 0.5006.
+    const double rytov = 2.25 * std::pow(k, 7.0 / 6.0) * std::pow(rangeM, 11.0 / 6.0) * intRytov;
+    if (rytov > 0.0 && std::isfinite(rytov)) {
+        out.rytovVariance = std::min(rytov, 100.0);
+        const double r125 = std::pow(out.rytovVariance, 1.2);
+        const double term1 = (0.49 * out.rytovVariance) / std::pow(1.0 + 1.11 * r125, 7.0 / 6.0);
+        const double term2 = (0.51 * out.rytovVariance) / std::pow(1.0 + 0.69 * r125, 5.0 / 6.0);
+        out.scintillationIndex = std::max(0.0, std::exp(std::min(term1 + term2, 4.0)) - 1.0);
+        out.snrPenaltyFactor = 1.0 + 0.35 * std::min(out.scintillationIndex, 3.0);
+    }
+    return out;
 }
 
 std::unique_ptr<Model> makeOpticalSensor(const Card& card, std::uint16_t count) {

@@ -58,4 +58,33 @@ double rainSpecificDbPerKm(double fGhz, double rateMmH, double elevationRad, dou
     return c.k * std::pow(rateMmH, c.alpha); // (1)
 }
 
+double cloudSpecificCoeffDbKmPerGm3(double fGhz, double temperatureK) noexcept {
+    // Recommendation ITU-R P.840-8/9 Section 2: Rayleigh liquid-water droplet attenuation
+    // using the double-Debye complex dielectric permittivity model for pure water.
+    if (!std::isfinite(fGhz) || !(fGhz >= 0.5)) return 0.0;
+    const double f = std::min(fGhz, 200.0);
+    const double tK = std::isfinite(temperatureK) ? std::clamp(temperatureK, 233.15, 313.15) : 273.15;
+    const double theta = 300.0 / tK;
+    const double dm1 = theta - 1.0;
+    const double eps0 = 77.66 + 103.3 * dm1;
+    const double eps1 = 0.0671 * eps0;
+    constexpr double eps2 = 3.52;
+    const double fp = std::max(1.0, 20.20 - 146.0 * dm1 + 316.0 * dm1 * dm1);
+    const double fs = 39.8 * fp;
+    const double rP = f / fp;
+    const double rS = f / fs;
+    const double dP = 1.0 + rP * rP;
+    const double dS = 1.0 + rS * rS;
+    const double epsPrime = (eps0 - eps1) / dP + (eps1 - eps2) / dS + eps2;
+    const double epsDoublePrime = f * ((eps0 - eps1) / (fp * dP) + (eps1 - eps2) / (fs * dS));
+    if (!(epsDoublePrime > 1e-12) || !std::isfinite(epsDoublePrime)) return 0.0;
+    const double eta = (2.0 + epsPrime) / epsDoublePrime;
+    return (0.819 * f) / (epsDoublePrime * (1.0 + eta * eta));
+}
+
+double cloudSpecificDbPerKm(double fGhz, double liquidWaterDensityGm3, double temperatureK) noexcept {
+    if (!std::isfinite(liquidWaterDensityGm3) || !(liquidWaterDensityGm3 > 0.0)) return 0.0;
+    return cloudSpecificCoeffDbKmPerGm3(fGhz, temperatureK) * liquidWaterDensityGm3;
+}
+
 } // namespace fsim::ms::rf

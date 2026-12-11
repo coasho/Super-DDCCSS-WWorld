@@ -687,6 +687,13 @@ std::vector<Host::DispenseRequest> Host::takeDispenseRequests() {
     return out;
 }
 
+void Host::takeDispenseRequests(std::vector<DispenseRequest>& out) {
+    out.clear();
+    if (!dispenseRequests_.empty()) {
+        out.swap(dispenseRequests_);
+    }
+}
+
 void Host::dispenseResult(ActivityId activity, bool flare, Reason reason, double simTime) {
     for (auto& s : salvos_) {
         if (s.id != activity) continue;
@@ -1025,15 +1032,13 @@ void Host::emissions(const sim::VehicleState& own, double now, std::vector<Emiss
 }
 
 void Host::dircmBeams(std::vector<DircmBeam>& out) const {
-    std::vector<DircmBeam> local;
     for (std::size_t i = 0; i < models_.size(); ++i) {
         if (!models_[i] || state_[i].state != PayloadState::Operate) continue;
-        local.clear();
-        models_[i]->dircmBeams(local);
-        for (DircmBeam& beam : local) {
-            beam.entity = vehicle_;
-            beam.payload = static_cast<std::uint16_t>(i);
-            out.push_back(beam);
+        const std::size_t first = out.size();
+        models_[i]->dircmBeams(out);
+        for (std::size_t k = first; k < out.size(); ++k) {
+            out[k].entity = vehicle_;
+            out[k].payload = static_cast<std::uint16_t>(i);
         }
     }
 }

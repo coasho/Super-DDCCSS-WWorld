@@ -47,6 +47,10 @@ struct PathOptions {
     double timePercent = 50.0;           ///< the loss not exceeded for this percentage of time (P.528, the ITM)
     double rainRateMmH = 0.0;            ///< rain along the path below `rainHeightM`
     double rainHeightM = 3360.0;         ///< P.839's rain height: the 0 deg C isotherm plus 360 m
+    double cloudLwcGm3 = 0.0;            ///< ITU-R P.840-8/9 cloud/fog liquid water density (g/m^3); 0 = clear sky
+    double cloudBaseM = 2000.0;          ///< cloud deck lower altitude MSL (m)
+    double cloudTopM = 3500.0;           ///< cloud deck upper altitude MSL (m)
+    double cloudTempK = 273.15;          ///< effective cloud liquid-water temperature (K)
     const sim::GroundProvider* ground = nullptr; ///< null: sea level everywhere
     double profileSpacingM = 0.0;        ///< 0: the ground's resolution, at least 30 m, at most 2000 samples a path
     PathModel model = PathModel::Auto;
@@ -80,7 +84,8 @@ struct PathResult {
     double gasDb = 0.0;                   ///< of which atmospheric absorption
     double terrainDb = 0.0;               ///< the terrain's excess over the smooth earth (delta-Bullington)
     double rainDb = 0.0;
-    double totalDb = 0.0;                 ///< basic + terrain + rain
+    double cloudDb = 0.0;                 ///< ITU-R P.840-8/9 cloud/fog liquid-water attenuation along the slant path
+    double totalDb = 0.0;                 ///< basic + terrain + rain + cloud
 };
 
 /// The path from `a` to `b` (reciprocal: the same loss either way).

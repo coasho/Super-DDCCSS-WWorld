@@ -65,9 +65,14 @@ struct WheelSpinState {
     double treadTempK = 288.15;        ///< Sacrificial contact-patch rubber flash temperature (K)
     double peakSlipPowerW = 0.0;       ///< Peak frictional slip power observed on this wheel since reset (W)
     double peakTreadTempK = 288.15;    ///< Peak contact-patch temperature observed since reset (K)
+    double brakeTempK = 288.15;        ///< Brake rotor/stator heat-sink bulk temperature (K; FAA TSO-C135a)
+    double peakBrakeTempK = 288.15;    ///< Peak brake heat-sink temperature observed since reset (K)
+    double brakeEnergyJ = 0.0;         ///< Cumulative kinetic energy absorbed by this wheel brake (J)
+    double brakeFadeFactor = 1.0;      ///< High-temperature brake friction multiplier in [0.42, 1.0]
     double plumeCooldownS = 0.035;     ///< Emission cadence accumulator (s; ready immediately on first contact)
     bool inContact = false;            ///< True when wheel carries positive normal load
-    bool tireBurst = false;            ///< True after hard-landing strut/tire overload burst
+    bool tireBurst = false;            ///< True after hard-landing strut/tire overload burst or fuse-plug melt
+    bool fusePlugMelted = false;       ///< True after TSO-C135a thermal fuse plug melted from extreme RTO brake heat
     bool strutCollapsed = false;       ///< True after severe hard-landing strut collapse (non-catastrophic)
     bool initialized = false;          ///< True once wheel geometry and initial spin have been seeded
 };
@@ -108,6 +113,8 @@ struct VehicleGroundContactState {
     double maxExtremityDepthM = 0.0;
     double maxSinkSpeedMs = 0.0;
     double totalSlipEnergyJ = 0.0;
+    double totalBrakeEnergyJ = 0.0;
+    double maxBrakeTempK = 288.15;
     double totalAbrasionEnergyJ = 0.0;
     double totalAbrasionHoleM2 = 0.0;
     std::uint32_t drySmokeEvents = 0;

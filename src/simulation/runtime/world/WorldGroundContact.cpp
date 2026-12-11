@@ -27,6 +27,10 @@ constexpr double kInchToM = 0.0254;
 constexpr double kFpsToMs = 0.3048;
 constexpr double kTreadSmokeTempK = 470.0;     ///< Rubber pyrolysis / tire smoke onset temperature (K)
 constexpr double kTreadMaxTempK = 1150.0;      ///< Physical upper clamp for char/pyrolysis flash layer (K)
+constexpr double kBrakeFadeOnsetK = 720.0;     ///< Brake rotor/stator thermal fade onset (~447 C; SAE ARP5381)
+constexpr double kBrakeFusePlugK = 1150.0;     ///< Extreme RTO core soak -> rim ~180 C TSO-C135a fuse-plug melt
+constexpr double kBrakeMaxTempK = 1450.0;      ///< Physical brake heat-sink upper clamp (K)
+constexpr double kStefanBoltzmann = 5.670374419e-8;
 constexpr double kMetalAbrasionJm2 = 4.5e6;    ///< Specific wear energy to abrade ~1.5 mm aircraft aluminum skin (J/m^2)
 constexpr double kMetalFrictionDry = 0.42;     ///< Aluminum/titanium alloy sliding on asphalt/concrete/steel deck
 constexpr double kPlumeEmitIntervalS = 0.035;
@@ -270,10 +274,13 @@ void World::stepGroundContacts(double dt) {
             cache.gearForceLbs[2] = model.property("forces/fbz-gear-lbs");
 
             // Enumerate existing gear/unit[u]/... properties without logging unknown-property warnings.
+            // Note: JsbsimModel::properties omits "[0]" on index 0 ("unit/WOW"), so capture both forms.
             std::set<int> bogeyUnits;
             for (const auto& [name, value] : model.properties("gear")) {
                 (void)value;
-                if (name.rfind("unit[", 0) == 0) {
+                if (name == "unit/WOW") {
+                    bogeyUnits.insert(0);
+                } else if (name.rfind("unit[", 0) == 0) {
                     const auto close = name.find(']');
                     if (close != std::string::npos && name.compare(close, std::string::npos, "]/WOW") == 0) {
                         try {
@@ -347,7 +354,8 @@ void World::stepGroundContacts(double dt) {
         bool anyWheelWarmOrSpinning = false;
         for (int i = 0; i < wheelCount; ++i) {
             const auto& w = gc.wheels[static_cast<std::size_t>(i)];
-            if (w.inContact || std::abs(w.omegaRadS) > 0.05 || w.treadTempK > tAmbK + 1.0) {
+            if (w.inContact || std::abs(w.omegaRadS) > 0.05 ||
+                w.treadTempK > tAmbK + 1.0 || w.brakeTempK > tAmbK + 1.0) {
                 anyWheelWarmOrSpinning = true;
                 break;
             }
@@ -510,6 +518,20 @@ void World::stepGroundContacts(double dt) {
 
         ms::damage::V3 faultForceBody{};
         ms::damage::V3 faultMomentBody{};
+        double maxBrakeTempK = tAmbK;
+
+        // FAA TSO-C135a / SAE ARP5381 brake rotor/stator heat-sink thermal capacity per main wheel:
+        // carbon-carbon composite (mean operating cp ~ 1150 J/(kg*K) across 300-1100 K; Debye lattice rise)
+        // on jet/transport airframes >= 3500 kg, alloy steel (cp ~ 560 J/(kg*K)) on light GA aircraft.
+        const double brakeSinkMassKg = std::clamp((0.0035 * massKg) / static_cast<double>(mainWheelCount), 3.5, 110.0);
+        const double brakeCpJKgK = (massKg >= 3500.0) ? 1150.0 : 560.0;
+        const double cBrakeJK = std::max(1500.0, brakeSinkMassKg * brakeCpJKgK);
+        const double brakeRadAreaM2 = std::clamp(0.18 * std::pow(brakeSinkMassKg / 12.0, 2.0 / 3.0), 0.08, 0.75);
+        auto computeBrakeFade = [](double tempK) noexcept -> double {
+            if (tempK <= kBrakeFadeOnsetK) return 1.0;
+            const double u = std::clamp((tempK - kBrakeFadeOnsetK) / (1250.0 - kBrakeFadeOnsetK), 0.0, 1.0);
+            return std::clamp(1.0 - 0.58 * u * u, 0.42, 1.0);
+        };
 
         for (int i = 0; i < wheelCount; ++i) {
             auto& w = gc.wheels[static_cast<std::size_t>(i)];
@@ -575,6 +597,9 @@ void World::stepGroundContacts(double dt) {
                 w.rimSpeedMs = w.omegaRadS * w.radiusM;
                 w.treadTempK = tAmbK;
                 w.peakTreadTempK = tAmbK;
+                w.brakeTempK = tAmbK;
+                w.peakBrakeTempK = tAmbK;
+                w.brakeFadeFactor = 1.0;
                 w.initialized = true;
             }
 
@@ -603,6 +628,19 @@ void World::stepGroundContacts(double dt) {
                 w.slipPowerW = 0.0;
                 const double coolRate = 2.4 + 0.05 * std::max(after.airspeedTrueMs, 0.0);
                 w.treadTempK += (tAmbK - w.treadTempK) * (1.0 - std::exp(-dt * coolRate));
+                if (w.brakeTempK > tAmbK) {
+                    const double airSpd = std::max(after.airspeedTrueMs, 0.0);
+                    const double gearExposed = (after.gearPosition >= 0.5) ? 1.0 : 0.25;
+                    const double hConv = (12.0 + 38.0 * std::pow(airSpd / 80.0, 0.8)) * gearExposed;
+                    const double tM = std::max(w.brakeTempK, tAmbK);
+                    const double hRad = 0.78 * kStefanBoltzmann * (tM * tM + tAmbK * tAmbK) * (tM + tAmbK);
+                    const double bCoolRate = ((hConv + hRad) * brakeRadAreaM2) / cBrakeJK;
+                    w.brakeTempK = tAmbK + (w.brakeTempK - tAmbK) * std::exp(-dt * bCoolRate);
+                } else {
+                    w.brakeTempK = tAmbK;
+                }
+                w.brakeFadeFactor = computeBrakeFade(w.brakeTempK);
+                maxBrakeTempK = std::max(maxBrakeTempK, w.brakeTempK);
                 w.plumeCooldownS = std::min(w.plumeCooldownS + dt, kPlumeEmitIntervalS);
                 continue;
             }
@@ -673,12 +711,22 @@ void World::stepGroundContacts(double dt) {
                                    ? (std::max(baseMu0, 0.84) * fricScale)
                                    : (baseMu0 * fricScale);
 
-            // Feed live wet-runway / hydroplaning / unpaved-soil traction AND burst-tire / collapsed-strut
-            // pneumatic cornering & braking grip loss (NASA blowout mechanics: ~0.45x rim/carcass, ~0.30x
-            // collapsed strut) back into JSBSim FGLGear (exact 0-ULP no-op on intact tires on dry pavement).
+            // Brake command routed to this wheel (left main, right main, or symmetric centerline main).
+            double brakeCmd = 0.0;
+            if (!isNose) {
+                if (armBody.y < -0.25) brakeCmd = std::clamp(e->inputs.brakeLeft, 0.0, 1.0);
+                else if (armBody.y > 0.25) brakeCmd = std::clamp(e->inputs.brakeRight, 0.0, 1.0);
+                else brakeCmd = 0.5 * (std::clamp(e->inputs.brakeLeft, 0.0, 1.0) + std::clamp(e->inputs.brakeRight, 0.0, 1.0));
+            }
+            w.brakeFadeFactor = computeBrakeFade(w.brakeTempK);
+
+            // Feed live wet-runway / hydroplaning / unpaved-soil traction, burst-tire / collapsed-strut grip
+            // loss, AND active high-temperature brake fade back into JSBSim FGLGear (exact 0-ULP no-op on
+            // intact cool tires on dry pavement).
             if (hasRubberTire) {
                 const double faultGripScale = w.strutCollapsed ? 0.30 : (w.tireBurst ? 0.45 : 1.0);
-                const double gearFricScale = std::clamp(fricScale * faultGripScale, 0.12, 1.35);
+                const double brakeFadeGrip = (brakeCmd > 0.10) ? w.brakeFadeFactor : 1.0;
+                const double gearFricScale = std::clamp(fricScale * faultGripScale * brakeFadeGrip, 0.12, 1.35);
                 if (std::abs(gearFricScale - wh.lastFricScale) > 1e-4) {
                     if (wh.muStatic.valid() && wh.baseMuStatic > 0.0) wh.muStatic.set(wh.baseMuStatic * gearFricScale);
                     if (wh.muDynamic.valid() && wh.baseMuDynamic > 0.0) wh.muDynamic.set(wh.baseMuDynamic * gearFricScale);
@@ -688,14 +736,6 @@ void World::stepGroundContacts(double dt) {
                     if (wh.muRolling.valid() && wh.baseMuRolling > 0.0) wh.muRolling.set(wh.baseMuRolling * rollScale);
                     wh.lastRollScale = rollScale;
                 }
-            }
-
-            // Brake command routed to this wheel (left main, right main, or symmetric centerline main).
-            double brakeCmd = 0.0;
-            if (!isNose) {
-                if (armBody.y < -0.25) brakeCmd = std::clamp(e->inputs.brakeLeft, 0.0, 1.0);
-                else if (armBody.y > 0.25) brakeCmd = std::clamp(e->inputs.brakeRight, 0.0, 1.0);
-                else brakeCmd = 0.5 * (std::clamp(e->inputs.brakeLeft, 0.0, 1.0) + std::clamp(e->inputs.brakeRight, 0.0, 1.0));
             }
             const double refStaticLoadN = (0.42 * massKg * kG) / static_cast<double>(mainWheelCount);
             // Authentic hydro-mechanical / digital anti-skid modulation: intact tires under normal-to-heavy
@@ -707,15 +747,16 @@ void World::stepGroundContacts(double dt) {
                 (w.tireBurst || w.strutCollapsed)
                     ? (w.radiusM * std::max(fnN, refStaticLoadN) * 1.4)
                     : (bypassAntiSkid
-                           ? (brakeCmd * w.radiusM * 1.15 * mu0 * std::max(fnN, refStaticLoadN))
-                           : (brakeCmd * w.radiusM * 0.82 * mu0 * fnN));
+                           ? (brakeCmd * w.brakeFadeFactor * w.radiusM * 1.15 * mu0 * std::max(fnN, refStaticLoadN))
+                           : (brakeCmd * w.brakeFadeFactor * w.radiusM * 0.82 * mu0 * fnN));
 
-            // Sub-step wheel spin ODE and sacrificial rubber contact-patch flash temperature.
+            // Sub-step wheel spin ODE, sacrificial rubber contact-patch flash temperature, and brake rotor heat sink.
             constexpr int kSub = 8;
             const double h = dt / static_cast<double>(kSub);
             const double cPatchJK = std::clamp(550.0 * w.radiusM * w.radiusM, 24.0, 220.0);
             const double heatPartition = 0.34 * (1.0 - 0.82 * wetnessW);
             const double coolRate = 1.9 + 0.055 * vGround + 6.5 * wetnessW;
+            const double brakeConvWPerK = (12.0 + 38.0 * std::pow(vGround / 80.0, 0.8) + 28.0 * wetnessW) * brakeRadAreaM2;
 
             double avgSlipSpeed = 0.0;
             double avgFricForce = 0.0;
@@ -730,6 +771,7 @@ void World::stepGroundContacts(double dt) {
                 const double driveTorque = w.radiusM * fLong;
 
                 double netTorque = driveTorque;
+                double brakePowerW = 0.0;
                 if (brakeTorqueMaxNm > 0.0) {
                     if (std::abs(w.omegaRadS) < 0.08 && std::abs(driveTorque) <= brakeTorqueMaxNm) {
                         w.omegaRadS = 0.0;
@@ -747,6 +789,9 @@ void World::stepGroundContacts(double dt) {
                             if (w.omegaRadS <= antiSkidFloorOmega) {
                                 appliedBrake = 0.0;
                             }
+                        }
+                        if (!isNose && !w.tireBurst && !w.strutCollapsed && appliedBrake > 0.0) {
+                            brakePowerW = appliedBrake * std::abs(w.omegaRadS);
                         }
                         netTorque = driveTorque - dir * appliedBrake;
                     }
@@ -771,6 +816,16 @@ void World::stepGroundContacts(double dt) {
                 const double dT = ((heatPartition * pSlip) / cPatchJK - coolRate * (w.treadTempK - tAmbK)) * h;
                 w.treadTempK = std::clamp(w.treadTempK + dT, tAmbK, kTreadMaxTempK);
 
+                if (!isNose) {
+                    w.brakeEnergyJ += brakePowerW * h;
+                    gc.totalBrakeEnergyJ += brakePowerW * h;
+                    const double tM = std::max(w.brakeTempK, tAmbK);
+                    const double pRadW = 0.78 * kStefanBoltzmann * brakeRadAreaM2 *
+                                         (tM * tM + tAmbK * tAmbK) * (tM + tAmbK) * (w.brakeTempK - tAmbK);
+                    const double pCoolW = brakeConvWPerK * (w.brakeTempK - tAmbK) + pRadW;
+                    w.brakeTempK = std::clamp(w.brakeTempK + ((brakePowerW - pCoolW) / cBrakeJK) * h, tAmbK, kBrakeMaxTempK);
+                }
+
                 avgSlipSpeed += vSlip;
                 avgFricForce += fFric;
                 avgSlipPower += pSlip;
@@ -781,6 +836,19 @@ void World::stepGroundContacts(double dt) {
             w.slipPowerW = avgSlipPower / static_cast<double>(kSub);
             w.peakSlipPowerW = std::max(w.peakSlipPowerW, w.slipPowerW);
             w.peakTreadTempK = std::max(w.peakTreadTempK, w.treadTempK);
+            w.peakBrakeTempK = std::max(w.peakBrakeTempK, w.brakeTempK);
+            w.brakeFadeFactor = computeBrakeFade(w.brakeTempK);
+            maxBrakeTempK = std::max(maxBrakeTempK, w.brakeTempK);
+
+            // FAA TSO-C135a wheel thermal fuse-plug protection: extreme RTO brake heat soak melts rim
+            // fusible alloy plugs to safely deflate the tire before explosive casing rupture.
+            if (hasRubberTire && !isNose && !w.tireBurst && !w.fusePlugMelted && w.brakeTempK >= kBrakeFusePlugK) {
+                w.fusePlugMelted = true;
+                w.tireBurst = true;
+                gc.anyTireBurst = true;
+                LOG_INFO("session") << e->info.name << ": wheel " << i
+                                    << " thermal fuse plug melted (brake heat sink " << w.brakeTempK << " K)";
+            }
 
             // Emit physically grounded tire plumes (dry rubber smoke, wet water spray, or unpaved dust).
             // Non-rolling contacts (helicopter skids / multirotor legs have dry rolling_friction > 0.15) never emit tire rubber smoke.
@@ -887,6 +955,7 @@ void World::stepGroundContacts(double dt) {
             }
         }
 
+        gc.maxBrakeTempK = maxBrakeTempK;
         gc.faultDragForceBodyN[0] = faultForceBody.x;
         gc.faultDragForceBodyN[1] = faultForceBody.y;
         gc.faultDragForceBodyN[2] = faultForceBody.z;
@@ -908,7 +977,8 @@ void World::stepGroundContacts(double dt) {
             double frictionScale = 1.0;
             bool wet = false;
         };
-        std::vector<ProbeContact> activeProbes;
+        std::array<ProbeContact, 16> activeProbes{};
+        std::size_t activeProbeCount = 0;
         double maxExtDepthM = 0.0;
         double maxBellyDepthM = 0.0;
         double maxProbeSinkMs = 0.0;
@@ -983,7 +1053,9 @@ void World::stepGroundContacts(double dt) {
             pc.armBody = armBody;
             pc.frictionScale = fricScale;
             pc.wet = wetP;
-            activeProbes.push_back(pc);
+            if (activeProbeCount < activeProbes.size()) {
+                activeProbes[activeProbeCount++] = pc;
+            }
         }
 
         // 4. Query JSBSim TerrainContactLoadV1 and classify graded contact severity.
@@ -1029,7 +1101,7 @@ void World::stepGroundContacts(double dt) {
         if (grade > gc.worstGrade) gc.worstGrade = grade;
         gc.maxExtremityDepthM = std::max(gc.maxExtremityDepthM, std::max(effectiveExtDepth, effectiveBellyDepth));
         gc.maxSinkSpeedMs = std::max(gc.maxSinkSpeedMs, effectiveSinkMs);
-        gc.scraping = !activeProbes.empty();
+        gc.scraping = (activeProbeCount > 0u);
 
         // 5a. Catastrophic impact -> trigger authoritative terrain/carrier-deck arrest.
         if (grade == ms::damage::GroundContactGrade::CatastrophicImpact) {
@@ -1140,16 +1212,17 @@ void World::stepGroundContacts(double dt) {
         // 5c. Graded physical extremity scrape (tailstrike, wingtip scrape, shallow belly rub):
         //     Elastic-plastic normal reaction + Coulomb sliding friction + restoring torque r x F +
         //     metallic friction sparks + localized panel abrasion in WorldDamage (aircraft survives!).
-        if (!activeProbes.empty()) {
+        if (activeProbeCount > 0u) {
             bool impulseApplied = false;
             const double kStruct = std::clamp(massKg * 65.0, 2.0e4, 8.0e6);
             const double cStruct = 2.0 * 0.45 * std::sqrt(kStruct * std::max(0.25 * massKg, 1.0));
             // Equal-share simultaneous probe impulses so multi-probe ground contact never double-counts on stale state.
-            const double probeShare = 1.0 / static_cast<double>(activeProbes.size());
+            const double probeShare = 1.0 / static_cast<double>(activeProbeCount);
             ms::damage::V3 netJBody{};
             ms::damage::V3 netLBody{};
 
-            for (const auto& pc : activeProbes) {
+            for (std::size_t api = 0; api < activeProbeCount; ++api) {
+                const auto& pc = activeProbes[api];
                 auto& pr = cache.probes[pc.probeIndex];
                 pr.scraping = true;
 

@@ -1432,6 +1432,13 @@ private:
     std::vector<ms::Emission> deceptionJammers_; ///< pre-filtered DRFM/deception EA emissions for O(J) false-echo queries
     mutable std::vector<ms::Emission> eaGatherBuf_;  ///< reusable scratch buffer for gatherActiveEaEmissions (zero per-tick alloc)
     mutable std::vector<ms::Emission> eaScratchBuf_; ///< reusable per-entity emission scratch inside gatherActiveEaEmissions
+    std::vector<Entry*> engLiveWeaponsBuf_;          ///< reusable live-weapon list inside prepareEngagements
+    std::vector<ms::Emission> engJammersBuf_;        ///< reusable active EA jammer buffer inside prepareEngagements
+    std::vector<ms::DircmBeam> engDircmBuf_;         ///< reusable active DIRCM beam buffer inside prepareEngagements
+    std::vector<ms::LaserSpot> engLaserSpotsBuf_;    ///< reusable active laser spot buffer inside prepareEngagements
+    std::vector<std::uint32_t> stepImpactsBuf_;      ///< reusable ground-impact weapon ID list inside World::step
+    std::vector<sim::VehicleState> pubStatesBuf_;    ///< reusable publisher state buffer inside World::step
+    std::vector<ms::Host::DispenseRequest> dispenseReqBuf_; ///< reusable per-vehicle dispense request scratch
     std::vector<sim::VehicleState> c2EmissionStates_; ///< synthetic carrier states for C2 nodes emitting datalink traffic
     std::vector<ms::Decoy> activeFlares_; ///< active pyrotechnic flares visible to optical/IR sensors this step
     /// Active radar chaff dipole cloud exposed to airborne AMTI radars this step.

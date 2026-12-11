@@ -895,15 +895,36 @@ void World::flyReleases() {
             }
             if (Entry* l = entry(launcher)) {
                 // off the carrier at once: its station's mass, its CG and state moved to what is left, and the
-                // ejector's push the other way on it (a rail's missile leaves under its own power: none)
+                // ejector's linear & angular reaction the other way on it (MIL-HDBK-1763; rail missiles: none)
                 const auto& info = l->ms.stores();
                 const double kg = weapon && r.store < info.size() ? info[r.store].massKg : 0.0;
                 auto& model = pool_->vehicle(l->slot);
+                double preCg[3] = {0.0, 0.0, 0.0};
+                const bool havePreCg = model.cgFromOriginBodyM(preCg);
                 model.beginMassChange();
                 l->ms.released(r.store, weapon, simTime_);
                 applyStoreMasses(*l);
                 const double reaction[3] = {-kg * r.launch.ejectionBodyMs[0], -kg * r.launch.ejectionBodyMs[1], -kg * r.launch.ejectionBodyMs[2]};
                 model.endMassChange(nullptr, reaction);
+                // Conserve angular momentum about the post-release CG for asymmetric/outboard ejector racks:
+                // H_reaction = r_post x J_reaction (exact zero no-op for rail launches or CG-aligned stations).
+                double postCg[3] = {0.0, 0.0, 0.0};
+                if (kg > 0.0 && havePreCg && model.cgFromOriginBodyM(postCg)) {
+                    const double arm[3] = {
+                        (preCg[0] + r.launch.offsetBodyM[0]) - postCg[0],
+                        (preCg[1] + r.launch.offsetBodyM[1]) - postCg[1],
+                        (preCg[2] + r.launch.offsetBodyM[2]) - postCg[2]};
+                    const double angularImpulseNmS[3] = {
+                        arm[1] * reaction[2] - arm[2] * reaction[1],
+                        arm[2] * reaction[0] - arm[0] * reaction[2],
+                        arm[0] * reaction[1] - arm[1] * reaction[0]};
+                    const double angMag = std::sqrt(angularImpulseNmS[0] * angularImpulseNmS[0] +
+                                                    angularImpulseNmS[1] * angularImpulseNmS[1] +
+                                                    angularImpulseNmS[2] * angularImpulseNmS[2]);
+                    if (angMag > 1e-6 && std::isfinite(angMag)) {
+                        model.applyImpulse(nullptr, angularImpulseNmS);
+                    }
+                }
                 // Later releases use their own current CG and the matching
                 // native pose/velocity; the model origin remains fixed.
                 pool_->refreshState(l->slot);

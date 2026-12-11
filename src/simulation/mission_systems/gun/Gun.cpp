@@ -11,13 +11,29 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kRho0 = 1.225; // ICAO ISA sea-level air density (kg/m^3)
+constexpr double kSteelCpJKgK = 475.0; // Cr-Mo-V gun-barrel steel specific heat (J/(kg*K))
+constexpr double kStefanBoltzmann = 5.670374419e-8;
+constexpr double kBarrelEmissivity = 0.72; // Parkerized / blackened gun steel
+constexpr double kThermalDispersionOnsetK = 500.0; // ~227 C bore-whip / thermal droop onset
+constexpr double kThermalWarningK = 620.0;         // ~347 C cook-off / severe overheat warning
+constexpr double kThermalSevereK = 820.0;          // ~547 C cherry-hot sustained barrel abuse
+
+double localAmbientTempK(double altitudeMslM, double seaLevelK) noexcept {
+    const double tSl = (std::isfinite(seaLevelK) && seaLevelK > 180.0 && seaLevelK < 340.0) ? seaLevelK : 288.15;
+    const double h = std::isfinite(altitudeMslM) ? std::max(0.0, altitudeMslM) : 0.0;
+    return std::max(216.65, tSl - 0.0065 * std::min(h, 11000.0));
+}
 
 class GunModel final : public Model {
 public:
     explicit GunModel(Spec spec)
         : spec_(spec),
           dragK_(dragRetardationPerM(spec.calibreM, spec.projectileKg, spec.dragCd)),
-          roundsRemaining_(spec.capacity) {}
+          roundsRemaining_(spec.capacity),
+          barrelHeatCapJK_(std::max(1200.0, spec.barrelMassKg * kSteelCpJKgK)),
+          barrelExtAreaM2_(std::max(0.08, static_cast<double>(std::max(1, spec.barrels)) * kPi *
+                                              (1.8 * spec.calibreM) * (75.0 * spec.calibreM))),
+          heatPerRoundJ_(0.24 * 0.5 * std::max(spec.projectileKg, 0.005) * spec.muzzleMs * spec.muzzleMs) {}
 
     Reason begin(const PayloadTask& task, double now) override {
         if (task.kind != TaskKind::Fire) return Reason::InvalidParameter;
@@ -31,6 +47,7 @@ public:
         burstFired_ = 0;
         burstStartS_ = now;
         lastStepS_ = now;
+        hasStepTime_ = true;
         endAtS_ = std::isfinite(task.durationS) ? (now + task.durationS) : std::numeric_limits<double>::infinity();
         // Start accumulator at 1.0 so the first shot fires promptly on the first active step
         // without phantom firing before step() executes.
@@ -62,7 +79,35 @@ public:
         return std::numeric_limits<double>::quiet_NaN();
     }
 
-    void step(double now, const sim::VehicleState& own, const Scene& /*scene*/, Rng& /*rng*/) override {
+    void step(double now, const sim::VehicleState& own, const Scene& scene, Rng& /*rng*/) override {
+        const double tAmbK = localAmbientTempK(own.altitudeMslM, scene.environment().temperatureSeaLevelK);
+        if (!tempInitialized_) {
+            barrelTempK_ = tAmbK;
+            peakBarrelTempK_ = tAmbK;
+            tempInitialized_ = true;
+        }
+        if (!hasStepTime_) {
+            lastStepS_ = now;
+            hasStepTime_ = true;
+        }
+        const double dt = std::clamp(now - lastStepS_, 0.0, 0.5);
+        lastStepS_ = now;
+
+        // Continuous forced-convection (Hilpert crossflow cylinder in ram air) + Stefan-Boltzmann
+        // radiative barrel cooling (operates both while firing and between bursts).
+        if (dt > 0.0 && barrelTempK_ > tAmbK) {
+            const double rhoRatio = geom::densityRatio(std::isfinite(own.altitudeMslM) ? std::max(0.0, own.altitudeMslM) : 0.0);
+            const double tasMs = std::isfinite(own.airspeedTrueMs) ? std::max(0.0, own.airspeedTrueMs) : 0.0;
+            const double hConvWm2K = 12.0 + 48.0 * std::pow(std::max(0.0, rhoRatio * tasMs / 100.0), 0.8);
+            const double tMean = std::max(barrelTempK_, tAmbK);
+            const double hRadWm2K = kBarrelEmissivity * kStefanBoltzmann * (tMean * tMean + tAmbK * tAmbK) * (tMean + tAmbK);
+            const double coolRateS = ((hConvWm2K + hRadWm2K) * barrelExtAreaM2_) / barrelHeatCapJK_;
+            barrelTempK_ = tAmbK + (barrelTempK_ - tAmbK) * std::exp(-coolRateS * dt);
+        } else if (barrelTempK_ < tAmbK) {
+            barrelTempK_ = tAmbK;
+        }
+        overheated_ = (barrelTempK_ >= kThermalWarningK);
+
         if (own.crashed || own.diverged) {
             if (firing_) {
                 firing_ = false;
@@ -70,15 +115,11 @@ public:
                 roundAccumulator_ = 0.0;
                 finishedReason_ = Reason::PayloadFailed;
             }
-            lastStepS_ = now;
             return;
         }
         if (!firing_) {
-            lastStepS_ = now;
             return;
         }
-        const double dt = std::clamp(now - lastStepS_, 0.0, 0.5);
-        lastStepS_ = now;
 
         const double roundsPerSec = std::max(spec_.rateOfFireRpm, 1.0) / 60.0;
         roundAccumulator_ += dt * roundsPerSec;
@@ -95,6 +136,10 @@ public:
                 burstFired_ += due;
                 pendingBurstRounds_ += due;
                 pendingShedKg_ += static_cast<double>(due) * spec_.shedMassPerRoundKg;
+                // Propellant gas bore heat transfer (~9-10% propellant chemical energy ~= 0.24 * muzzle KE; Lawton 2001).
+                barrelTempK_ = std::min(1400.0, barrelTempK_ + (static_cast<double>(due) * heatPerRoundJ_) / barrelHeatCapJK_);
+                peakBarrelTempK_ = std::max(peakBarrelTempK_, barrelTempK_);
+                overheated_ = (barrelTempK_ >= kThermalWarningK);
             }
         }
 
@@ -113,10 +158,12 @@ public:
     bool takeBurst(GunBurst& out) override {
         if (pendingBurstRounds_ <= 0) return false;
         out.rounds = pendingBurstRounds_;
-        out.muzzleMs = spec_.muzzleMs;
+        // Hot bore radial expansion & rifling blow-by slightly reduces muzzle velocity above 500 K (~4% at 820 K).
+        const double hotFrac = std::clamp((barrelTempK_ - kThermalDispersionOnsetK) / (kThermalSevereK - kThermalDispersionOnsetK), 0.0, 1.5);
+        out.muzzleMs = spec_.muzzleMs * (1.0 - 0.04 * hotFrac);
         out.projectileKg = spec_.projectileKg;
         out.calibreM = spec_.calibreM;
-        out.dispersionRad = spec_.dispersionRad;
+        out.dispersionRad = spec_.dispersionRad * thermalDispersionFactor(barrelTempK_);
         out.explosiveKg = spec_.explosiveKg;
         out.dragK = dragK_;
         out.elevationRad = spec_.elevationRad;
@@ -140,6 +187,9 @@ public:
         out.push_back({"muzzle_velocity_ms", spec_.muzzleMs, "m/s"});
         out.push_back({"calibre_mm", spec_.calibreM * 1000.0, "mm"});
         out.push_back({"ammunition_mass_kg", static_cast<double>(roundsRemaining_) * spec_.shedMassPerRoundKg, "kg"});
+        out.push_back({"barrel_temp_k", barrelTempK_, "K"});
+        out.push_back({"barrel_overheated", overheated_ ? 1.0 : 0.0, "1"});
+        out.push_back({"dispersion_factor", thermalDispersionFactor(barrelTempK_), "1"});
     }
 
 private:
@@ -148,6 +198,14 @@ private:
     int roundsRemaining_ = 0;
     int roundsFiredTotal_ = 0;
     bool firing_ = false;
+    bool tempInitialized_ = false;
+    bool hasStepTime_ = false;
+    bool overheated_ = false;
+    double barrelHeatCapJK_ = 9000.0;
+    double barrelExtAreaM2_ = 0.8;
+    double heatPerRoundJ_ = 15000.0;
+    double barrelTempK_ = 288.15;
+    double peakBarrelTempK_ = 288.15;
     Reason finishedReason_ = Reason::None;
     int burstTarget_ = 0;
     int burstFired_ = 0;
@@ -160,6 +218,12 @@ private:
 };
 
 } // namespace
+
+double thermalDispersionFactor(double barrelTempK) noexcept {
+    if (!std::isfinite(barrelTempK) || barrelTempK <= kThermalDispersionOnsetK) return 1.0;
+    const double u = std::clamp((barrelTempK - kThermalDispersionOnsetK) / (kThermalSevereK - kThermalDispersionOnsetK), 0.0, 1.5);
+    return 1.0 + 1.5 * u * u;
+}
 
 double g7DragCoefficient(double mach) noexcept {
     // Published BRL / McCoy G7 standard projectile drag function Cd(M)
@@ -192,7 +256,7 @@ Spec specOf(const Card& card, std::uint16_t count) noexcept {
     const int n = std::max<int>(1, static_cast<int>(count));
     // Generic 20 mm single-mount engineering fallback only when a synthetic card omits parameters;
     // all maintained gun cards carry calibrated single-mount parameters in assets/payloads/*.json.
-    Spec s{0.020, 3000.0, 950.0, 0.100, 0.160, 0.010, 0.0025, 0.30, 0.0, 200, 6.0};
+    Spec s{0.020, 3000.0, 950.0, 0.100, 0.160, 0.010, 0.0025, 0.30, 0.0, 200, 6.0, 1, 12.0};
 
     s.calibreM = card.value("calibre_m", s.calibreM);
     s.rateOfFireRpm = card.value("rate_of_fire_rpm", s.rateOfFireRpm);
@@ -206,9 +270,54 @@ Spec specOf(const Card& card, std::uint16_t count) noexcept {
     s.capacity = static_cast<int>(std::lround(card.value("capacity", static_cast<double>(s.capacity))));
     s.maxFlightTimeS = card.value("self_destruct_s", s.maxFlightTimeS);
 
-    // Scale per-mount cyclic rate and magazine capacity by installed gun mount count (e.g. 2x DEFA 554, 2x M60D).
+    // Resolve single-mount barrel count & steel barrel thermal mass (card-authored or factual published hardware).
+    const double cardBarrels = card.value("barrels", 0.0);
+    const double cardBarrelMass = card.value("barrel_mass_kg", 0.0);
+    if (cardBarrels >= 1.0) {
+        s.barrels = static_cast<int>(std::lround(cardBarrels));
+    } else if (card.id == "gau-8a") {
+        s.barrels = 7;
+    } else if (card.id == "m61a1" || card.id == "m61a2") {
+        s.barrels = 6;
+    } else if (card.id == "gau-22a") {
+        s.barrels = 4;
+    } else if (card.id == "gsh-30-2" || card.id == "gsh-23") {
+        s.barrels = 2;
+    } else if (card.id == "gsh-30-1" || card.id == "bk-27" || card.id == "defa-554" ||
+               card.id == "giat-30m791" || card.id == "m60d") {
+        s.barrels = 1;
+    } else {
+        s.barrels = (s.rateOfFireRpm >= 4500.0) ? 6 : ((s.rateOfFireRpm >= 2800.0) ? 4 : 1);
+    }
+
+    if (cardBarrelMass > 0.5) {
+        s.barrelMassKg = cardBarrelMass;
+    } else if (card.id == "gau-8a") {
+        s.barrelMassKg = 105.0; // 7 heavy 2.3 m 30 mm rotary barrels + cluster thermal sink
+    } else if (card.id == "m61a1" || card.id == "m61a2") {
+        s.barrelMassKg = 28.0; // 6 x 1.52 m 20 mm rotary barrels + clamp/breech thermal sink
+    } else if (card.id == "gau-22a") {
+        s.barrelMassKg = 24.0; // 4 x 25 mm rotary barrels + clamp thermal sink
+    } else if (card.id == "gsh-30-1") {
+        s.barrelMassKg = 22.0; // Single 30 mm barrel + evaporative water jacket equivalent thermal sink
+    } else if (card.id == "gsh-30-2") {
+        s.barrelMassKg = 24.0; // Twin 30 mm barrels
+    } else if (card.id == "gsh-23") {
+        s.barrelMassKg = 15.0; // Twin 23 mm barrels
+    } else if (card.id == "bk-27" || card.id == "defa-554" || card.id == "giat-30m791") {
+        s.barrelMassKg = 17.0; // Heavy single-barrel 27-30 mm revolver cannon
+    } else if (card.id == "m60d") {
+        s.barrelMassKg = 3.8; // 7.62 mm air-cooled barrel
+    } else {
+        const double calScale = (s.calibreM / 0.020) * (s.calibreM / 0.020);
+        s.barrelMassKg = std::max(2.5, static_cast<double>(s.barrels) * 4.5 * calScale);
+    }
+
+    // Scale per-mount cyclic rate, magazine capacity, barrel count and thermal mass by installed gun mount count.
     s.rateOfFireRpm *= static_cast<double>(n);
     s.capacity *= n;
+    s.barrels *= n;
+    s.barrelMassKg *= static_cast<double>(n);
     return s;
 }
 

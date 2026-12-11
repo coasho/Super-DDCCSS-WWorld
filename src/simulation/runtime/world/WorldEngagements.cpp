@@ -727,7 +727,8 @@ std::vector<ms::EngagementEvent> World::engagementEvents(std::uint64_t since) co
 void World::prepareEngagements() {
     const double dt = options_.dt*options_.frameSkip;
     decoyTrajectories_.clear();
-    std::vector<Entry*> liveWeapons;
+    engLiveWeaponsBuf_.clear();
+    auto& liveWeapons = engLiveWeaponsBuf_;
     bool needThermalSnapshots = false;
     for (auto& e : entries_) if (e && e->guidance && !e->weaponEnded && !e->arrestedBurst) {
         liveWeapons.push_back(e.get());
@@ -737,16 +738,18 @@ void World::prepareEngagements() {
         }
     }
     const auto activeDispensers = dispensers();
-    std::vector<ms::Emission> activeJammers;
-    std::vector<ms::DircmBeam> activeDircmBeams;
-    std::vector<ms::LaserSpot> activeLaserSpots;
     if (!liveWeapons.empty()) {
+        engJammersBuf_.clear();
+        engDircmBuf_.clear();
+        engLaserSpotsBuf_.clear();
+        auto& activeJammers = engJammersBuf_;
+        auto& activeDircmBeams = engDircmBuf_;
+        auto& activeLaserSpots = engLaserSpotsBuf_;
         gatherActiveEaEmissions(pool_->states(), activeJammers);
         gatherActiveDircmBeams(activeDircmBeams);
         gatherActiveLaserSpots(activeLaserSpots);
-    }
-    std::vector<ThermalSnapshotV1> thermalSnapshots;
-    if (needThermalSnapshots) {
+        std::vector<ThermalSnapshotV1> thermalSnapshots;
+        if (needThermalSnapshots) {
         thermalSnapshots.resize(entries_.size());
         for (std::size_t slot = 0; slot < entries_.size(); ++slot) {
             const auto& cand = entries_[slot];
@@ -1488,10 +1491,14 @@ void World::prepareEngagements() {
                 const double upUnit[3] = {in.up.x, in.up.y, in.up.z};
                 const double sunGlare = ms::optical::solarGlareNoiseFactor(
                     losUnit, upUnit, s.altitudeMslM, spot.wavelengthUm, spot.wavelengthUm + 0.02, environment_, simTime_);
+                const double turbPenalty = (environment_.turbulence > 0.0 || environment_.windSpeedMs > 0.5)
+                    ? ms::optical::opticalTurbulenceAlongPath(
+                          bombRange, s.altitudeMslM, spot.spotAltMslM, spot.wavelengthUm, environment_).snrPenaltyFactor
+                    : 1.0;
                 const double prW = (spot.attenuatedPowerW * spillFrac * kTargetDiffuseReflectance *
                                     cosRefl * kLgbRxAreaM2 * kSeekerOpticalEta * tau2) /
                                    (3.14159265358979323846 * bombRange * bombRange);
-                const double snr = prW / (kLgbNepW * sunGlare);
+                const double snr = prW / (kLgbNepW * sunGlare * turbPenalty);
                 if (snr < kLgbMinSnr) continue;
                 const std::uint32_t obsId = spot.target ? spot.target : spot.entity;
                 in.visible.push_back({obsId ? obsId : 1u, spotPos, spotVel, false, snr, spec.acquireM});
@@ -2123,6 +2130,8 @@ void World::prepareEngagements() {
         for (const auto& miss : pendingPathMisses[wi]) pathExcess_.put(miss.first, miss.second);
         for (const auto& ev : pendingEvents[wi]) recordEngagement(ev.kind, *liveWeapons[wi], ev.target);
     }
+    } // end if (!liveWeapons.empty())
+    if (activeDispensers.empty()) return;
     // Observe t0 first, then advance each decoy in its own local environment.
     // The owned trajectories retain t0 and the final partial live interval even
     // after expiry or removal of the dispensing aircraft.

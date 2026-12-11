@@ -19,4 +19,12 @@ RainCoefficients rainCoefficients(double fGhz, double elevationRad, double tiltR
 /// Equation (1): the specific attenuation (dB/km) in rain of `rateMmH`.
 double rainSpecificDbPerKm(double fGhz, double rateMmH, double elevationRad, double tiltRad) noexcept;
 
+/// Recommendation ITU-R P.840-8/9 double-Debye liquid-water cloud/fog specific attenuation
+/// coefficient K_l(f, T) in (dB/km)/(g/m^3), valid 0.5 .. 200 GHz, T in [233.15, 313.15] K.
+double cloudSpecificCoeffDbKmPerGm3(double fGhz, double temperatureK = 273.15) noexcept;
+
+/// Recommendation ITU-R P.840-8/9 specific attenuation gamma_c = K_l(f, T) * M (dB/km)
+/// for cloud/fog liquid water density `liquidWaterDensityGm3` (g/m^3).
+double cloudSpecificDbPerKm(double fGhz, double liquidWaterDensityGm3, double temperatureK = 273.15) noexcept;
+
 } // namespace fsim::ms::rf

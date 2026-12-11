@@ -169,8 +169,21 @@ public:
                                   ? std::clamp(env.precipitation, 0.0, 1.0)
                                   : 0.0;
         const double rainRateMmH = (precip > 0.0) ? (50.0 * std::pow(precip, 1.6)) : 0.0;
-        const double cloudBaseM = std::isfinite(env.cloudBaseM) ? env.cloudBaseM : 2000.0;
+        const double cloudBaseM = std::isfinite(env.cloudBaseM) ? std::max(0.0, env.cloudBaseM) : 2000.0;
         const double rainHeightM = std::clamp(cloudBaseM + 1500.0, 1000.0, 8000.0);
+        const double cloudCover01 = (std::isfinite(env.cloudCover) && env.cloudCover > 0.0)
+                                        ? std::clamp(env.cloudCover, 0.0, 1.0)
+                                        : 0.0;
+        const double cloudThickM = 800.0 + 2200.0 * cloudCover01;
+        const double cloudTopM = cloudBaseM + cloudThickM;
+        const double cloudGammaDbKm = (cloudCover01 > 0.0)
+                                          ? rf::cloudSpecificDbPerKm(
+                                                frequencyHz_ * 1e-9,
+                                                0.15 * cloudCover01 + 0.85 * cloudCover01 * cloudCover01,
+                                                std::clamp((std::isfinite(env.temperatureSeaLevelK) ? env.temperatureSeaLevelK : 288.15) -
+                                                               0.0065 * std::min(cloudBaseM + 0.5 * cloudThickM, 11000.0),
+                                                           243.15, 310.0))
+                                          : 0.0;
 
         double peakRayJ0 = 0.0;
         for (int ia = 0; ia < kAzRays; ++ia) {
@@ -258,11 +271,12 @@ public:
                 const double gamma = isSea ? gammaSea : gammaLand;
                 const double sigma0 = gamma * sinPsi;
 
-                // Two-way ITU-R P.676 gaseous absorption + ITU-R P.838-3 rain attenuation along slant path
+                // Two-way ITU-R P.676 gas + ITU-R P.838-3 rain + ITU-R P.840-8/9 cloud attenuation along slant path
                 double twoWayRainDb = 0.0;
+                double twoWayCloudDb = 0.0;
+                const double hLow = std::min(own.altitudeMslM, terrH);
+                const double hHigh = std::max(own.altitudeMslM, terrH);
                 if (rainRateMmH > 0.0) {
-                    const double hLow = std::min(own.altitudeMslM, terrH);
-                    const double hHigh = std::max(own.altitudeMslM, terrH);
                     double rainFrac = 0.0;
                     if (hHigh <= rainHeightM) {
                         rainFrac = 1.0;
@@ -275,8 +289,21 @@ public:
                         twoWayRainDb = 2.0 * gammaDbKm * (slantRangeM * 1e-3 * rainFrac);
                     }
                 }
+                if (cloudGammaDbKm > 0.0) {
+                    const double loC = std::max(hLow, cloudBaseM);
+                    const double hiC = std::min(hHigh, cloudTopM);
+                    double cloudFrac = 0.0;
+                    if (hHigh - hLow <= 1.0) {
+                        cloudFrac = (hLow >= cloudBaseM && hLow <= cloudTopM) ? 1.0 : 0.0;
+                    } else if (hiC > loC) {
+                        cloudFrac = std::clamp((hiC - loC) / (hHigh - hLow), 0.0, 1.0);
+                    }
+                    if (cloudFrac > 0.0) {
+                        twoWayCloudDb = 2.0 * cloudGammaDbKm * (slantRangeM * 1e-3 * cloudFrac);
+                    }
+                }
                 const double twoWayGasDb = twoWayGasAttenuationDb(frequencyHz_, slantRangeM, own.altitudeMslM, terrH);
-                const double atmLossLin = std::pow(10.0, (twoWayRainDb + twoWayGasDb) / 10.0);
+                const double atmLossLin = std::pow(10.0, (twoWayRainDb + twoWayCloudDb + twoWayGasDb) / 10.0);
 
                 // Monostatic area-clutter radar equation (Skolnik / Barton):
                 // A_cell = R * theta_az * dR / cos(psi); sigma_cell = sigma0 * A_cell

@@ -281,16 +281,17 @@ public:
         const double n0 = kBoltzmannT0 * std::pow(10.0, noiseFigureDb_ / 10.0);
         const double stepJamDegDb = (totalJ0 > 0.0) ? (10.0 * std::log10(1.0 + totalJ0 / n0)) : 0.0;
 
-        // Two-way ITU-R P.838-3 rain attenuation along the 4/3-Earth curved slant path below rainHeightM
+        // Two-way ITU-R P.838-3 rain + ITU-R P.840-8/9 cloud liquid-water attenuation along the 4/3-Earth curved slant path
         double rainTwoWayDb = 0.0;
+        double cloudTwoWayDb = 0.0;
         const auto& env = scene.environment();
+        const double cloudBaseM = std::isfinite(env.cloudBaseM) ? std::max(0.0, env.cloudBaseM) : 2000.0;
+        const double dhAbs = std::fabs(own.altitudeMslM - targetH);
+        const double groundDistM = std::sqrt(std::max(slantRangeM * slantRangeM - dhAbs * dhAbs, 0.0));
         if (std::isfinite(env.precipitation) && env.precipitation > 0.0) {
             const double p = std::clamp(env.precipitation, 0.0, 1.0);
             const double rainRateMmH = 50.0 * std::pow(p, 1.6);
-            const double cloudBaseM = std::isfinite(env.cloudBaseM) ? env.cloudBaseM : 2000.0;
             const double rainHeightM = std::clamp(cloudBaseM + 1500.0, 1000.0, 8000.0);
-            const double dhAbs = std::fabs(own.altitudeMslM - targetH);
-            const double groundDistM = std::sqrt(std::max(slantRangeM * slantRangeM - dhAbs * dhAbs, 0.0));
             const double rainFrac = curvedRayRainFraction(own.altitudeMslM, targetH, groundDistM, rainHeightM);
             if (rainFrac > 0.0) {
                 const double grazingRad = std::asin(sinGrazing);
@@ -299,13 +300,29 @@ public:
                 rainTwoWayDb = 2.0 * gammaDbKm * (slantRangeM * 1e-3 * rainFrac);
             }
         }
+        if (std::isfinite(env.cloudCover) && env.cloudCover > 0.0) {
+            const double c = std::clamp(env.cloudCover, 0.0, 1.0);
+            const double thickM = 800.0 + 2200.0 * c;
+            const double cloudTopM = cloudBaseM + thickM;
+            const double lwcGm3 = 0.15 * c + 0.85 * c * c;
+            const double cloudFrac = std::clamp(
+                curvedRayRainFraction(own.altitudeMslM, targetH, groundDistM, cloudTopM) -
+                    curvedRayRainFraction(own.altitudeMslM, targetH, groundDistM, cloudBaseM),
+                0.0, 1.0);
+            if (cloudFrac > 0.0) {
+                const double tSl = std::isfinite(env.temperatureSeaLevelK) ? env.temperatureSeaLevelK : 288.15;
+                const double tCloudK = std::clamp(tSl - 0.0065 * std::min(cloudBaseM + 0.5 * thickM, 11000.0), 243.15, 310.0);
+                const double gammaCloudDbKm = rf::cloudSpecificDbPerKm(frequencyHz_ * 1e-9, lwcGm3, tCloudK);
+                cloudTwoWayDb = 2.0 * gammaCloudDbKm * (slantRangeM * 1e-3 * cloudFrac);
+            }
+        }
 
         // Two-way ITU-R P.676 atmospheric O2/H2O gaseous absorption along the slant path
         const double gasTwoWayDb = twoWayGasAttenuationDb(frequencyHz_, slantRangeM, own.altitudeMslM, targetH);
 
         const double stepNeszDb = neszDb(slantRangeM, speedMs, incidenceRad, avgPowerW_, antennaGainDbi_,
                                          frequencyHz_, effResM_, noiseFigureDb_, systemLossDb_,
-                                         stepJamDegDb + rainTwoWayDb + gasTwoWayDb);
+                                         stepJamDegDb + rainTwoWayDb + cloudTwoWayDb + gasTwoWayDb);
         // Integrate effective radiometric noise power across the entire coherent synthetic aperture dwell
         // so transient mid-dwell jamming or heavy rain honestly degrades final image NESZ.
         if (dt > 0.0 && std::isfinite(stepNeszDb)) {

@@ -8327,3 +8327,333 @@ TEST_CASE("Pass 20: Cannon recoil impulse, MTV flare altitude/wind quenching, su
         CHECK(cntJam == Catch::Approx(0.0));
     }
 }
+
+TEST_CASE("Pass 21: ITU-R P.840 cloud RF loss, gun barrel thermal, asymmetric store reaction, brake fade, optical Cn2",
+          "[pass21][physics_realism]") {
+    // 1. Closure 1: ITU-R P.840-8/9 double-Debye liquid-water cloud/fog RF attenuation & path reciprocity.
+    {
+        using namespace fsim::ms::rf;
+        CHECK(cloudSpecificCoeffDbKmPerGm3(0.2, 273.15) == 0.0); // Negligible below 500 MHz
+        const double kl10 = cloudSpecificCoeffDbKmPerGm3(10.0, 273.15);
+        const double kl35 = cloudSpecificCoeffDbKmPerGm3(35.0, 273.15);
+        const double kl10Cold = cloudSpecificCoeffDbKmPerGm3(10.0, 263.15);
+        const double kl10Warm = cloudSpecificCoeffDbKmPerGm3(10.0, 293.15);
+        CHECK(kl10 == Catch::Approx(0.0926).margin(0.005));
+        CHECK(kl35 == Catch::Approx(1.019).margin(0.03));
+        CHECK(kl10Cold > kl10);
+        CHECK(kl10 > kl10Warm);
+        CHECK(cloudSpecificDbPerKm(35.0, 0.0, 273.15) == 0.0);
+        CHECK(cloudSpecificDbPerKm(35.0, 1.0, 273.15) == Catch::Approx(kl35).margin(1e-9));
+
+        const Terminal tLow{0.6, -2.0, 2500.0};
+        const Terminal tHigh{0.604, -2.0, 4000.0};
+        const Terminal tAboveA{0.6, -2.0, 9000.0};
+        const Terminal tAboveB{0.604, -2.0, 9000.0};
+        PathOptions po{};
+        po.frequencyHz = 35.0e9;
+        po.cloudLwcGm3 = 0.0;
+        const auto pClear = computePath(tLow, tHigh, po);
+        CHECK(pClear.cloudDb == 0.0);
+
+        po.cloudLwcGm3 = 1.0;
+        po.cloudBaseM = 2000.0;
+        po.cloudTopM = 5000.0;
+        po.cloudTempK = 273.15;
+        const auto pCloudAB = computePath(tLow, tHigh, po);
+        const auto pCloudBA = computePath(tHigh, tLow, po);
+        const auto pAbove = computePath(tAboveA, tAboveB, po);
+        CHECK(pCloudAB.cloudDb > 20.0);
+        CHECK(pCloudAB.totalDb == Catch::Approx(pClear.totalDb + pCloudAB.cloudDb).margin(1e-6));
+        CHECK(pCloudAB.cloudDb == Catch::Approx(pCloudBA.cloudDb).margin(1e-9)); // Exact reciprocity
+        CHECK(pAbove.cloudDb == Catch::Approx(0.0).margin(1e-9));
+
+        // World::radioPath wires environment_.cloudCover automatically when rainRateMmH is defaulted.
+        auto evalWorldCloudExcess = [](double cloudCover) {
+            auto opt = makeOpts("pass21-cloud-rf", 21001);
+            session::World w(opt);
+            sim::EnvironmentState env = w.environment();
+            env.precipitation = 0.0;
+            env.cloudCover = cloudCover;
+            env.cloudBaseM = 1500.0;
+            w.setEnvironment(env);
+            session::VehicleSpec sp;
+            sp.name = "a1";
+            sp.type = "jsbsim:f16c";
+            sp.initial.latitudeDeg = 35.0;
+            sp.initial.longitudeDeg = -117.0;
+            sp.initial.altitudeMslM = 2500.0;
+            sp.initial.airspeedTrueMs = 240.0;
+            sp.initial.headingDeg = 0.0;
+            session::VehicleSpec sp2 = sp;
+            sp2.name = "a2";
+            sp2.initial.latitudeDeg = 35.25;
+            const auto v1 = w.createVehicle(sp);
+            const auto v2 = w.createVehicle(sp2);
+            ms::RadioPathOptions ro{};
+            ro.frequencyHz = 35.0e9;
+            const auto path = w.radioPath(v1, v2, ro);
+            REQUIRE(path.has_value());
+            return path->totalDb - path->freeSpaceDb;
+        };
+        const double exClear = evalWorldCloudExcess(0.0);
+        const double exOvercast = evalWorldCloudExcess(1.0);
+        CHECK(exOvercast > exClear + 20.0);
+    }
+
+    // 2. Closure 2: Aircraft cannon barrel thermal heating, convective cooling, dispersion growth & hot-bore velocity loss.
+    {
+        CHECK(ms::gun::thermalDispersionFactor(300.0) == Catch::Approx(1.0));
+        CHECK(ms::gun::thermalDispersionFactor(500.0) == Catch::Approx(1.0));
+        CHECK(ms::gun::thermalDispersionFactor(820.0) == Catch::Approx(2.5).margin(0.05));
+
+        struct EmptyScene final : ms::Scene {
+            sim::EnvironmentState env{};
+            std::vector<ms::Emission> ems;
+            std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+            double sigma(std::uint32_t, double, double, double&) const override { return 1.0; }
+            double pathLossDb(std::uint32_t, double) const override { return 100.0; }
+            const std::vector<ms::Emission>& emissions() const override { return ems; }
+            const sim::EnvironmentState& environment() const override { return env; }
+        } scene;
+
+        auto makeCard = [](const char* id, double cal, double rpm, double v0, double mp, int cap) {
+            ms::Card c;
+            c.id = id;
+            c.family = ms::Family::Gun;
+            auto setP = [&](const char* k, double v, const char* u) {
+                ms::Parameter p;
+                p.value = v;
+                p.unit = u;
+                c.parameters[k] = p;
+            };
+            setP("calibre_m", cal, "m");
+            setP("rate_of_fire_rpm", rpm, "rpm");
+            setP("muzzle_velocity_ms", v0, "m/s");
+            setP("projectile_kg", mp, "kg");
+            setP("shed_mass_kg", mp * 1.55, "kg");
+            setP("dispersion_rad", 0.002, "rad");
+            setP("capacity", static_cast<double>(cap), "1");
+            return c;
+        };
+        auto readRep = [](const ms::Model& m, std::string_view key) {
+            std::vector<ms::PayloadValue> vals;
+            m.report(vals);
+            for (const auto& pv : vals) if (std::string_view(pv.name) == key) return pv.value;
+            return std::numeric_limits<double>::quiet_NaN();
+        };
+
+        auto m61 = ms::gun::makeGun(makeCard("m61a1", 0.020, 6000.0, 1050.0, 0.101, 500), 1);
+        REQUIRE(m61 != nullptr);
+        sim::VehicleState own{};
+        own.altitudeMslM = 1000.0;
+        own.airspeedTrueMs = 240.0;
+        Rng rng(21002);
+
+        ms::PayloadTask shortBurst{};
+        shortBurst.kind = ms::TaskKind::Fire;
+        shortBurst.rounds = 40;
+        REQUIRE(m61->begin(shortBurst, 0.0) == ms::Reason::None);
+        ms::GunBurst gb{};
+        double firstDisp = 0.0;
+        for (int k = 1; k <= 20; ++k) {
+            m61->step(k * 0.05, own, scene, rng);
+            if (m61->takeBurst(gb) && firstDisp == 0.0) firstDisp = gb.dispersionRad;
+        }
+        CHECK(firstDisp == Catch::Approx(0.002).margin(1e-9)); // Short tactical burst has 0 thermal penalty
+        CHECK(readRep(*m61, "barrel_temp_k") > 315.0);
+        CHECK(readRep(*m61, "barrel_overheated") == Catch::Approx(0.0));
+
+        // Continuous sustained dump (420 more rounds) heats M61A1 past warning & widens dispersion.
+        ms::PayloadTask longDump{};
+        longDump.kind = ms::TaskKind::Fire;
+        longDump.rounds = 420;
+        REQUIRE(m61->begin(longDump, 1.0) == ms::Reason::None);
+        double hotDisp = 0.0;
+        double hotMuzzle = 1050.0;
+        for (int k = 1; k <= 100; ++k) {
+            m61->step(1.0 + k * 0.05, own, scene, rng);
+            if (m61->takeBurst(gb)) {
+                hotDisp = gb.dispersionRad;
+                hotMuzzle = gb.muzzleMs;
+            }
+        }
+        const double peakTemp = readRep(*m61, "barrel_temp_k");
+        CHECK(peakTemp > 620.0);
+        CHECK(readRep(*m61, "barrel_overheated") == Catch::Approx(1.0));
+        CHECK(hotDisp > 0.002 * 1.15);
+        CHECK(hotMuzzle < 1050.0);
+
+        // Ram airspeed convective cooling at identical altitude/ambient temperature: faster airflow cools much faster.
+        auto gFast = ms::gun::makeGun(makeCard("gsh-30-1", 0.030, 1500.0, 860.0, 0.390, 150), 1);
+        auto gSlow = ms::gun::makeGun(makeCard("gsh-30-1", 0.030, 1500.0, 860.0, 0.390, 150), 1);
+        ms::PayloadTask burst80{};
+        burst80.kind = ms::TaskKind::Fire;
+        burst80.rounds = 80;
+        REQUIRE(gFast->begin(burst80, 0.0) == ms::Reason::None);
+        REQUIRE(gSlow->begin(burst80, 0.0) == ms::Reason::None);
+        sim::VehicleState ownFast = own, ownSlow = own;
+        ownFast.altitudeMslM = 1000.0;
+        ownFast.airspeedTrueMs = 300.0;
+        ownSlow.altitudeMslM = 1000.0;
+        ownSlow.airspeedTrueMs = 60.0;
+        for (int k = 1; k <= 80; ++k) {
+            gFast->step(k * 0.05, own, scene, rng);
+            gSlow->step(k * 0.05, own, scene, rng);
+            (void)gFast->takeBurst(gb);
+            (void)gSlow->takeBurst(gb);
+        }
+        for (int k = 1; k <= 300; ++k) {
+            gFast->step(4.0 + k * 0.2, ownFast, scene, rng);
+            gSlow->step(4.0 + k * 0.2, ownSlow, scene, rng);
+        }
+        const double tFast = readRep(*gFast, "barrel_temp_k");
+        const double tSlow = readRep(*gSlow, "barrel_temp_k");
+        CHECK(tFast < tSlow - 25.0);
+    }
+
+    // 3. Closure 3: Asymmetric outboard BRU ejector-rack angular-momentum reaction (r x J_reaction).
+    {
+        auto measureDropRollRate = [](int stationNum) {
+            auto opt = makeOpts("pass21-eject-torque", 21003);
+            session::World w(opt);
+            session::VehicleSpec sp;
+            sp.name = "f16-drop";
+            sp.type = "jsbsim:f16c";
+            sp.initial.latitudeDeg = 35.0;
+            sp.initial.longitudeDeg = -117.0;
+            sp.initial.altitudeMslM = 5000.0;
+            sp.initial.airspeedTrueMs = 240.0;
+            sp.initial.headingDeg = 0.0;
+            const auto id = w.createVehicle(sp);
+            REQUIRE(id != 0u);
+            const int sta = findPayload(w, id, ms::Family::StoreStation);
+            REQUIRE(sta >= 0);
+            // Load symmetric pair on stations 3 & 7 first so pre-release flight is completely trimmed/wings-level!
+            REQUIRE(w.loadStore(id, static_cast<std::uint16_t>(sta), 3, "gbu-31") == ms::Reason::None);
+            REQUIRE(w.loadStore(id, static_cast<std::uint16_t>(sta), 7, "gbu-31") == ms::Reason::None);
+            setOperate(w, id, static_cast<std::uint16_t>(sta), ms::PayloadState::Operate);
+            w.step(15);
+
+            int dropIdx = -1;
+            for (const auto& si : w.stores(id)) {
+                if (si.station == stationNum && si.status == ms::StoreStatus::Loaded) {
+                    dropIdx = static_cast<int>(si.index);
+                    break;
+                }
+            }
+            REQUIRE(dropIdx >= 0);
+
+            const double pBefore = w.vehicleState(id)->angularRateBodyRadS[0];
+            ms::StrikeCommand sc{};
+            sc.payload = static_cast<std::uint16_t>(sta);
+            sc.stores = {static_cast<std::uint16_t>(dropIdx)};
+            sc.consent = true;
+            ms::CommandOptions co{};
+            co.source = control::Source::Override;
+            REQUIRE(w.submit(id, sc, co).accepted());
+            bool released = false;
+            for (int k = 0; k < 60 && !released; ++k) {
+                w.step(1);
+                if (!w.weapons().empty()) released = true;
+            }
+            REQUIRE(released);
+            const double pAfter = w.vehicleState(id)->angularRateBodyRadS[0];
+            return pAfter - pBefore;
+        };
+        const double dpRightDrop = measureDropRollRate(7); // y = +3.05 m, J_z < 0 -> H_x < 0 (right wing kicks UP!)
+        const double dpLeftDrop = measureDropRollRate(3);  // y = -3.05 m, J_z < 0 -> H_x > 0 (left wing kicks UP!)
+        CHECK(dpRightDrop < -0.15);
+        CHECK(dpLeftDrop > 0.15);
+        CHECK(dpRightDrop == Catch::Approx(-dpLeftDrop).margin(0.08));
+    }
+
+    // 4. Closure 4: Aircraft wheel brake disk heat sink, thermal fade & convective/radiative cooling.
+    {
+        auto opt = makeOpts("pass21-brake-fade", 21004);
+        session::World w(opt);
+        session::VehicleSpec sp;
+        sp.name = "f16-rto";
+        sp.type = "jsbsim:f16c";
+        sp.initial.latitudeDeg = 35.0;
+        sp.initial.longitudeDeg = -117.0;
+        sp.initial.altitudeMslM = 1.65;
+        sp.initial.airspeedTrueMs = 112.0; // Heavyweight max-energy RTO (~218 kt)
+        sp.initial.headingDeg = 0.0;
+        sp.initial.onGround = true;
+        const auto id = w.createVehicle(sp);
+        REQUIRE(id != 0u);
+        control::ActuatorCommand cmd{};
+        cmd.gearDown = 1.0;
+        cmd.throttle = 0.0;
+        cmd.brakeLeft = 0.85;  // Heavy anti-skid rolling braking (dissipates energy into brake disks!)
+        cmd.brakeRight = 0.85;
+        w.command(id, control::Command{cmd});
+
+        double peakBrakeK = 288.15;
+        double minFade = 1.0;
+        for (int k = 0; k < 360; ++k) {
+            w.command(id, control::Command{cmd});
+            w.step(1);
+            const auto* gc = w.groundContactState(id);
+            REQUIRE(gc != nullptr);
+            peakBrakeK = std::max(peakBrakeK, gc->maxBrakeTempK);
+            for (int wi = 0; wi < gc->wheelCount; ++wi) {
+                minFade = std::min(minFade, gc->wheels[static_cast<std::size_t>(wi)].brakeFadeFactor);
+            }
+            if (w.vehicleState(id)->airspeedTrueMs < 3.0) break;
+        }
+        const auto* gcStopped = w.groundContactState(id);
+        REQUIRE(gcStopped != nullptr);
+        CHECK(gcStopped->totalBrakeEnergyJ > 2.0e6);
+        CHECK(peakBrakeK > 800.0); // Heavy max-energy RTO pushes rotor heat sink deep into thermal fade regime
+        CHECK(minFade < 0.99);     // Measurable thermal brake fade observed
+        // Unbraked nose wheel (unit[0]) stays near ambient while main wheels (unit[1], unit[2]) absorb RTO energy
+        CHECK(gcStopped->wheels[0].brakeTempK < 305.0);
+        CHECK(gcStopped->wheels[1].brakeTempK > 750.0);
+        CHECK(gcStopped->wheels[2].brakeTempK > 750.0);
+
+        // Release brakes and let heat sink cool radiatively + convectively over 10 s
+        cmd.brakeLeft = 0.0;
+        cmd.brakeRight = 0.0;
+        w.command(id, control::Command{cmd});
+        const double tBeforeCool = gcStopped->maxBrakeTempK;
+        w.step(300); // 10 seconds cooldown
+        const double tAfterCool = w.groundContactState(id)->maxBrakeTempK;
+        CHECK(tAfterCool < tBeforeCool - 3.0);
+    }
+
+    // 5. Closure 5: Atmospheric optical turbulence (Hufnagel-Valley 5/7 Cn2, Fried r0, Rytov scintillation).
+    {
+        using namespace fsim::ms::optical;
+        const double cn2Low = hufnagelValleyCn2(50.0, 21.0, 0.8);
+        const double cn2Mid = hufnagelValleyCn2(5000.0, 21.0, 0.8);
+        const double cn2JetCalm = hufnagelValleyCn2(10000.0, 21.0, 0.2);
+        const double cn2JetWind = hufnagelValleyCn2(10000.0, 50.0, 0.2);
+        CHECK(cn2Low > cn2Mid * 50.0);
+        CHECK(cn2JetWind > cn2JetCalm * 3.0);
+
+        sim::EnvironmentState calmEnv{};
+        calmEnv.turbulence = 0.0;
+        calmEnv.windSpeedMs = 0.0;
+        const auto mCalm = opticalTurbulenceAlongPath(8000.0, 100.0, 100.0, 1.064, calmEnv);
+        CHECK(mCalm.seeingBlurRad == 0.0);
+        CHECK(mCalm.snrPenaltyFactor == 1.0);
+
+        sim::EnvironmentState turbEnv = calmEnv;
+        turbEnv.turbulence = 0.9;
+        turbEnv.windSpeedMs = 15.0;
+        const auto mLowTurb = opticalTurbulenceAlongPath(8000.0, 100.0, 100.0, 1.064, turbEnv);
+        const auto mHighTurb = opticalTurbulenceAlongPath(8000.0, 8000.0, 8000.0, 1.064, turbEnv);
+        CHECK(mLowTurb.friedR0M < 0.15);
+        CHECK(mLowTurb.seeingBlurRad > 1e-5);
+        CHECK(mLowTurb.rytovVariance > 0.5);
+        CHECK(mLowTurb.scintillationIndex > 0.3);
+        CHECK(mLowTurb.snrPenaltyFactor > 1.15);
+        CHECK(mHighTurb.friedR0M > mLowTurb.friedR0M * 5.0);
+        CHECK(mHighTurb.seeingBlurRad < mLowTurb.seeingBlurRad * 0.25);
+
+        const double lrfCalm = laserReturnSnr(8000.0, 100.0, 100.0, 4.0e5, 0.10, 1.064, 0.2, 2.5e-9, calmEnv);
+        const double lrfTurb = laserReturnSnr(8000.0, 100.0, 100.0, 4.0e5, 0.10, 1.064, 0.2, 2.5e-9, turbEnv);
+        CHECK(lrfTurb < lrfCalm * 0.90);
+    }
+}
