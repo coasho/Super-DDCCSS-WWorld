@@ -8,11 +8,13 @@
 #include "simulation/flight/PilotPhysiology.h"
 #include "simulation/flight/SurfaceUnitModel.h"
 #include "simulation/flight_control/Atmosphere.h"
+#include "fsim/GuidanceModes.h"
 #include "simulation/mission_systems/Cards.h"
 #include "simulation/mission_systems/Model.h"
 #include "simulation/mission_systems/comm/CommRelay.h"
 #include "simulation/mission_systems/comm/CommTerminal.h"
 #include "simulation/mission_systems/components/implementations/seeker/EngineeringSeekerV3.h"
+#include "simulation/mission_systems/damage/Damage.h"
 #include "simulation/mission_systems/damage/Debris.h"
 #include "simulation/mission_systems/damage/Destruction.h"
 #include "simulation/mission_systems/ea/Dircm.h"
@@ -5556,4 +5558,310 @@ TEST_CASE("Pass 14: Optical rain-rate unification and WMM-2025 cached Schmidt/tr
     CHECK(fSouth.northNt == Catch::Approx(5984.0).margin(0.06));
     CHECK(fSouth.eastNt == Catch::Approx(14760.1).margin(0.06));
     CHECK(fSouth.downNt == Catch::Approx(-49317.7).margin(0.06));
+}
+
+TEST_CASE("Pass 15: Compressible ICAO Doc 7488 / NASA RP-1046 Pitot CAS (Saint-Venant & Rayleigh) and non-ISA inversion",
+          "[physics][pass15][cas]") {
+    using namespace fsim::control;
+
+    // 1. Sea-level identity across subsonic, sonic, and supersonic Mach numbers.
+    CHECK(isa::speedOfSound(0.0) == Catch::Approx(isa::kSeaLevelSoundSpeed).margin(1e-9));
+    CHECK(isa::pressureRatio(0.0) == Catch::Approx(1.0).margin(1e-12));
+    for (double mach : {0.25, 0.85, 1.0, 1.4, 2.2}) {
+        const double tas = mach * isa::kSeaLevelSoundSpeed;
+        CHECK(isa::calibratedFromTrue(tas, 0.0) == Catch::Approx(tas).margin(1e-9));
+        CHECK(isa::trueFromCalibrated(tas, 0.0) == Catch::Approx(tas).margin(1e-9));
+    }
+
+    // 2. C^1 continuity across M = 1.0 between subsonic Saint-Venant and supersonic Rayleigh Pitot shock equations.
+    const double qcMinus = isa::impactPressureRatio(1.0 - 1e-6);
+    const double qcAt1 = isa::impactPressureRatio(1.0);
+    const double qcPlus = isa::impactPressureRatio(1.0 + 1e-6);
+    CHECK(qcAt1 == Catch::Approx(std::pow(1.2, 3.5) - 1.0).margin(1e-12));
+    CHECK((qcAt1 - qcMinus) / 1e-6 == Catch::Approx((qcPlus - qcAt1) / 1e-6).epsilon(1e-4));
+
+    // 3. Exact FL360 (11,000 m) compressibility verification against ICAO Doc 7488 / NASA RP-1046:
+    //    - Subsonic M=0.90 (TAS=265.56 m/s): EAS=144.74 m/s (281.4 kt), true compressible CAS=155.717 m/s (302.7 kt).
+    const double a11 = isa::speedOfSound(11000.0);
+    const double delta11 = isa::pressureRatio(11000.0);
+    CHECK(delta11 == Catch::Approx(0.223361).margin(1e-5));
+    const double casSub = isa::calibratedFromTrue(0.90 * a11, 11000.0);
+    const double easSub = 0.90 * a11 * std::sqrt(isa::densityRatio(11000.0));
+    CHECK(casSub == Catch::Approx(155.717089).margin(1e-4));
+    CHECK(casSub - easSub > 10.5); // > 20 kt real compressibility correction over EAS
+
+    //    - Supersonic M=1.60 (TAS=472.11 m/s): Rayleigh Pitot Pt2/P = 3.80497 -> CAS = 293.823 m/s (571.1 kt) vs EAS 257.32 m/s.
+    const double qcM16 = isa::impactPressureRatio(1.60);
+    CHECK(qcM16 + 1.0 == Catch::Approx(3.80497).margin(1e-4));
+    const double casSup = isa::calibratedFromTrue(1.60 * a11, 11000.0);
+    const double easSup = 1.60 * a11 * std::sqrt(isa::densityRatio(11000.0));
+    CHECK(casSup == Catch::Approx(293.823377).margin(1e-4));
+    CHECK(casSup - easSup > 36.0); // > 70 kt supersonic compressibility correction over EAS
+
+    // 4. Supersonic CAS > a0 (low-altitude dash at 2000 m, M=1.50 -> CAS ~ 461 m/s > 340.3 m/s) exercises Rayleigh inverse on both ends.
+    const double tasLowDash = 1.50 * isa::speedOfSound(2000.0);
+    const double casLowDash = isa::calibratedFromTrue(tasLowDash, 2000.0);
+    CHECK(casLowDash > isa::kSeaLevelSoundSpeed + 100.0);
+    CHECK(isa::trueFromCalibrated(casLowDash, 2000.0) == Catch::Approx(tasLowDash).margin(1e-9));
+
+    // 5. Machine-precision round-trip across 0..50 km and Mach 0.1..3.0, plus NaN/0 preservation.
+    for (double alt : {0.0, 5000.0, 11000.0, 20000.0, 35000.0, 50000.0}) {
+        const double a = isa::speedOfSound(alt);
+        for (double m : {0.1, 0.5, 0.95, 1.0, 1.05, 1.8, 3.0}) {
+            const double tas = m * a;
+            const double cas = isa::calibratedFromTrue(tas, alt);
+            CHECK(isa::trueFromCalibrated(cas, alt) == Catch::Approx(tas).margin(1e-9));
+        }
+    }
+    CHECK(isa::calibratedFromTrue(0.0, 11000.0) == 0.0);
+    CHECK(isa::trueFromCalibrated(0.0, 11000.0) == 0.0);
+    CHECK(std::isnan(isa::calibratedFromTrue(std::numeric_limits<double>::quiet_NaN(), 11000.0)));
+    CHECK(std::isnan(isa::trueFromCalibrated(std::numeric_limits<double>::quiet_NaN(), 11000.0)));
+
+    // 6. Guidance::trueAirspeedOf exact non-ISA compressible Pitot inversion from live state:
+    //    Hot day at high altitude (delta = 0.25, aLocal = 310 m/s), currently flying M = 0.70, commanded to 260 m/s CAS.
+    sim::VehicleState hotState{};
+    hotState.altitudeMslM = 11000.0;
+    hotState.mach = 0.70;
+    hotState.airspeedTrueMs = 0.70 * 310.0;
+    hotState.airspeedCalibratedMs = isa::calibratedFromTrueAt(hotState.airspeedTrueMs, 0.25, 310.0);
+    // Exact identity at current CAS
+    CHECK(trueAirspeedOf(hotState.airspeedCalibratedMs, SpeedReference::CalibratedAirspeed, hotState) ==
+          Catch::Approx(hotState.airspeedTrueMs).margin(1e-9));
+    // Large speed jump (260 m/s CAS): exact non-ISA compressible TAS vs linear ratio overshoot (~31 m/s error!)
+    const double exactJumpTas = isa::trueFromCalibratedAt(260.0, 0.25, 310.0);
+    const double guidanceJumpTas = trueAirspeedOf(260.0, SpeedReference::CalibratedAirspeed, hotState);
+    const double naiveLinearTas = 260.0 * hotState.airspeedTrueMs / hotState.airspeedCalibratedMs;
+    CHECK(guidanceJumpTas == Catch::Approx(exactJumpTas).margin(1e-9));
+    CHECK(std::abs(naiveLinearTas - exactJumpTas) > 25.0);
+}
+
+TEST_CASE("Pass 15: Kingery-Bulmash / Swisdak 1994 far-field blast power-law decay without artificial floor",
+          "[physics][pass15][damage]") {
+    using namespace fsim::ms::damage;
+
+    // 10 kg TNT free air -> hemispherical charge w = 5 kg -> w^(1/3) = 1.710 m/kg^(1/3).
+    // Swisdak upper fit limits Z = 198.5 (pressure) -> 339.4 m, Z = 158.7 (impulse) -> 271.4 m.
+    const Blast b500 = blastAt(10.0, 500.0, 101325.0, 288.15);
+    const Blast b1000 = blastAt(10.0, 1000.0, 101325.0, 288.15);
+    const Blast b2000 = blastAt(10.0, 2000.0, 101325.0, 288.15);
+    const Blast b20000 = blastAt(10.0, 20000.0, 101325.0, 288.15);
+
+    // Strictly monotonic decay far beyond Z = 198.5 (previously frozen at 250.3 Pa / 3.11 Pa*s forever!).
+    CHECK(b500.overpressurePa > b1000.overpressurePa);
+    CHECK(b1000.overpressurePa > b2000.overpressurePa);
+    CHECK(b20000.overpressurePa < 1.0); // Acoustic far-field at 20 km is < 1 Pa, not 250 Pa!
+    CHECK(b20000.overpressurePa > 0.0);
+
+    CHECK(b500.impulsePas > b1000.impulsePas);
+    CHECK(b1000.impulsePas > b2000.impulsePas);
+    CHECK(b20000.impulsePas < 0.05);
+    CHECK(b20000.impulsePas > 0.0);
+
+    // Exact Swisdak (1994) far-field power-law exponents: P ~ Z^-1.4066, I ~ Z^-1.062.
+    CHECK(b1000.overpressurePa / b500.overpressurePa == Catch::Approx(std::pow(2.0, -1.4066)).epsilon(1e-6));
+    CHECK(b2000.overpressurePa / b1000.overpressurePa == Catch::Approx(std::pow(2.0, -1.4066)).epsilon(1e-6));
+    CHECK(b1000.impulsePas / b500.impulsePas == Catch::Approx(std::pow(2.0, -1.062)).epsilon(1e-6));
+    CHECK(b2000.impulsePas / b1000.impulsePas == Catch::Approx(std::pow(2.0, -1.062)).epsilon(1e-6));
+}
+
+TEST_CASE("Pass 15: Cannon ballistics ECEF Coriolis (Eotvos + NH right deflection) and WindShearProfile jet coupling",
+          "[physics][pass15][ballistics]") {
+    auto fireAndMeasure = [](double latDeg, double hdgDeg, double altM, bool attachJetCrosswind,
+                             double& outForwardM, double& outRightM, double& outUpM) {
+        session::World w(makeOpts("pass15-gun-ballistics", 15001));
+        session::VehicleSpec spec;
+        spec.type = "jsbsim:f16c";
+        spec.name = "shooter";
+        spec.aircraftDir = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR);
+        spec.initial.latitudeDeg = latDeg;
+        spec.initial.longitudeDeg = 0.0;
+        spec.initial.altitudeMslM = altM;
+        spec.initial.headingDeg = hdgDeg;
+        spec.initial.airspeedTrueMs = 240.0;
+        spec.initial.enginesRunning = true;
+        spec.initial.fuelFraction = 0.6;
+        const std::uint32_t id = w.createVehicle(spec);
+        REQUIRE(id != 0u);
+
+        if (attachJetCrosswind) {
+            auto ws = std::make_unique<effects::WindShearProfile>();
+            ws->surfaceWindMs = 0.0;
+            ws->jetAltitudeM = altM;
+            ws->jetHalfWidthM = 2500.0;
+            ws->jetSpeedMs = 60.0;
+            // Wind blowing FROM West (270 deg) -> pushes projectiles strongly East (+Right when flying North!).
+            ws->jetFromDeg = 270.0;
+            w.addEffect(id, std::move(ws));
+        }
+
+        std::uint16_t gunIdx = 0;
+        bool foundGun = false;
+        for (const auto& p : w.missionSystems(id)->payloads()) {
+            if (p.family == ms::Family::Gun) {
+                gunIdx = p.index;
+                foundGun = true;
+                break;
+            }
+        }
+        REQUIRE(foundGun);
+        REQUIRE(w.submit(id, ms::StateCommand{gunIdx, ms::PayloadState::Operate}).accepted());
+        for (int i = 0; i < 30; ++i) {
+            if (w.missionSystems(id)->payloads()[gunIdx].state == ms::PayloadState::Operate) break;
+            w.step(1);
+        }
+        REQUIRE(w.missionSystems(id)->payloads()[gunIdx].state == ms::PayloadState::Operate);
+
+        // Fire a tight 1-round shot and track its exact ECEF displacement relative to launch point and initial direction.
+        ms::PayloadTask fire;
+        fire.payload = gunIdx;
+        fire.kind = ms::TaskKind::Fire;
+        fire.rounds = 1;
+        REQUIRE(w.submit(id, fire).accepted());
+        w.step(1);
+
+        const auto frame0 = w.combatVfxFrame();
+        REQUIRE(frame0.projectiles.size() == 1u);
+        const auto p0 = frame0.projectiles.front();
+        const double v0Mag = std::hypot(std::hypot(p0.velocityEcef[0], p0.velocityEcef[1]), p0.velocityEcef[2]);
+        REQUIRE(v0Mag > 900.0);
+
+        // Build local orthonormal basis (fwd, right, up) from launch geodetic position & initial velocity vector.
+        const double latRad = units::degreesToRadians(latDeg);
+        const double up[3] = {std::cos(latRad), 0.0, std::sin(latRad)};
+        double fwd[3] = {p0.velocityEcef[0] / v0Mag, p0.velocityEcef[1] / v0Mag, p0.velocityEcef[2] / v0Mag};
+        // Project fwd onto horizontal plane for clean right/forward decomposition
+        const double fDotU = fwd[0] * up[0] + fwd[1] * up[1] + fwd[2] * up[2];
+        double hFwd[3] = {fwd[0] - fDotU * up[0], fwd[1] - fDotU * up[1], fwd[2] - fDotU * up[2]};
+        const double hfNorm = std::hypot(std::hypot(hFwd[0], hFwd[1]), hFwd[2]);
+        for (double& c : hFwd) c /= hfNorm;
+        // right = hFwd x up
+        const double right[3] = {
+            hFwd[1] * up[2] - hFwd[2] * up[1],
+            hFwd[2] * up[0] - hFwd[0] * up[2],
+            hFwd[0] * up[1] - hFwd[1] * up[0]};
+
+        // Advance 2.5 seconds (75 ticks at 30 Hz) while projectile stays in flight.
+        w.step(75);
+        const auto frame1 = w.combatVfxFrame();
+        REQUIRE(frame1.projectiles.size() == 1u);
+        const auto p1 = frame1.projectiles.front();
+        const double dp[3] = {
+            p1.positionEcef[0] - p0.positionEcef[0],
+            p1.positionEcef[1] - p0.positionEcef[1],
+            p1.positionEcef[2] - p0.positionEcef[2]};
+        outForwardM = dp[0] * hFwd[0] + dp[1] * hFwd[1] + dp[2] * hFwd[2];
+        outRightM = dp[0] * right[0] + dp[1] * right[1] + dp[2] * right[2];
+        outUpM = dp[0] * up[0] + dp[1] * up[1] + dp[2] * up[2];
+    };
+
+    // 1. Equatorial Eotvos effect: firing due East experiences upward Coriolis +2*Omega*v (~+0.15 m/s^2)
+    //    whereas firing due West experiences downward Coriolis -2*Omega*v (~-0.15 m/s^2), producing > 0.6 m vertical separation in 2.5 s!
+    double fwdE = 0.0, rightE = 0.0, upE = 0.0;
+    double fwdW = 0.0, rightW = 0.0, upW = 0.0;
+    fireAndMeasure(0.0, 90.0, 5000.0, false, fwdE, rightE, upE);
+    fireAndMeasure(0.0, 270.0, 5000.0, false, fwdW, rightW, upW);
+    CHECK(upE - upW > 0.55);
+    CHECK(upE - upW < 1.50);
+
+    // 2. Northern Hemisphere (45 N) firing due North deflects RIGHT (Eastward) under Coriolis -2*Omega x v.
+    double fwdN = 0.0, rightN = 0.0, upN = 0.0;
+    fireAndMeasure(45.0, 0.0, 10000.0, false, fwdN, rightN, upN);
+    CHECK(rightN > 0.15);
+    CHECK(rightN < 0.80);
+
+    // 3. Altitude-stratified WindShearProfile coupling at 10,000 m with 60 m/s West-to-East jet stream:
+    //    Environment surface wind is 0, yet cannon projectile drifts strongly East (+right) with the jet stream!
+    double fwdJet = 0.0, rightJet = 0.0, upJet = 0.0;
+    fireAndMeasure(45.0, 0.0, 10000.0, true, fwdJet, rightJet, upJet);
+    CHECK(rightJet - rightN > 15.0);
+}
+
+TEST_CASE("Pass 15: ComintReceiver zero-allocation scratch buffers preserve exact classification across coasting and idle",
+          "[physics][pass15][comint]") {
+    ms::Card card;
+    card.id = "test-comint";
+    card.family = ms::Family::Esm;
+    auto setParam = [&](const char* key, double v, const char* unit) {
+        ms::Parameter p{};
+        p.value = v;
+        p.unit = unit;
+        card.parameters[key] = std::move(p);
+    };
+    setParam("sensitivity_dbm", -95.0, "dBm");
+    setParam("antenna_gain_dbi", 2.0, "dBi");
+    setParam("frequency_min_hz", 30.0e6, "Hz");
+    setParam("frequency_max_hz", 18.0e9, "Hz");
+    setParam("bearing_sigma_deg", 2.0, "deg");
+    setParam("bearing_floor_deg", 0.5, "deg");
+    setParam("memory_s", 3.0, "s");
+    setParam("comint", 1.0, "1");
+
+    auto base = ms::esm::makeReceiver(card);
+    REQUIRE(base);
+    auto comint = ms::esm::makeComintReceiver(card, std::move(base));
+    REQUIRE(comint);
+
+    sim::VehicleState own{};
+    own.latitudeRad = 0.6;
+    own.longitudeRad = -2.0;
+    own.altitudeMslM = 9000.0;
+    ms::rf::geodeticToEcef(own.latitudeRad, own.longitudeRad, own.altitudeMslM, own.positionEcef);
+    own.rotationBodyToEcef[0] = 1.0;
+    own.rotationBodyToEcef[4] = 1.0;
+    own.rotationBodyToEcef[8] = 1.0;
+
+    sim::VehicleState tx = own;
+    tx.longitudeRad += 0.05;
+    ms::rf::geodeticToEcef(tx.latitudeRad, tx.longitudeRad, tx.altitudeMslM, tx.positionEcef);
+
+    struct SimpleScene final : public ms::Scene {
+        sim::EnvironmentState env{};
+        std::vector<ms::Emission> ems;
+        std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+        double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+        const sim::EnvironmentState& environment() const override { return env; }
+        const std::vector<ms::Emission>& emissions() const noexcept override { return ems; }
+        double pathLossDb(std::uint32_t, double) const noexcept override { return 110.0; }
+        std::uint32_t ownEntity() const noexcept override { return 1u; }
+    };
+
+    SimpleScene sc;
+    ms::Emission link16{};
+    link16.entity = 2u;
+    link16.state = &tx;
+    link16.mode = ms::EmitterMode::Datalink;
+    link16.frequencyHz = 1.09e9; // L-band Link-16 TDMA
+    link16.bandwidthHz = 3.0e6;
+    link16.powerW = 200.0;
+    link16.peakPowerW = 200.0;
+    link16.peakGainDbi = 3.0;
+    link16.allRound = true;
+    sc.ems.push_back(link16);
+
+    auto reportVal = [&](const char* name) {
+        std::vector<ms::PayloadValue> rep;
+        comint->report(rep);
+        for (const auto& kv : rep) {
+            if (kv.name && std::string(kv.name) == name) return kv.value;
+        }
+        return std::numeric_limits<double>::quiet_NaN();
+    };
+
+    Rng rng(15002);
+    // Live emission step: detects L-band Link-16 network
+    comint->step(1.0, own, sc, rng);
+    CHECK(reportVal("comint_lband_contacts") == Catch::Approx(1.0));
+    CHECK(reportVal("comint_link16_nets") == Catch::Approx(1.0));
+
+    // Coasting step (emission ceases, contact stays in 3 s ESM memory): cached waveform preserves Link-16 classification!
+    sc.ems.clear();
+    comint->step(2.0, own, sc, rng);
+    CHECK(reportVal("comint_lband_contacts") == Catch::Approx(1.0));
+    CHECK(reportVal("comint_link16_nets") == Catch::Approx(1.0));
+
+    // After memory expiry (> 4.0 s): clears cleanly without dangling cache entries
+    comint->step(5.5, own, sc, rng);
+    CHECK(reportVal("comint_lband_contacts") == Catch::Approx(0.0));
+    CHECK(reportVal("comint_link16_nets") == Catch::Approx(0.0));
 }

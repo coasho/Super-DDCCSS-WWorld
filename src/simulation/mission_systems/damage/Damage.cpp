@@ -75,7 +75,12 @@ const Fit kImpulse[] = {{0.2, 0.96, {5.522, 1.117, 0.6, -0.292, -0.087}},
 
 template <std::size_t N>
 double fit(const Fit (&f)[N], double z) {
-    z = std::clamp(z, f[0].from, f[N - 1].to);
+    // Clamp only the near-field fireball boundary (Z < f[0].from). Beyond Swisdak's (1994)
+    // upper fit bound (Z > 198.5 m/kg^(1/3) pressure, Z > 158.7 m/kg^(1/3) impulse), the final
+    // segment is a pure far-field power law (c2=c3=c4=0: P ~ Z^-1.4066, I ~ Z^-1.062), so
+    // evaluating it without an upper clamp gives monotonic acoustic decay to 0 at large standoffs
+    // instead of a non-physical constant overpressure/impulse floor.
+    z = std::max(z, f[0].from);
     const Fit* use = &f[N - 1];
     for (const Fit& x : f)
         if (z <= x.to) {

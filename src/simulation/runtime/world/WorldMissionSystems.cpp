@@ -21,6 +21,7 @@
 #include "simulation/flight/Attitude.h"
 #include "simulation/flight/JsbsimModel.h"
 #include "simulation/flight/SurfaceUnitModel.h"
+#include "fsim/BuiltinEffects.h"
 #include "foundation/core/Geodesy.h"
 #include "foundation/core/Log.h"
 #include "foundation/core/Units.h"
@@ -2124,11 +2125,13 @@ void World::stepGunProjectiles(double dt) {
     };
 
     // Integrate and test one projectile over `stepDt` using sub-stepped RK4,
-    // air-relative wind velocity, ICAO ISA speed of sound/density, and published
-    // BRL/McCoy G7 Mach-dependent drag Cd(M) (NATO STANAG 4355).
-    const double windFromRad = units::degreesToRadians(environment_.windDirectionDeg);
-    const double windNorthMs = -environment_.windSpeedMs * std::cos(windFromRad);
-    const double windEastMs = -environment_.windSpeedMs * std::sin(windFromRad);
+    // altitude-stratified wind (coupled to shooter's WindShearProfile when present),
+    // ICAO ISA speed of sound/density, published BRL/McCoy G7 Mach-dependent drag Cd(M),
+    // WGS-84 Somigliana latitude+altitude gravity, and rotating-ECEF Coriolis acceleration
+    // -2 * Omega_E x v (NATO STANAG 4355 / WGS-84).
+    const double envWindFromRad = units::degreesToRadians(environment_.windDirectionDeg);
+    const double envWindNorthMs = -environment_.windSpeedMs * std::cos(envWindFromRad);
+    const double envWindEastMs = -environment_.windSpeedMs * std::sin(envWindFromRad);
     const double tSeaLevelK = (std::isfinite(environment_.temperatureSeaLevelK) && environment_.temperatureSeaLevelK > 150.0)
                                   ? environment_.temperatureSeaLevelK
                                   : 288.15;
@@ -2136,22 +2139,86 @@ void World::stepGunProjectiles(double dt) {
                                    ? environment_.pressureSeaLevelPa
                                    : 101325.0;
 
+    // Resolve optional active WindShearProfile attached to a shooter so high-altitude cannon
+    // projectiles experience the exact same Ekman boundary layer + Gaussian jet stream wind field.
+    auto findWindShear = [&](std::uint32_t shooterId) noexcept -> const effects::WindShearProfile* {
+        for (const auto& entry : entries_) {
+            if (!entry || entry->info.id != shooterId) continue;
+            for (const auto& fx : entry->effects) {
+                if (!fx || !fx->enabled) continue;
+                if (const auto* ws = dynamic_cast<const effects::WindShearProfile*>(fx.get())) {
+                    return ws;
+                }
+            }
+            break;
+        }
+        return nullptr;
+    };
+
+    auto sampleWindNed = [&](const effects::WindShearProfile* ws, double lat, double lon, double altM,
+                             double& wNorthOut, double& wEastOut) noexcept {
+        if (!ws) {
+            wNorthOut = envWindNorthMs;
+            wEastOut = envWindEastMs;
+            return;
+        }
+        const double groundH = ground_ ? ground_->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
+        const double altMsl = std::max(0.0, altM);
+        const double altAgl = std::max(0.0, altM - (std::isfinite(groundH) ? groundH : 0.0));
+        double wNorth = 0.0, wEast = 0.0;
+        if (ws->surfaceWindMs > 0.0) {
+            const double z0 = std::clamp(ws->surfaceRoughnessM, 1e-4, 2.0);
+            const double zEff = std::clamp(altAgl, std::max(1.0, z0 * 2.0), 1000.0);
+            const double logScale = std::log(zEff / z0) / std::max(std::log(10.0 / z0), 0.2);
+            const double speed = ws->surfaceWindMs * std::clamp(logScale, 0.25, 2.2);
+            const double hemiSign = (lat < 0.0) ? -1.0 : 1.0;
+            const double ekmanFrac = std::clamp(altAgl / 1000.0, 0.0, 1.0);
+            const double fromRad = (ws->surfaceFromDeg + hemiSign * ws->ekmanVeerDeg * ekmanFrac) * units::kDegreesToRadians;
+            wNorth += -speed * std::cos(fromRad);
+            wEast += -speed * std::sin(fromRad);
+        } else {
+            wNorth += envWindNorthMs;
+            wEast += envWindEastMs;
+        }
+        if (ws->jetSpeedMs > 0.0 && ws->jetHalfWidthM > 10.0) {
+            const double dz = (altMsl - ws->jetAltitudeM) / ws->jetHalfWidthM;
+            const double jetFrac = std::exp(-0.5 * dz * dz);
+            const double aglMask = std::clamp(altAgl / 500.0, 0.0, 1.0);
+            const double speed = ws->jetSpeedMs * jetFrac * aglMask;
+            const double fromRad = ws->jetFromDeg * units::kDegreesToRadians;
+            wNorth += -speed * std::cos(fromRad);
+            wEast += -speed * std::sin(fromRad);
+        }
+        wNorthOut = wNorth;
+        wEastOut = wEast;
+    };
+
     auto advanceOne = [&](GunProjectile& proj, double stepDt) -> bool {
         if (proj.ageS >= proj.maxAgeS) return false;
         double lat = 0.0, lon = 0.0, altM = 0.0, up[3] = {0.0, 0.0, 1.0};
         ecefToGeodetic(proj.positionEcef, lat, lon, altM, up);
 
-        // Local NED -> ECEF wind velocity at projectile position
+        // Local NED -> ECEF wind velocity at projectile position (including WindShearProfile if active).
+        double windNorthMs = envWindNorthMs, windEastMs = envWindEastMs;
+        sampleWindNed(findWindShear(proj.shooter), lat, lon, altM, windNorthMs, windEastMs);
         const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
         const double windEcef[3] = {
             -sl * co * windNorthMs - so * windEastMs,
             -sl * so * windNorthMs + co * windEastMs,
             cl * windNorthMs};
 
-        constexpr double kG0 = 9.80665;
-        constexpr double kGammaR = 1.4 * 287.05287; // Dry air gamma * R (m^2 / (s^2 K))
+        // WGS-84 Somigliana normal gravity at geodetic latitude (includes Earth centrifugal term).
+        constexpr double kGeEq = 9.7803253359;              // m/s^2 equatorial normal gravity (NGA STND 0036)
+        constexpr double kSomiglianaK = 0.00193185265241;   // WGS-84 Somigliana constant
+        constexpr double kWgs84E2 = 0.0066943799901413165;  // WGS-84 first eccentricity squared
+        constexpr double kMeanEarthRadiusM = 6371008.8;     // IUGG mean Earth radius (m)
+        constexpr double kTwoEarthOmega = 2.0 * 7.292115e-5; // 2 * Omega_Earth (rad/s, WGS-84 / STANAG 4355)
+        constexpr double kGammaR = 1.4 * 287.05287;          // Dry air gamma * R (m^2 / (s^2 K))
+        const double sin2Lat = sl * sl;
+        const double gSurface = kGeEq * (1.0 + kSomiglianaK * sin2Lat) / std::sqrt(1.0 - kWgs84E2 * sin2Lat);
+
         auto accelAt = [&](const double p[3], const double v[3], double aOut[3]) noexcept {
-            // Altitude perturbation along local up vector for accurate non-standard ISA density/Mach across sub-steps
+            // Altitude perturbation along local up vector for accurate non-standard ISA density/Mach & free-air gravity
             const double dh = (p[0] - proj.positionEcef[0]) * up[0] +
                               (p[1] - proj.positionEcef[1]) * up[1] +
                               (p[2] - proj.positionEcef[2]) * up[2];
@@ -2164,9 +2231,12 @@ void World::stepGunProjectiles(double dt) {
             const double mach = vRel / std::max(soundMs, 100.0);
             // Scale card's calibrated supersonic dragK by BRL/McCoy G7 Cd(M) / 0.30
             const double kMach = proj.dragK * (ms::gun::g7DragCoefficient(mach) / 0.30);
-            for (int k = 0; k < 3; ++k) {
-                aOut[k] = -kMach * rhoRatio * vRel * vr[k] - kG0 * up[k];
-            }
+            const double rScale = kMeanEarthRadiusM / (kMeanEarthRadiusM + h);
+            const double gLocal = gSurface * rScale * rScale;
+            // Rotating-ECEF Coriolis acceleration: -2 * (0, 0, Omega_E) x v = (+2*Omega_E*vy, -2*Omega_E*vx, 0).
+            aOut[0] = -kMach * rhoRatio * vRel * vr[0] - gLocal * up[0] + kTwoEarthOmega * v[1];
+            aOut[1] = -kMach * rhoRatio * vRel * vr[1] - gLocal * up[1] - kTwoEarthOmega * v[0];
+            aOut[2] = -kMach * rhoRatio * vRel * vr[2] - gLocal * up[2];
         };
 
         double p0[3], p1[3], v1[3];

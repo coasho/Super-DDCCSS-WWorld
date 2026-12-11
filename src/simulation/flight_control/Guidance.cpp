@@ -101,7 +101,16 @@ double trueAirspeedOf(double speed, SpeedReference reference, const sim::Vehicle
     switch (reference) {
     case SpeedReference::TrueAirspeed: return speed;
     case SpeedReference::CalibratedAirspeed:
-        return s.airspeedCalibratedMs > 10.0 ? speed * s.airspeedTrueMs / s.airspeedCalibratedMs : isa::trueFromCalibrated(speed, s.altitudeMslM);
+        // Infer exact local static pressure ratio delta = P/P0 and sound speed a = TAS/M from the
+        // aircraft's live Pitot state (handles both compressibility across Mach regimes and non-ISA days).
+        if (s.airspeedCalibratedMs > 10.0 && s.mach > 0.05 && s.airspeedTrueMs > 10.0) {
+            const double qc0Now = isa::impactPressureRatio(s.airspeedCalibratedMs / isa::kSeaLevelSoundSpeed);
+            const double qcPNow = isa::impactPressureRatio(s.mach);
+            if (qc0Now > 0.0 && qcPNow > 0.0) {
+                return isa::trueFromCalibratedAt(speed, qc0Now / qcPNow, s.airspeedTrueMs / s.mach);
+            }
+        }
+        return isa::trueFromCalibrated(speed, s.altitudeMslM);
     case SpeedReference::Mach: return speed * (s.mach > 0.05 ? s.airspeedTrueMs / s.mach : isa::speedOfSound(s.altitudeMslM));
     default: return std::numeric_limits<double>::quiet_NaN();
     }

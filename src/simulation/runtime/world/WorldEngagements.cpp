@@ -954,11 +954,14 @@ void World::prepareEngagements() {
                         if (i0 + 1 < firstNonFlat && kBand <= firstNonFlat) {
                             bandPrefixFlat = true;
                             terrain = rayFlatH;
+                        } else if (ground_) {
+                            const double exactH = ground_->pointHeightAboveEllipsoidM(place.latitudeRad, place.longitudeRad);
+                            if (std::isfinite(exactH)) terrain = std::max(0.0, exactH);
                         }
                     }
                     if (!std::isfinite(terrain)) continue;
                     if (!bandPrefixFlat && dBand > 0.0) {
-                        const int limitIdx = kBand - 2;
+                        const int limitIdx = std::min(kBand - 2, nRay - 2);
                         for (int ri = std::max(1, prefixScanned + 1); ri <= limitIdx; ++ri) {
                             const double di = raySpacing * static_cast<double>(ri);
                             const double slope = (rayHeights[ri] - pl.rxOrigin.heightM) / di - di * kEarthBulge;
@@ -969,11 +972,12 @@ void World::prepareEngagements() {
                         }
                         if (limitIdx > prefixScanned) prefixScanned = limitIdx;
                         if (maxObstIdx >= 1 && maxObstIdx <= limitIdx) {
-                            const double spBand = dBand / static_cast<double>(kBand - 1);
-                            const double diMax = spBand * static_cast<double>(maxObstIdx);
-                            const double clrMax = pl.rxOrigin.heightM + ((terrain - pl.rxOrigin.heightM) / dBand) * diMax -
-                                                  diMax * (dBand - diMax) * kEarthBulge - rayHeights[maxObstIdx];
-                            if (clrMax < 0.0) continue;
+                            const double diMax = raySpacing * static_cast<double>(maxObstIdx);
+                            if (diMax < dBand) {
+                                const double clrMax = pl.rxOrigin.heightM + ((terrain - pl.rxOrigin.heightM) / dBand) * diMax -
+                                                      diMax * (dBand - diMax) * kEarthBulge - rayHeights[maxObstIdx];
+                                if (clrMax < -5.0) continue;
+                            }
                         }
                     }
                     double xyz[3];
@@ -1041,12 +1045,8 @@ void World::prepareEngagements() {
                                 pl.rxOrigin, {place.latitudeRad, place.longitudeRad, terrain},
                                 path, nullptr, nBand, spBand, rayFlatH);
                         } else {
-                            const double savedEnd = rayHeights[kBand - 1];
-                            rayHeights[kBand - 1] = terrain;
-                            pr = ms::rf::computePathFromProfile(
-                                pl.rxOrigin, {place.latitudeRad, place.longitudeRad, terrain},
-                                path, rayHeights, kBand, dBand / static_cast<double>(kBand - 1));
-                            rayHeights[kBand - 1] = savedEnd;
+                            pr = ms::rf::computePath(
+                                pl.rxOrigin, {place.latitudeRad, place.longitudeRad, terrain}, path);
                         }
                         if (pr.terrainMasked || !std::isfinite(pr.totalDb) || !std::isfinite(pr.freeSpaceDb)) continue;
                         ms::components::SeekerSceneV3 sc;
@@ -1838,12 +1838,15 @@ void World::prepareEngagements() {
                                 if (i0 + 1 < firstNonFlat && kBand <= firstNonFlat) {
                                     bandPrefixFlat = true;
                                     terrain = rayFlatH;
+                                } else if (ground_) {
+                                    const double exactH = ground_->pointHeightAboveEllipsoidM(place.latitudeRad, place.longitudeRad);
+                                    if (std::isfinite(exactH)) terrain = std::max(0.0, exactH);
                                 }
                             }
                             if (!std::isfinite(terrain)) continue;
                             if (!bandPrefixFlat && dBand > 0.0) {
                                 // Advance running max obstruction index over newly crossed interior samples [1..kBand-2].
-                                const int limitIdx = kBand - 2;
+                                const int limitIdx = std::min(kBand - 2, nRay - 2);
                                 for (int ri = std::max(1, prefixScanned + 1); ri <= limitIdx; ++ri) {
                                     const double di = raySpacing * static_cast<double>(ri);
                                     const double slope = (rayHeights[ri] - s.altitudeMslM) / di - di * kEarthBulge;
@@ -1854,11 +1857,12 @@ void World::prepareEngagements() {
                                 }
                                 if (limitIdx > prefixScanned) prefixScanned = limitIdx;
                                 if (maxObstIdx >= 1 && maxObstIdx <= limitIdx) {
-                                    const double spBand = dBand / static_cast<double>(kBand - 1);
-                                    const double diMax = spBand * static_cast<double>(maxObstIdx);
-                                    const double clrMax = s.altitudeMslM + ((terrain - s.altitudeMslM) / dBand) * diMax -
-                                                          diMax * (dBand - diMax) * kEarthBulge - rayHeights[maxObstIdx];
-                                    if (clrMax < 0.0) continue; // Exact proof of Path.cpp terrain masking!
+                                    const double diMax = raySpacing * static_cast<double>(maxObstIdx);
+                                    if (diMax < dBand) {
+                                        const double clrMax = s.altitudeMslM + ((terrain - s.altitudeMslM) / dBand) * diMax -
+                                                              diMax * (dBand - diMax) * kEarthBulge - rayHeights[maxObstIdx];
+                                        if (clrMax < -5.0) continue; // Conservative O(1) deep terrain-mask pre-screen
+                                    }
                                 }
                             }
                             double xyz[3];
@@ -1931,12 +1935,8 @@ void World::prepareEngagements() {
                                         rxOrigin, {place.latitudeRad, place.longitudeRad, terrain},
                                         path, nullptr, nBand, spBand, rayFlatH);
                                 } else {
-                                    const double savedEnd = rayHeights[kBand - 1];
-                                    rayHeights[kBand - 1] = terrain;
-                                    pr = ms::rf::computePathFromProfile(
-                                        rxOrigin, {place.latitudeRad, place.longitudeRad, terrain},
-                                        path, rayHeights, kBand, dBand / static_cast<double>(kBand - 1));
-                                    rayHeights[kBand - 1] = savedEnd;
+                                    pr = ms::rf::computePath(
+                                        rxOrigin, {place.latitudeRad, place.longitudeRad, terrain}, path);
                                 }
                                 if (pr.terrainMasked || !std::isfinite(pr.totalDb) || !std::isfinite(pr.freeSpaceDb)) continue;
                                 ms::components::SeekerSceneV3 sc;

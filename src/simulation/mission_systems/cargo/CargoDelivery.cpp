@@ -83,9 +83,18 @@ public:
         const double aglM = std::isfinite(own.altitudeAglM) ? own.altitudeAglM : own.altitudeMslM;
         const double altMslM = std::isfinite(own.altitudeMslM) ? std::max(own.altitudeMslM, 0.0) : 0.0;
         const double tasMs = own.airspeedTrueMs;
-        const double casMs = (std::isfinite(own.airspeedCalibratedMs) && own.airspeedCalibratedMs > 1.0)
-                                 ? own.airspeedCalibratedMs
-                                 : (std::isfinite(tasMs) ? tasMs * std::sqrt(geom::densityRatio(altMslM)) : kNan);
+        double casMs = kNan;
+        if (std::isfinite(own.airspeedCalibratedMs) && own.airspeedCalibratedMs > 1.0) {
+            casMs = own.airspeedCalibratedMs;
+        } else if (std::isfinite(tasMs) && tasMs > 0.0) {
+            // Compressible Saint-Venant Pitot CAS fallback (ICAO Doc 7488) when FDM CAS is omitted.
+            const double tempK = (altMslM <= 11000.0) ? (288.15 - 0.0065 * altMslM) : 216.65;
+            const double delta = geom::densityRatio(altMslM) * (tempK / 288.15);
+            const double aLocal = std::sqrt(1.4 * 287.053 * tempK);
+            const double mach = std::min(tasMs / aLocal, 1.0);
+            const double qcOverP0 = (std::pow(1.0 + 0.2 * mach * mach, 3.5) - 1.0) * delta;
+            casMs = 340.2940650819523 * std::sqrt(5.0 * (std::pow(qcOverP0 + 1.0, 2.0 / 7.0) - 1.0));
+        }
         const double rollRad = std::isfinite(own.eulerRad[0]) ? own.eulerRad[0] : 0.0;
         const double pitchRad = std::isfinite(own.eulerRad[1]) ? own.eulerRad[1] : 0.0;
         const double loadG = std::isfinite(own.loadFactor) ? own.loadFactor : 1.0;
