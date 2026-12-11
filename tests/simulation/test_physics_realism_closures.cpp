@@ -7528,3 +7528,347 @@ TEST_CASE("Pass 18 realism and performance closures: SMTI STAP MDV, ESM channeli
         CHECK(r1 == r2); // Bit-exact 0-ULP determinism!
     }
 }
+
+TEST_CASE("Pass 19 physics realism & performance closures: Miller-Brown rough sea, G-suit lag/recline, SAL bistatic/divergence, DMS thermal+Ku rain fade, ARM spiral pattern, and IMM-JPDA mode bank",
+          "[physics][pass19]") {
+    constexpr double kDeg = units::kDegreesToRadians;
+    constexpr double kEarthM = 6371008.8;
+
+    // Closure 1: Pierson-Moskowitz RMS sea roughness + Miller-Brown-Vegh (1984) specular attenuation factor
+    {
+        const double hCalm = ms::radar::MeasurementErrors::seaRmsHeightFromWindM(0.0);
+        const double hBreeze = ms::radar::MeasurementErrors::seaRmsHeightFromWindM(10.0);
+        const double hGale = ms::radar::MeasurementErrors::seaRmsHeightFromWindM(20.0);
+        CHECK(hCalm == 0.0);
+        CHECK(hBreeze == Catch::Approx(0.5334).margin(0.02)); // H_s ~ 2.1 m (Sea State 4)
+        CHECK(hGale == Catch::Approx(2.1337).margin(0.05));   // H_s ~ 8.5 m (Sea State 7)
+
+        const double lambdaX = 0.03; // 10 GHz X-band
+        const double sinPsi = std::sin(2.0 * kDeg);
+        const double rhoCalm = ms::radar::MeasurementErrors::roughSurfaceSpecularFactor(hCalm, sinPsi, lambdaX);
+        const double rhoBreeze = ms::radar::MeasurementErrors::roughSurfaceSpecularFactor(hBreeze, sinPsi, lambdaX);
+        const double rhoGale = ms::radar::MeasurementErrors::roughSurfaceSpecularFactor(hGale, sinPsi, lambdaX);
+        CHECK(rhoCalm == Catch::Approx(1.0).margin(1e-9));
+        CHECK(rhoBreeze < 0.30);
+        CHECK(rhoGale < rhoBreeze);
+        CHECK(rhoGale > 0.0);
+    }
+
+    // Closure 2: Anti-G suit pneumatic inflation lag (tau=1.1 s) + verified seat recline hydrostatic bonus (F-16 30 deg vs F-15 13 deg)
+    {
+        sim::PilotPhysiology pStd, pReclined;
+        pStd.configure(true, true, 1901u, 13.0);
+        pReclined.configure(true, true, 1901u, 30.0);
+        // Reclined 30 deg ACES-II seat yields higher resting hydrostatic G tolerance than standard 13 deg seat!
+        CHECK(pReclined.spec().restingToleranceG > pStd.spec().restingToleranceG + 0.35);
+
+        // Rapid-onset 9g pull: compare immediate G tolerance on step 2 of 9g (same zero dG/dt onset penalty)
+        // when G-suit starts uninflated (1g -> 9g, pneumatic lag tau=1.1 s) vs pre-inflated (4.2g -> 9g).
+        sim::PilotPhysiology pLag;
+        pLag.configure(true, true, 1902u, 13.0);
+        pLag.step(1.0, 0.1);
+        for (int i = 0; i < 2; ++i) pLag.step(9.0, 0.1); // t = 0.2 s at 9g (suit only ~17% inflated)
+        const double tolEarly = pLag.state().effectiveToleranceG;
+        sim::PilotPhysiology pSlow;
+        pSlow.configure(true, true, 1902u, 13.0);
+        for (int i = 0; i < 30; ++i) pSlow.step(4.2, 0.1); // Pre-inflate G-suit to ~60% at 4.2g without draining AGSM stamina
+        for (int i = 0; i < 2; ++i) pSlow.step(9.0, 0.1);  // Same 2 steps at 9g (matching onsetRate == 0)
+        const double tolPreInflated = pSlow.state().effectiveToleranceG;
+        CHECK(tolPreInflated > tolEarly + 0.45); // MIL-V-87255 1.5..6.0g valve lag: +0.51 g immediate advantage!
+
+        // Live World verifies F-16C (30 deg seat) gets higher resting tolerance than F-15C (13 deg seat).
+        session::World w(makeOpts("pass19-seat-recline", 19002));
+        session::VehicleSpec f16, f15;
+        f16.type = "jsbsim:f16c"; f16.name = "viper";
+        f16.initial.latitudeDeg = 35.0; f16.initial.longitudeDeg = -117.0; f16.initial.altitudeMslM = 5000.0; f16.initial.airspeedTrueMs = 220.0;
+        f15.type = "jsbsim:f15c"; f15.name = "eagle";
+        f15.initial.latitudeDeg = 35.1; f15.initial.longitudeDeg = -117.0; f15.initial.altitudeMslM = 5000.0; f15.initial.airspeedTrueMs = 220.0;
+        const auto id16 = w.createVehicle(f16);
+        const auto id15 = w.createVehicle(f15);
+        REQUIRE(id16 != 0u);
+        REQUIRE(id15 != 0u);
+        w.step(1);
+        const auto ph16 = w.pilotPhysiology(id16);
+        const auto ph15 = w.pilotPhysiology(id15);
+        REQUIRE(ph16.manned);
+        REQUIRE(ph15.manned);
+        CHECK(ph16.effectiveToleranceG > ph15.effectiveToleranceG + 0.35);
+    }
+
+    // Closure 3: SAL 3-D Lambertian bistatic facet normal & Gaussian beam divergence on OpticalSensor LaserSpot
+    {
+        session::World w(makeOpts("pass19-sal-bistatic", 19003));
+        session::VehicleSpec tgt;
+        tgt.type = "surface:sam_s400";
+        tgt.name = "red-sam";
+        tgt.initial.latitudeDeg = 35.0;
+        tgt.initial.longitudeDeg = -117.0;
+        tgt.initial.altitudeMslM = 0.0;
+        tgt.initial.onGround = true;
+        const auto tgtId = w.createVehicle(tgt);
+        REQUIRE(tgtId != 0u);
+
+        session::VehicleSpec f16;
+        f16.type = "jsbsim:f35a"; // Built-in internal AN/AAQ-40 EOTS laser designator!
+        f16.name = "blue-lase";
+        f16.initial.latitudeDeg = 35.0 - 8000.0 / kEarthM / kDeg;
+        f16.initial.longitudeDeg = -117.0;
+        f16.initial.altitudeMslM = 5000.0; // >32 deg depression -> upper horizontal roof facet illuminated (zenith normal)
+        f16.initial.headingDeg = 0.0;
+        f16.initial.airspeedTrueMs = 210.0;
+        const auto f16Id = w.createVehicle(f16);
+        REQUIRE(f16Id != 0u);
+        holdLevel(w, f16Id, 0.0, 210.0);
+
+        const int tgpIdx = findLaserOpticalPayload(w, f16Id);
+        REQUIRE(tgpIdx >= 0);
+        setOperate(w, f16Id, static_cast<std::uint16_t>(tgpIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 200; ++k) {
+            w.step(1);
+            const auto* h = w.missionSystems(f16Id);
+            if (h && h->payloads()[static_cast<std::size_t>(tgpIdx)].state == ms::PayloadState::Operate) break;
+        }
+        ms::PayloadTask searchTask;
+        searchTask.payload = static_cast<std::uint16_t>(tgpIdx);
+        searchTask.kind = ms::TaskKind::Search;
+        searchTask.azimuthCentreRad = 0.0;
+        searchTask.elevationCentreRad = -25.0 * kDeg;
+        searchTask.azimuthHalfWidthRad = 60.0 * kDeg;
+        searchTask.elevationHalfWidthRad = 55.0 * kDeg;
+        REQUIRE(w.submit(f16Id, searchTask).accepted());
+
+        std::uint64_t tgtContactId = 0;
+        for (int k = 0; k < 45; ++k) {
+            w.step(1);
+            for (const auto& c : w.missionSystems(f16Id)->contacts(static_cast<std::uint16_t>(tgpIdx))) {
+                if (c.truth == tgtId) { tgtContactId = c.id; break; }
+            }
+            if (tgtContactId != 0u) break;
+        }
+        REQUIRE(tgtContactId != 0u);
+
+        ms::PayloadTask trackTask;
+        trackTask.payload = static_cast<std::uint16_t>(tgpIdx);
+        trackTask.kind = ms::TaskKind::Track;
+        trackTask.contact = tgtContactId;
+        REQUIRE(w.submit(f16Id, trackTask).accepted());
+        w.step(5);
+
+        std::vector<ms::LaserSpot> spots;
+        w.missionSystems(f16Id)->laserSpots(spots);
+        REQUIRE(!spots.empty());
+        const ms::LaserSpot& spot = spots.front();
+        CHECK(spot.beamDivergenceMrad == Catch::Approx(0.30).margin(0.05));
+        CHECK(spot.targetRadiusM > 3.0);
+        const double nLen = std::sqrt(spot.spotNormalEcef[0] * spot.spotNormalEcef[0] +
+                                      spot.spotNormalEcef[1] * spot.spotNormalEcef[1] +
+                                      spot.spotNormalEcef[2] * spot.spotNormalEcef[2]);
+        CHECK(nLen == Catch::Approx(1.0).margin(1e-4));
+        const double tUp[3] = {
+            std::cos(35.0 * kDeg) * std::cos(-117.0 * kDeg),
+            std::cos(35.0 * kDeg) * std::sin(-117.0 * kDeg),
+            std::sin(35.0 * kDeg)};
+        const double dotUp = spot.spotNormalEcef[0] * tUp[0] + spot.spotNormalEcef[1] * tUp[1] + spot.spotNormalEcef[2] * tUp[2];
+        CHECK(dotUp > 0.98);
+    }
+
+    // Closure 4: DMS unjammed thermal noise floor + ITU-R P.838-3 heavy rain fades Ku-band (15 GHz) while L-band (1.09 GHz) closes
+    {
+        auto testDmsRain = [&](double freqHz, double precip) -> int {
+            session::World w(makeOpts("pass19-dms-rain", 19004));
+            sim::EnvironmentState env = w.environment();
+            env.precipitation = precip;
+            w.setEnvironment(env);
+
+            comm::NetSpec net;
+            net.name = "test-net";
+            net.frequencyHz = freqHz;
+            net.rangeM = 200000.0;
+            net.lineOfSight = true;
+            net.dataRateBps = 250000.0;
+            net.latencyS = 0.05;
+            net.jitterS = 0.0;
+            const auto netId = w.createNet(net);
+            REQUIRE(netId != 0u);
+
+            comm::C2NodeSpec n1, n2;
+            n1.name = "c2-tx"; n1.latitudeRad = 35.0 * kDeg; n1.longitudeRad = -117.0 * kDeg; n1.altitudeMslM = 1500.0;
+            n2.name = "c2-rx"; n2.latitudeRad = 35.0 * kDeg; n2.longitudeRad = (-117.0 + (32000.0 / (kEarthM * std::cos(35.0 * kDeg))) / kDeg) * kDeg; n2.altitudeMslM = 1500.0;
+            const auto id1 = w.createC2Node(n1);
+            const auto id2 = w.createC2Node(n2);
+            REQUIRE(id1 != 0u);
+            REQUIRE(id2 != 0u);
+            REQUIRE(w.joinNet(id1, netId));
+            REQUIRE(w.joinNet(id2, netId));
+            REQUIRE(w.dms().subscribeAll(id2, true));
+
+            int rxCount = 0;
+            for (int k = 0; k < 20; ++k) {
+                if (k == 2) {
+                    comm::DmsMessage m{};
+                    m.topic = comm::topic::kFreeForm + 19u;
+                    m.bytes = {'P', '1', '9'};
+                    comm::DmsReason why = comm::DmsReason::None;
+                    (void)w.dms().send(id1, m, w.simTime(), why);
+                }
+                w.step(1);
+                rxCount += static_cast<int>(w.dms().take(id2).size());
+            }
+            return rxCount;
+        };
+
+        // Zero jammers present! In clear air both 1.09 GHz and 15 GHz close cleanly over 32 km.
+        CHECK(testDmsRain(1.09e9, 0.0) >= 1);
+        CHECK(testDmsRain(15.0e9, 0.0) >= 1);
+        // Under heavy rain (precip=1.0 -> 50 mm/h ITU-R P.838-3), L-band 1.09 GHz punches through while Ku-band 15 GHz drops out!
+        CHECK(testDmsRain(1.09e9, 1.0) >= 1);
+        CHECK(testDmsRain(15.0e9, 1.0) == 0);
+    }
+
+    // Closure 5: Passive ARM cavity-backed spiral pattern (boresight lock vs rear-aspect -20 dB bulkhead blockage)
+    {
+        auto testArmLock = [&](double headingDeg) -> bool {
+            session::World w(makeOpts("pass19-arm-spiral", 19005));
+            session::VehicleSpec sam;
+            sam.type = "surface:sam_s400";
+            sam.name = "red-sam";
+            sam.initial.latitudeDeg = 35.0;
+            sam.initial.longitudeDeg = -117.0 + (28000.0 / (kEarthM * std::cos(35.0 * kDeg))) / kDeg;
+            sam.initial.altitudeMslM = 0.0;
+            sam.initial.onGround = true;
+            const auto samId = w.createVehicle(sam);
+            REQUIRE(samId != 0u);
+            const int samRdr = findPayload(w, samId, ms::Family::AirRadar);
+            REQUIRE(samRdr >= 0);
+            setOperate(w, samId, static_cast<std::uint16_t>(samRdr), ms::PayloadState::Operate);
+            for (int k = 0; k < 150; ++k) {
+                w.step(1);
+                const auto* h = w.missionSystems(samId);
+                if (h && h->payloads()[static_cast<std::size_t>(samRdr)].state == ms::PayloadState::Operate) break;
+            }
+            ms::AmtiCommand scan;
+            scan.payload = static_cast<std::uint16_t>(samRdr);
+            scan.azimuthHalfWidthRad = 180.0 * kDeg;
+            scan.rangeScaleM = 120000.0;
+            REQUIRE(w.submit(samId, scan).accepted());
+
+            session::VehicleSpec f16;
+            f16.type = "jsbsim:f16c";
+            f16.name = "sead-viper";
+            f16.initial.latitudeDeg = 35.0;
+            f16.initial.longitudeDeg = -117.0;
+            f16.initial.altitudeMslM = 6000.0;
+            f16.initial.headingDeg = headingDeg;
+            f16.initial.airspeedTrueMs = 260.0;
+            const auto f16Id = w.createVehicle(f16);
+            REQUIRE(f16Id != 0u);
+            holdLevel(w, f16Id, headingDeg, 260.0);
+            const int sta = findPayload(w, f16Id, ms::Family::StoreStation);
+            REQUIRE(sta >= 0);
+            REQUIRE(w.loadStore(f16Id, static_cast<std::uint16_t>(sta), 3, "agm-88e", 1) == ms::Reason::None);
+            setOperate(w, f16Id, static_cast<std::uint16_t>(sta), ms::PayloadState::Operate);
+            w.step(10);
+
+            int armStoreIdx = -1;
+            for (const auto& stInfo : w.stores(f16Id)) {
+                if (std::string(stInfo.store) == "agm-88e" && stInfo.status == ms::StoreStatus::Loaded) {
+                    armStoreIdx = static_cast<int>(stInfo.index);
+                    break;
+                }
+            }
+            REQUIRE(armStoreIdx >= 0);
+            ms::StrikeCommand sc{};
+            sc.payload = static_cast<std::uint16_t>(sta);
+            sc.stores = {static_cast<std::uint16_t>(armStoreIdx)};
+            sc.target = samId;
+            sc.consent = true;
+            ms::CommandOptions opt{};
+            opt.source = control::Source::Override;
+            REQUIRE(w.submit(f16Id, sc, opt).status == control::CommandStatus::Accepted);
+
+            bool tracked = false;
+            for (int k = 0; k < 60; ++k) {
+                w.step(1);
+                for (const auto& wr : w.weapons()) {
+                    if (std::string(wr.store) == "agm-88e" && wr.tracking && wr.holding == samId) {
+                        tracked = true;
+                        break;
+                    }
+                }
+                if (tracked) break;
+            }
+            return tracked;
+        };
+        CHECK(testArmLock(90.0));        // Boresight launch locks onto emitting SAM cleanly!
+        CHECK_FALSE(testArmLock(270.0)); // Rear-aspect launch (-20 dB aft bulkhead blockage) cannot acquire!
+    }
+
+    // Closure 6: Bar-Shalom IMM-JPDA mode-bank update under clutter & sharp 7g maneuver
+    {
+        ms::track::TrackerSettings s{};
+        s.association = ms::track::Association::Jpda;
+        s.filter = ms::track::Filter::Ukf;
+        s.motion.q[0] = s.motion.q[1] = s.motion.q[2] = 0.25;
+        s.maneuverNoise = 35.0; // Enable IMM quiet + maneuver bank under JPDA!
+        s.modelSojournS = 6.0;
+        s.pd = 0.95;
+        s.pg = 0.99;
+        s.clutterDensity = 1e-10;
+        s.minPoints = 2;
+        s.prior.p(0, 0) = s.prior.p(2, 2) = s.prior.p(4, 4) = 2500.0;
+        s.prior.p(1, 1) = s.prior.p(3, 3) = s.prior.p(5, 5) = 90000.0;
+        s.deleter.steps = 10;
+
+        ms::track::MultiTargetTracker tracker(s);
+        // Stone Soup RadarMeasurement order: [elevation, bearing, range, range_rate]!
+        ms::track::RadarMeasurement rm{};
+        rm.noise(0, 0) = 0.002 * 0.002;
+        rm.noise(1, 1) = 0.002 * 0.002;
+        rm.noise(2, 2) = 25.0 * 25.0;
+        rm.noise(3, 3) = 2.0 * 2.0;
+
+        double px = 12000.0, py = 0.0, pz = 3000.0;
+        double vx = -220.0, vy = 0.0, vz = 0.0;
+        const double dt = 0.5;
+        std::uint64_t detId = 1;
+        double maxManeuverProb = 0.0;
+        bool hadImmTrack = false;
+        for (int step = 0; step < 24; ++step) {
+            const double t = step * dt;
+            if (step >= 8 && step < 16) {
+                // Sharp ~7g lateral jink (68 m/s^2) to force quiet -> maneuver mode switch under JPDA!
+                vy += 68.0 * dt;
+            }
+            px += vx * dt;
+            py += vy * dt;
+            pz += vz * dt;
+
+            ms::track::Detection trueDet{};
+            trueDet.id = detId++;
+            trueDet.truth = 101u;
+            trueDet.t = t;
+            trueDet.z = rm.function(ms::track::State{px, vx, py, vy, pz, vz});
+            trueDet.model = rm;
+
+            // Add a nearby clutter false alarm inside the validation gate on maneuver dwells
+            std::vector<ms::track::Detection> dets{trueDet};
+            if (step >= 8) {
+                ms::track::Detection clutter = trueDet;
+                clutter.id = detId++;
+                clutter.truth = 0u;
+                clutter.z.a[1] += 0.004;
+                clutter.z.a[2] += 85.0;
+                dets.push_back(clutter);
+            }
+            tracker.step(t, dets);
+            for (const auto& tr : tracker.tracks()) {
+                if (tr.imm.has_value()) {
+                    hadImmTrack = true;
+                    maxManeuverProb = std::max(maxManeuverProb, tr.imm->probabilities()[1]);
+                }
+            }
+        }
+        CHECK(hadImmTrack);
+        CHECK(maxManeuverProb > 0.65); // IMM-JPDA decisively detects the 7g maneuver and updates mode probabilities!
+    }
+}

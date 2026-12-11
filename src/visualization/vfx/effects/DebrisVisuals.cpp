@@ -921,8 +921,10 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
                     const float r1 = hashSeed(hIdx ^ 0x517cc1b7u);
                     const float r2 = hashSeed(hIdx ^ 0x9e3779b9u);
                     const float swirlAng = r0 * 6.2831853f;
-                    const float swirlSpd = (renderedAsRealSection ? 0.85f : 0.55f) + 1.35f * r1;
-                    const float riseSpd = 2.4f + 2.0f * r2;
+                    const bool hotFirePlume = burning && !isEjectionSeatRocket;
+                    const float swirlSpd = hotFirePlume ? (1.45f + 2.20f * r1)
+                                                        : ((renderedAsRealSection ? 0.85f : 0.55f) + 1.35f * r1);
+                    const float riseSpd = hotFirePlume ? (5.5f + 4.5f * r2) : (2.4f + 2.0f * r2);
                     const vsg::dvec3 drift = tA * (std::cos(swirlAng) * swirlSpd) +
                                              tB * (std::sin(swirlAng) * swirlSpd) +
                                              upLocal * riseSpd;

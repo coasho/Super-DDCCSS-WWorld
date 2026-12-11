@@ -7,6 +7,7 @@
 // spawning heavyweight JSBSim child vehicles.
 
 #include "contracts/world_stream/DebrisLayoutV1.h"
+#include "fsim/Carrier.h"
 #include "fsim/EnvironmentState.h"
 #include "fsim/Rng.h"
 #include "simulation/flight/GroundProvider.h"
@@ -49,6 +50,12 @@ struct DebrisBody {
     double ejectThrustDirEcef[3] = {0.0, 0.0, 0.0};
     double mainDeployAgeS = -1.0;        ///< >= 0 once main recovery parachute deployment begins
     std::uint8_t ejectionMode = 0;       ///< 1: <250 KEAS & <15k ft; 2: >=250 KEAS & <15k ft; 3: >=15k ft MSL
+    /// Moving 6-DOF carrier flight-deck coupling (internal simulation state; frozen 104-byte wire contract unchanged).
+    effects::CarrierId attachedCarrierId = effects::kNoCarrier;
+    double shipLocalPosM[3] = {};
+    double shipLocalVelMs[3] = {};
+    double shipLocalQuat[4] = {0.0, 0.0, 0.0, 1.0};
+    bool onCarrierDeck = false;
     bool burning = false;
     bool grounded = false;
     bool inWater = false;
@@ -138,6 +145,8 @@ struct ImpactCloudSpawn {
     double sizeScale = 1.0;
     double massScale = 1.0;
     ms::damage::SurfaceKind surface = ms::damage::SurfaceKind::Soil;
+    const effects::CarrierState* carrier = nullptr; ///< non-null when impact occurs on a moving carrier steel structure
+    bool isSteelDeck = false;                       ///< HY-100 steel flight deck: zero soil/rock dust, deck-coupled scorch & fire cores
     bool hullDisintegrated = false;
     bool deformOnly = false;
     /// Bitmask of sections already spawned via separated(): bit 0=nose, 1=centre, 2=left-wing, 3=right-wing, 4=tail.
@@ -164,6 +173,8 @@ struct SlideSparkSpawn {
     double sizeScale = 1.0;
     double massKg = 8500.0;
     ms::damage::SurfaceKind surface = ms::damage::SurfaceKind::Soil;
+    const effects::CarrierState* carrier = nullptr; ///< non-null when sliding on a moving carrier deck
+    bool isSteelDeck = false;
     bool suppressSparks = false;
     bool burning = false;
 };
@@ -277,8 +288,14 @@ public:
     bool queryGroundWreck(std::uint32_t handle, double posEcef[3], double velEcef[3], double rotBodyToEcef[9],
                           double eulerRad[3]) const noexcept;
 
+    /// Spawn a hydrodynamic ocean splash geyser & seafoam collar when a carrier wreck plunges overboard into the sea.
+    void spawnWaterPlungeSplash(std::uint32_t ownerVehicleId, const double posEcef[3], const double velEcef[3],
+                                double massKg, double sizeScale, Rng& rng);
+
     /// Advance all active rigid-body chunks and ground wrecks deterministically by `dt` seconds via JoltPhysics.
-    void step(double dt, const sim::GroundProvider* ground, const sim::EnvironmentState& env, double simTime);
+    /// Pass `carriers` (and pure ocean/DEM `ground` without carrier elevation) for dynamic 6-DOF moving-deck coupling.
+    void step(double dt, const sim::GroundProvider* ground, const sim::EnvironmentState& env, double simTime,
+              const effects::ICarrierQuery* carriers = nullptr);
 
     /// Populate wire output vector for live IPC sidecar and companion .debris recording.
     void fillWire(std::vector<ipc::DebrisBodyWireV1>& out) const;

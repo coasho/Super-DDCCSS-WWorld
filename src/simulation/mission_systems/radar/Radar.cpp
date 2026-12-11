@@ -784,6 +784,17 @@ void Radar::finish(double time, double az, double el, const sim::VehicleState& o
         std::uint32_t ids[512];const sim::VehicleState* targets[512];
         const auto count=scene.targets(ids,targets,512);
         const double up[3]={std::cos(own.latitudeRad)*std::cos(own.longitudeRad),std::cos(own.latitudeRad)*std::sin(own.longitudeRad),std::sin(own.latitudeRad)};
+        // Hoist dwell-invariant ownship ground elevation, WGS-84 height AGL, wavelength, and sea-surface roughness
+        // once outside the per-detection loop (zero redundant terrain queries per detection).
+        constexpr double kWgs84A=6378137.,kWgs84E2=6.69437999014e-3;
+        constexpr double kRe43=(4.0/3.0)*6371000.0; // Blake/Barton 4/3 effective Earth radius (m)
+        const bool multipathEligible = (spec_.errors.reflectionCoefficient != 0.0 && scene.hasGround());
+        const double ownGround = multipathEligible ? scene.surfaceHeightM(own.latitudeRad, own.longitudeRad) : std::numeric_limits<double>::quiet_NaN();
+        const double so = std::sin(own.latitudeRad);
+        const double nOwn = kWgs84A / std::sqrt(1.0 - kWgs84E2 * so * so);
+        const double h1 = std::isfinite(ownGround) ? (dot(own.positionEcef, up) - nOwn * (1.0 - kWgs84E2 * so * so) - ownGround) : 0.0;
+        const double wavelengthM = kLight / spec_.frequencyHz;
+        const double seaSigmaHM = multipathEligible ? MeasurementErrors::seaRmsHeightFromWindM(scene.surfaceWindMs()) : 0.0;
         auto& corrected = finishCorrectedBuf_;
         corrected.clear();
         corrected.reserve(found.size());
@@ -791,21 +802,15 @@ void Radar::finish(double time, double az, double el, const sim::VehicleState& o
             const double extent=det.truth?scene.targetExtentRmsM(det.truth):0;
             const auto bias=errors_.bias(det.azimuthRad,det.elevationRad,det.rangeM,extent);
             bool multipath=false,valid=true;
-            if(spec_.errors.reflectionCoefficient!=0 && det.truth && scene.hasGround())for(std::size_t i=0;i<count;++i)if(ids[i]==det.truth) {
+            if(multipathEligible && det.truth && h1 > 0.0)for(std::size_t i=0;i<count;++i)if(ids[i]==det.truth) {
                 const auto& target=*targets[i];const double ground=scene.surfaceHeightM(target.latitudeRad,target.longitudeRad);
-                const double ownGround=scene.surfaceHeightM(own.latitudeRad,own.longitudeRad);
-                if(!std::isfinite(ground) || !std::isfinite(ownGround))break;
-                // Exact WGS-84 ellipsoid heights AGL for ownship and target (avoids flat-Earth zenith drift at range).
-                constexpr double a=6378137.,e2=6.69437999014e-3;
-                constexpr double kRe43=(4.0/3.0)*6371000.0; // Blake/Barton 4/3 effective Earth radius (m)
+                if(!std::isfinite(ground))break;
+                // Exact WGS-84 ellipsoid height AGL for target (avoids flat-Earth zenith drift at range).
                 const double sl=std::sin(target.latitudeRad),cl=std::cos(target.latitudeRad);
                 const double tu[3]={cl*std::cos(target.longitudeRad),cl*std::sin(target.longitudeRad),sl};
-                const double nTgt=a/std::sqrt(1.0-e2*sl*sl);
-                const double h2=dot(target.positionEcef,tu)-nTgt*(1.0-e2*sl*sl)-ground;
-                const double so=std::sin(own.latitudeRad);
-                const double nOwn=a/std::sqrt(1.0-e2*so*so);
-                const double h1=dot(own.positionEcef,up)-nOwn*(1.0-e2*so*so)-ownGround;
-                if(!(h1>0.0 && h2>0.0))break;
+                const double nTgt=kWgs84A/std::sqrt(1.0-kWgs84E2*sl*sl);
+                const double h2=dot(target.positionEcef,tu)-nTgt*(1.0-kWgs84E2*sl*sl)-ground;
+                if(!(h2>0.0))break;
 
                 double d[3],rd2=0.0;
                 for(int k=0;k<3;++k){d[k]=target.positionEcef[k]-own.positionEcef[k];rd2+=d[k]*d[k];}
@@ -838,7 +843,23 @@ void Radar::finish(double time, double az, double el, const sim::VehicleState& o
                 if(!(sinPsi>1e-6))break;
                 // Blake / Barton spherical-Earth convex-surface divergence factor D in (0, 1]
                 const double divergenceD=1.0/std::sqrt(1.0+(2.0*g1*g2)/(kRe43*gDist*sinPsi));
-                const double effRefl=spec_.errors.reflectionCoefficient*divergenceD;
+                // Miller-Brown-Vegh (1984) rough-sea coherent specular attenuation rho_s = exp(-2 g^2) I_0(2 g^2)
+                // when specular bounce occurs over wind-roughened ocean (seaSigmaHM == 0 -> rho_s == 1.0 bit-exact).
+                double roughnessRhoS = 1.0;
+                if (seaSigmaHM > 0.0) {
+                    const double reflFrac = std::clamp(g1 / gDist, 0.0, 1.0);
+                    const double reflEcef[3] = {
+                        own.positionEcef[0] + reflFrac * d[0],
+                        own.positionEcef[1] + reflFrac * d[1],
+                        own.positionEcef[2] + reflFrac * d[2]};
+                    double reflLat = 0.0, reflLon = 0.0, reflAlt = 0.0;
+                    geodetic(reflEcef, reflLat, reflLon, reflAlt);
+                    const double reflGround = scene.surfaceHeightM(reflLat, reflLon);
+                    if (std::isfinite(reflGround) && reflGround <= 0.0) {
+                        roughnessRhoS = MeasurementErrors::roughSurfaceSpecularFactor(seaSigmaHM, sinPsi, wavelengthM);
+                    }
+                }
+                const double effRefl=spec_.errors.reflectionCoefficient*divergenceD*roughnessRhoS;
                 // Numerically stable spherical specular vs direct path-length difference
                 const double difference=(4.0*h1Eff*h2Eff)/(std::hypot(gDist,h1Eff+h2Eff)+std::hypot(gDist,h2Eff-h1Eff));
 
@@ -853,7 +874,7 @@ void Radar::finish(double time, double az, double el, const sim::VehicleState& o
                     direct[k]+=r[3*j+k]*d[j]/rd;
                     image[k]+=r[3*j+k]*imDirEcef[j];
                 }
-                valid=MeasurementErrors::reflectedDirection(direct,image,difference,kLight/spec_.frequencyHz,effRefl,mixed);
+                valid=MeasurementErrors::reflectedDirection(direct,image,difference,wavelengthM,effRefl,mixed);
                 if(valid) {
                     det.azimuthRad+=std::remainder(std::atan2(mixed[1],mixed[0])-std::atan2(direct[1],direct[0]),2*kPi);
                     det.elevationRad+=std::atan2(-mixed[2],std::hypot(mixed[0],mixed[1]))-std::atan2(-direct[2],std::hypot(direct[0],direct[1]));

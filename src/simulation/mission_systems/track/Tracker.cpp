@@ -423,19 +423,12 @@ void MultiTargetTracker::step(double t, const std::vector<Detection>& detections
     } else {
         const auto hyps = probabilityHypotheses(list, detections, t, s_);
         const auto marginals = associateJpda(hyps, detections.size());
+        const double gateChiSq = chiSquare4Quantile(s_.pg);
         for (std::size_t n = 0; n < seen.size(); ++n) {
             const std::size_t k = seen[n];
             const auto& options = hyps[n];
             const auto& w = marginals[n];
-            std::vector<Gaussian> posterior;
-            posterior.reserve(options.size());
-            for (const Hypothesis& h : options) {
-                Gaussian g = h.prediction;
-                if (h.detection >= 0) update(h.prediction, h.mp, detections[static_cast<std::size_t>(h.detection)].z, g);
-                posterior.push_back(g);
-            }
             TrackPoint p;
-            p.g = reduce(posterior, w);
             double bestW = w[0];
             for (std::size_t i = 1; i < options.size(); ++i)
                 if (w[i] > w[0]) { // (more probable than missed: an update, and the detection not left to the initiator)
@@ -446,6 +439,32 @@ void MultiTargetTracker::step(double t, const std::vector<Detection>& detections
                         p.truth = detections[static_cast<std::size_t>(options[i].detection)].truth;
                 }
             if (!p.update && how[n] != Expected) continue; // (not expected to be seen: no miss)
+            if (s_.maneuverNoise > 0.0) {
+                // Bar-Shalom IMM-JPDA: run mode-conditioned JPDA update across quiet/maneuver bank and persist mode probabilities.
+                auto imm = bank(tracks_[k], s_);
+                imm.predictTo(t);
+                std::vector<Meas> zList;
+                std::vector<RadarMeasurement> mList;
+                zList.reserve(options.size() > 0 ? options.size() - 1 : 0);
+                mList.reserve(options.size() > 0 ? options.size() - 1 : 0);
+                for (std::size_t i = 1; i < options.size(); ++i) {
+                    const Detection& d = detections[static_cast<std::size_t>(options[i].detection)];
+                    zList.push_back(d.z);
+                    mList.push_back(d.model);
+                }
+                (void)imm.observeJpda(zList, mList, w, s_.pd, s_.pg, s_.clutterDensity, gateChiSq, s_.filter);
+                p.g = imm.state();
+                tracks_[k].imm = std::move(imm);
+            } else {
+                std::vector<Gaussian> posterior;
+                posterior.reserve(options.size());
+                for (const Hypothesis& h : options) {
+                    Gaussian g = h.prediction;
+                    if (h.detection >= 0) update(h.prediction, h.mp, detections[static_cast<std::size_t>(h.detection)].z, g);
+                    posterior.push_back(g);
+                }
+                p.g = reduce(posterior, w);
+            }
             tracks_[k].append(p);
         }
     }

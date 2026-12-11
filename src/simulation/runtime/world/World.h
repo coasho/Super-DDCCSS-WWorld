@@ -982,9 +982,11 @@ private:
         double slideMassKg = 8500.0;
         effects::CarrierId wreckCarrierId = effects::kNoCarrier;
         bool wreckOnCarrierDeck = false;
+        bool wreckPlungedOverboard = false;
         double wreckShipLocalPosM[3] = {};
         double wreckShipLocalVelMs[3] = {};
         double wreckShipLocalRot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        double lastCarrierBumpTimeS = -1e9;
         bool impactedHandled = false;
         ms::WeaponRecord origin;           ///< a weapon's: the store it was (MS-7; store, station, activity, target, jettisoned)
         std::uint32_t launchSeekerCue = 0; ///< actual on-rail observation, never a designation ID
@@ -1142,8 +1144,9 @@ private:
 
     WorldOptions options_;
     std::filesystem::path jsbsimRoot_;
+    std::shared_ptr<sim::GroundProvider> baseGround_;         ///< ocean/DEM terrain WITHOUT moving carriers (for DebrisField Jolt)
     std::shared_ptr<sim::GroundProvider> ground_;
-    std::shared_ptr<io::TerrainTiles> terrain_;              ///< set when options.terrain (ground_ aliases it)
+    std::shared_ptr<io::TerrainTiles> terrain_;              ///< set when options.terrain (baseGround_ aliases it)
     std::unique_ptr<sim::VehiclePool> pool_;
     // Address-stable per-slot storage (never freed or reallocated while World lives)
     // so zero-copy SDK buffers (fsim_vehicle_sensed_ptr / fsim_vehicle_state_ptr)

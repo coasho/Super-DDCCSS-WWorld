@@ -115,8 +115,8 @@ class MultiTargetTracker {
 public:
     explicit MultiTargetTracker(const TrackerSettings& s) : s_(s) {
         if (!std::isfinite(s.maneuverNoise) || s.maneuverNoise < 0 ||
-            (s.maneuverNoise > 0 && (s.association != Association::Gnn || !std::isfinite(s.modelSojournS) || s.modelSojournS <= 0)))
-            throw std::invalid_argument("IMM requires GNN, nonnegative diffusion and positive sojourn");
+            (s.maneuverNoise > 0 && (!std::isfinite(s.modelSojournS) || s.modelSojournS <= 0)))
+            throw std::invalid_argument("IMM requires nonnegative diffusion and positive sojourn");
     }
     /// One time step: its detections (all at `t`). `looked`, where given, says how the step's sensor saw each track
     /// (confirmed and held) - a scanning radar's beam: Expected, in its main lobe (a detection expected: a miss

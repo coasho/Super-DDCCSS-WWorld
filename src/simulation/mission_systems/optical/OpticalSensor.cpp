@@ -588,6 +588,36 @@ public:
                     activeSpot_.attenuatedPowerW = laserPeakPowerW_ * tau1;
                     activeSpot_.prfCode = laserPrfCode_;
                     activeSpot_.rangeM = rangeM;
+                    activeSpot_.beamDivergenceMrad = 0.30;
+                    const bool isSurfaceTarget = st.onGround || st.airspeedTrueMs < 20.0;
+                    activeSpot_.targetRadiusM = isSurfaceTarget ? 5.0 : 4.0;
+                    // Outward illuminated target facet normal (STANAG 3733 3-D Lambertian bistatic geometry):
+                    //  - Elevated aerial designation (>= 17 deg grazing) onto a grounded/surface target illuminates
+                    //    its upper horizontal roof/deck facet (local geodetic zenith).
+                    //  - Low-grazing designation (< 17 deg) onto a surface target or any airborne target illuminates
+                    //    the vertical/side facet facing the designator (-los), yielding honest back-side masking.
+                    const double tUp[3] = {
+                        std::cos(st.latitudeRad) * std::cos(st.longitudeRad),
+                        std::cos(st.latitudeRad) * std::sin(st.longitudeRad),
+                        std::sin(st.latitudeRad)};
+                    const double toDes[3] = {-los[0], -los[1], -los[2]};
+                    const double sinElDes = geom::dot3(toDes, tUp);
+                    if (isSurfaceTarget && sinElDes >= 0.30) {
+                        for (int k = 0; k < 3; ++k) activeSpot_.spotNormalEcef[k] = tUp[k];
+                    } else if (isSurfaceTarget) {
+                        double horiz[3] = {
+                            toDes[0] - sinElDes * tUp[0],
+                            toDes[1] - sinElDes * tUp[1],
+                            toDes[2] - sinElDes * tUp[2]};
+                        const double hNorm = geom::norm3(horiz);
+                        if (hNorm > 1e-6) {
+                            for (int k = 0; k < 3; ++k) activeSpot_.spotNormalEcef[k] = horiz[k] / hNorm;
+                        } else {
+                            for (int k = 0; k < 3; ++k) activeSpot_.spotNormalEcef[k] = tUp[k];
+                        }
+                    } else {
+                        for (int k = 0; k < 3; ++k) activeSpot_.spotNormalEcef[k] = toDes[k];
+                    }
                     hasLaserSpot_ = (activeSpot_.attenuatedPowerW > 1e-3);
                 }
                 const double lrfSnr = laserReturnSnr(

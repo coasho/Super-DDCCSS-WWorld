@@ -1044,6 +1044,14 @@ void World::prepareEngagements() {
                             pr = ms::rf::computePathFromProfile(
                                 pl.rxOrigin, {place.latitudeRad, place.longitudeRad, terrain},
                                 path, nullptr, nBand, spBand, rayFlatH);
+                        } else if (pl.hasTerrainProfile && dFar > 0.0 && kBand >= 3 && kBand <= nRay) {
+                            const double spSlice = dBand / static_cast<double>(kBand - 1);
+                            const double savedEnd = rayHeights[kBand - 1];
+                            rayHeights[kBand - 1] = terrain;
+                            pr = ms::rf::computePathFromProfile(
+                                pl.rxOrigin, {place.latitudeRad, place.longitudeRad, terrain},
+                                path, rayHeights, kBand, spSlice, 0.0);
+                            rayHeights[kBand - 1] = savedEnd;
                         } else {
                             pr = ms::rf::computePath(
                                 pl.rxOrigin, {place.latitudeRad, place.longitudeRad, terrain}, path);
@@ -1349,14 +1357,17 @@ void World::prepareEngagements() {
                 const V rel = delta(emPos, physicalPosition);
                 const double range = length(rel);
                 if (range < seeker.minimumRangeM || range > spec.acquireM) continue;
-                // Real P.528 + terrain masking + transmitter antenna gain + ARM receiver sensitivity.
+                // Real P.528 + terrain masking + transmitter antenna gain + AGM-88E/YJ-91 cavity-backed spiral Rx pattern.
                 bool masked = false;
                 double excessDb = 0.0;
                 const std::uint32_t idLo = std::min(e->info.id, em.entity);
                 const std::uint32_t idHi = std::max(e->info.id, em.entity);
                 const PathKey pk{idLo, idHi, em.frequencyHz};
+                // Shorten propagation cache TTL at low AGL (< 1500 m) or terminal range (< 15 km) so diving ARMs
+                // unmask promptly after clearing terrain ridges.
+                const double armCacheTtlS = (s.altitudeAglM < 1500.0 || range < 15000.0) ? 0.15 : 0.5;
                 bool armCacheHit = false;
-                if (const PathExcess* hit = pathExcess_.find(pk); hit && simTime_ - hit->timeS < 0.5) {
+                if (const PathExcess* hit = pathExcess_.find(pk); hit && simTime_ - hit->timeS < armCacheTtlS) {
                     masked = hit->terrainMasked || !hit->hasLoss;
                     excessDb = hit->excessDb;
                     armCacheHit = true;
@@ -1384,9 +1395,22 @@ void World::prepareEngagements() {
                     pathMissesOut.push_back({pk, {simTime_, excessDb, masked, !masked}});
                 }
                 if (masked) continue;
+                // Cavity-backed broadband spiral receiver pattern (AGM-88E / YJ-91; Adamy EW 102 / Balanis):
+                // +3.0 dBi circularly polarized boresight peak, -3.0 dB circular-to-linear polarization mismatch
+                // loss vs linearly polarized radars (0 dBi net boresight), ~75 deg HPBW 30*log10(cos(theta)) roll-off,
+                // and -20 dB aft airframe bulkhead blockage behind the nose radome.
+                const V armNose{s.rotationBodyToEcef[0], s.rotationBodyToEcef[3], s.rotationBodyToEcef[6]};
+                const double cosOffBore = dot(rel, armNose) / std::max(range, 1.0);
+                constexpr double kSpiralPeakDbi = 3.0;
+                constexpr double kCircToLinPolLossDb = 3.0;
+                constexpr double kRearBlockageDbi = -20.0;
+                const double armRxGainDbi =
+                    (cosOffBore > 0.08715574) // < 85 deg off nose boresight
+                        ? std::max(kRearBlockageDbi, kSpiralPeakDbi - kCircToLinPolLossDb + 30.0 * std::log10(cosOffBore))
+                        : kRearBlockageDbi;
                 const double txGainDbi = em.gainTowardsDbi(s.positionEcef);
                 const double lossDb = 20.0 * std::log10(kFourPiOverC * std::max(range, 1.0) * em.frequencyHz) + excessDb;
-                const double rxDbm = 10.0 * std::log10(std::max(watts, 1e-12) * 1000.0) + txGainDbi - lossDb;
+                const double rxDbm = 10.0 * std::log10(std::max(watts, 1e-12) * 1000.0) + txGainDbi + armRxGainDbi - lossDb;
                 if (rxDbm < spec.armSensitivityDbm) continue;
                 const double signal = std::max(1e-3, std::pow(10.0, std::clamp((rxDbm - spec.armSensitivityDbm) / 20.0, 0.0, 4.0)));
                 in.visible.push_back({em.entity, emPos, velocity(*em.state), false, signal, spec.acquireM});
@@ -1395,7 +1419,8 @@ void World::prepareEngagements() {
             // Genuine semi-active laser seeker (GBU-12 Paveway II):
             // Strictly observes live OpticalSensor laser designator spots (self-lasing OR buddy-lasing
             // from any wingman/UAV/FAC with matching STANAG 3733 PRF code), enforcing real TGP gimbal
-            // field-of-regard masking, terrain LOS, and 2-way Beer-Lambert + cloud/precip extinction!
+            // field-of-regard masking, terrain LOS, 3-D Lambertian bistatic facet projection, Gaussian
+            // beam-divergence spot spillover, and 2-way Beer-Lambert + cloud/precip extinction!
             constexpr double kLgbApertureM = 0.06;
             constexpr double kLgbRxAreaM2 = 0.25 * 3.14159265358979323846 * kLgbApertureM * kLgbApertureM;
             constexpr double kTargetDiffuseReflectance = 0.15;
@@ -1414,6 +1439,33 @@ void World::prepareEngagements() {
                 const double bombRange = length(spotRel);
                 if (bombRange < seeker.minimumRangeM || bombRange > spec.acquireM) continue;
                 if (!opticalClear(physicalPosition, spotPos, ground_.get())) continue;
+
+                // 3-D Lambertian bistatic reflection (STANAG 3733 / Nicodemus radiometry):
+                // uBomb points from spot toward bomb seeker; uDes points from spot toward laser designator.
+                const V uBomb{-spotRel.x / bombRange, -spotRel.y / bombRange, -spotRel.z / bombRange};
+                const V desRel = delta(point(spot.originEcef), spotPos);
+                const double desDist = length(desRel);
+                const V uDes = (desDist > 1.0) ? V{desRel.x / desDist, desRel.y / desDist, desRel.z / desDist} : uBomb;
+                V spotN = point(spot.spotNormalEcef);
+                const double nLen = length(spotN);
+                if (nLen > 0.5) {
+                    spotN = {spotN.x / nLen, spotN.y / nLen, spotN.z / nLen};
+                } else {
+                    spotN = uDes;
+                }
+                const double cosInc = std::max(0.0, dot(spotN, uDes));
+                const double cosRefl = std::max(0.0, dot(spotN, uBomb));
+                if (!(cosInc > 1e-4) || !(cosRefl > 1e-4)) continue; // Shadowed back-side facet: zero reflected energy!
+
+                // Gaussian beam divergence spot spillover: at oblique incidence cosInc, the spot ellipse
+                // elongates along the target surface by 1/cosInc, reducing intercepted target power fraction.
+                const double divRad = std::max(spot.beamDivergenceMrad, 0.05) * 1.0e-3;
+                const double desRangeM = (spot.rangeM > 1.0) ? spot.rangeM : std::max(desDist, 1.0);
+                const double spotHalfW = std::max(0.5 * divRad * desRangeM, 0.05);
+                const double rTarget = std::max(spot.targetRadiusM, 0.5);
+                const double spillArg = 2.0 * (rTarget * rTarget * std::max(cosInc, 0.05)) / (spotHalfW * spotHalfW);
+                const double spillFrac = 1.0 - std::exp(-std::min(spillArg, 40.0));
+
                 const double tau2 = ms::optical::atmosphericTransmittance(
                     bombRange, s.altitudeMslM, spot.spotAltMslM,
                     spot.wavelengthUm, spot.wavelengthUm + 0.02, environment_);
@@ -1421,8 +1473,8 @@ void World::prepareEngagements() {
                 const double upUnit[3] = {in.up.x, in.up.y, in.up.z};
                 const double sunGlare = ms::optical::solarGlareNoiseFactor(
                     losUnit, upUnit, s.altitudeMslM, spot.wavelengthUm, spot.wavelengthUm + 0.02, environment_, simTime_);
-                const double prW = (spot.attenuatedPowerW * kTargetDiffuseReflectance *
-                                    kLgbRxAreaM2 * kSeekerOpticalEta * tau2) /
+                const double prW = (spot.attenuatedPowerW * spillFrac * kTargetDiffuseReflectance *
+                                    cosRefl * kLgbRxAreaM2 * kSeekerOpticalEta * tau2) /
                                    (3.14159265358979323846 * bombRange * bombRange);
                 const double snr = prW / (kLgbNepW * sunGlare);
                 if (snr < kLgbMinSnr) continue;
@@ -1934,6 +1986,14 @@ void World::prepareEngagements() {
                                     pr = ms::rf::computePathFromProfile(
                                         rxOrigin, {place.latitudeRad, place.longitudeRad, terrain},
                                         path, nullptr, nBand, spBand, rayFlatH);
+                                } else if (hasTerrainProfile && dFar > 0.0 && kBand >= 3 && kBand <= nRay) {
+                                    const double spSlice = dBand / static_cast<double>(kBand - 1);
+                                    const double savedEnd = rayHeights[kBand - 1];
+                                    rayHeights[kBand - 1] = terrain;
+                                    pr = ms::rf::computePathFromProfile(
+                                        rxOrigin, {place.latitudeRad, place.longitudeRad, terrain},
+                                        path, rayHeights, kBand, spSlice, 0.0);
+                                    rayHeights[kBand - 1] = savedEnd;
                                 } else {
                                     pr = ms::rf::computePath(
                                         rxOrigin, {place.latitudeRad, place.longitudeRad, terrain}, path);

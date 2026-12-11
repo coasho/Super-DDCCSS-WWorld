@@ -23,6 +23,8 @@ struct PilotPhysiologySpec {
     double glocIncapacitationS = 12.5;  ///< Mean absolute unconsciousness window after G relaxes (Whinnery: ~12-14 s)
     double glocRecoveryRampS = 12.0;    ///< Post-GLOC relative incapacitation / cognitive confusion window (Whinnery: ~12-15 s)
     double pushPullMaxPenaltyG = 1.8;   ///< Max +Gz tolerance drop after preceding 0 G / -Gz push (Banks 1994/1995: 1-2 G)
+    double gSuitInflateTauS = 1.1;      ///< MIL-V-87255 / CSU-13B/P pneumatic bladder inflation time constant (Burton: ~1-2 s)
+    double gSuitDeflateTauS = 0.6;      ///< Anti-G valve exhaust deflation time constant (s)
 };
 
 /// Live physiological telemetry of the pilot.
@@ -64,6 +66,7 @@ private:
     double recoveryRampRemainingS_ = 0.0;
     double negReserve_ = 1.0;
     double pushPullDebtG_ = 0.0;
+    double gSuitInflation01_ = 0.0;
     double glocDurationJitterS_ = 0.0;
 };
 

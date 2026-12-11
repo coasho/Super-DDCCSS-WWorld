@@ -913,6 +913,7 @@ void FlowVolumes::clear() {
     pools_.clear();
     craterPoolCenters_.clear();
     groundPlane_ = {};
+    groundCarrierId_ = effects::kNoCarrier;
     haveOrigin_ = false;
     lastTime_ = -1.0;
     stepIndex_ = -1;
@@ -960,15 +961,50 @@ void FlowVolumes::origin(const vsg::dvec3& at, double t, const vsg::EllipsoidMod
     haveOrigin_ = true;
 }
 
-void FlowVolumes::add(const ipc::EngagementEvent& event, const vsg::EllipsoidModel& ellipsoid) {
+void FlowVolumes::add(const ipc::EngagementEvent& event, const vsg::EllipsoidModel& ellipsoid,
+                      Span<const effects::CarrierState> carriers) {
     if (!available()) return;
     const bool fire = event.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Fire);
     if (event.kind != static_cast<std::uint8_t>(ipc::EngagementKind::Detonation) && !fire) return;
     vsg::dvec3 at(event.positionEcef[0], event.positionEcef[1], event.positionEcef[2]);
     const vsg::dvec3 surfaceEcef = at;
     const vsg::dvec3 velocity(event.velocityEcef[0], event.velocityEcef[1], event.velocityEcef[2]);
-    // a ground strike's spill (its Fire event has the ground's normal): its cloud of fuel stands on the surface,
-    // bounded below by the solid ground collider (B-53), and leaves a burning surface pool slick.
+    // Check whether this surface impact/fire occurs on a live steaming aircraft carrier flight deck/superstructure.
+    effects::CarrierId hitCarrierId = effects::kNoCarrier;
+    double hitShipLocal[3] = {0.0, 0.0, 0.0};
+    if (!carriers.empty()) {
+        double bestDist2 = 230.0 * 230.0;
+        for (const auto& cs : carriers) {
+            const double relEcef[3] = {
+                surfaceEcef.x - cs.positionEcef[0],
+                surfaceEcef.y - cs.positionEcef[1],
+                surfaceEcef.z - cs.positionEcef[2]
+            };
+            const double d2 = relEcef[0] * relEcef[0] + relEcef[1] * relEcef[1] + relEcef[2] * relEcef[2];
+            if (d2 > bestDist2) continue;
+            double loc[3] = {};
+            effects::carrier_math::mulMat3TVec(cs.rotationShipToEcef, relEcef, loc);
+            const double halfLen = 0.5 * cs.geometry.lengthM + 10.0;
+            const double halfBeam = 0.5 * cs.geometry.flightDeckWidthM + 10.0;
+            if (std::abs(loc[0]) <= halfLen && std::abs(loc[1]) <= halfBeam &&
+                loc[2] <= 4.0 && loc[2] >= -(cs.geometry.deckHeightMslM + 50.0)) {
+                bestDist2 = d2;
+                hitCarrierId = cs.id;
+                const double clX = std::clamp(loc[0], -0.5 * cs.geometry.lengthM + 2.0, 0.5 * cs.geometry.lengthM - 2.0);
+                double yP = -25.0, yS = 25.0;
+                double clY = loc[1];
+                if (cs.geometry.deckEdgesAtX(clX, yP, yS)) {
+                    clY = std::clamp(loc[1], yP + 1.5, yS - 1.5);
+                }
+                hitShipLocal[0] = clX;
+                hitShipLocal[1] = clY;
+                hitShipLocal[2] = -cs.geometry.deckSurfaceHeightLocalM(clX, clY);
+            }
+        }
+    }
+
+    // a ground/deck strike's spill (its Fire event has the surface normal): its cloud of fuel stands on the surface,
+    // bounded below by the solid ground/deck collider (B-53), and leaves a burning surface pool slick.
     const vsg::dvec3 normal(event.normalEcef[0], event.normalEcef[1], event.normalEcef[2]);
     const bool groundStrike = fire && event.amountKg >= 1e-2 && vsg::length(normal) > 0.5;
     // Preserve exact physical EngagementEvent::amountKg while capping Flow's volumetric spill mass so 100+ ton bomber
@@ -976,8 +1012,8 @@ void FlowVolumes::add(const ipc::EngagementEvent& event, const vsg::EllipsoidMod
     const double visualSpillKg = fire ? (event.amountKg >= 1e-2 ? std::min(event.amountKg, 1800.0) : 0.0) : event.amountKg;
     const double visualPoolKg = std::min(event.amountKg, 2500.0);
     if (groundStrike)
-        // Hug the terrain/sea/mountain surface so the lower expansion collides with groundPlane_ and rolls radially
-        // along the true terrain slope rather than inflating in mid-air or burrowing into rock!
+        // Hug the terrain/deck/mountain surface so the lower expansion collides with groundPlane_ and rolls radially
+        // along the true surface slope rather than inflating in mid-air or burrowing into rock/steel!
         at += vsg::normalize(normal) * (0.38 * std::cbrt(visualSpillKg));
     origin(at, event.simTime, ellipsoid);
     const double altitude = ellipsoid.convertECEFToLatLongAltitude(at).z;
@@ -994,11 +1030,12 @@ void FlowVolumes::add(const ipc::EngagementEvent& event, const vsg::EllipsoidMod
         groundPlane_.normal[0] = nLocal.x;
         groundPlane_.normal[1] = nLocal.y;
         groundPlane_.normal[2] = nLocal.z;
-        groundPlane_.halfExtent = 250.0;
+        groundPlane_.halfExtent = (hitCarrierId != effects::kNoCarrier) ? 165.0 : 250.0;
+        groundCarrierId_ = hitCarrierId;
         if (event.rateKgS > 0.0) {
             PoolFire pool;
             pool.spilledKg = visualPoolKg;
-            // SFPE JP-8 surface pool burning rate (~0.055 kg/(m^2*s) over slick area, capped at 4 kg/s).
+            // SFPE JP-5 / JP-8 surface pool burning rate (~0.055 kg/(m^2*s) over slick area, capped at 4 kg/s).
             const double poolR = ff::poolRadius(visualPoolKg);
             const double sfpeRate = 0.055 * 3.141592653589793 * poolR * poolR;
             pool.rateKgS = std::clamp(event.rateKgS, 0.4, std::max(4.0, sfpeRate));
@@ -1006,6 +1043,11 @@ void FlowVolumes::add(const ipc::EngagementEvent& event, const vsg::EllipsoidMod
             pool.pressurePa = pressure;
             pool.at[0] = surf.x, pool.at[1] = surf.y, pool.at[2] = surf.z;
             pool.luid = nextLuid_;
+            pool.ownerSlot = event.slot;
+            pool.carrierId = hitCarrierId;
+            pool.shipLocalPos[0] = hitShipLocal[0];
+            pool.shipLocalPos[1] = hitShipLocal[1];
+            pool.shipLocalPos[2] = hitShipLocal[2];
             nextLuid_ += 24;
             if (pools_.size() >= 64u) pools_.erase(pools_.begin());
             pools_.push_back(pool);
@@ -1026,6 +1068,15 @@ void FlowVolumes::add(const ipc::EngagementEvent& event, const vsg::EllipsoidMod
         if (leak) {
             leak->rateKgS = std::max(event.rateKgS, 0.0);
             LOG_INFO("world") << "Flow: " << component << " on slot " << event.slot << " leaks " << leak->rateKgS << " kg/s from t=" << event.simTime;
+        }
+        // When a wreck fire is explicitly quenched (e.g., overboard plunge into ocean or fuel exhausted),
+        // extinguish any non-deck-slick wreck PoolFire bound to this slot.
+        if (event.rateKgS <= 0.0 && event.amountKg <= 0.0) {
+            pools_.erase(std::remove_if(pools_.begin(), pools_.end(),
+                                        [&](const PoolFire& pf) {
+                                            return pf.ownerSlot == event.slot && pf.carrierId == effects::kNoCarrier;
+                                        }),
+                         pools_.end());
         }
     }
     if (!(visualSpillKg > 0.0)) return;
@@ -1054,15 +1105,24 @@ void FlowVolumes::add(const ipc::EngagementEvent& event, const vsg::EllipsoidMod
 
 void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const std::vector<unsigned char>& alive, const VehicleVisuals& visuals,
                          const vsg::dmat4& projection, const vsg::dvec3& eye, const vsg::EllipsoidModel& ellipsoid, const vsg::dvec3& sunEcef,
-                         const vsg::dmat4* view, const ipc::DebrisFrameV1* debris) {
+                         const vsg::dmat4* view, const ipc::DebrisFrameV1* debris,
+                         Span<const effects::CarrierState> carriers) {
     if (!available() || !visible_) return;
     const auto t0 = std::chrono::steady_clock::now();
     // (a replay's seek back: start over)
     if (lastTime_ >= 0.0 && now < lastTime_ - 0.25) clear();
     lastTime_ = now;
 
-    // Presentation-only ground crater residual fire/smoke: derived directly from grounded burning
-    // munition crater debris cores in DebrisFrameV1 so World::detonate() never emits synthetic Fire events.
+    const auto findCarrierById = [&](effects::CarrierId cid) -> const effects::CarrierState* {
+        if (cid == effects::kNoCarrier) return nullptr;
+        for (const auto& cs : carriers) {
+            if (cs.id == cid) return &cs;
+        }
+        return nullptr;
+    };
+
+    // Presentation-only ground/deck crater residual fire/smoke: derived directly from grounded burning
+    // munition/deck crater debris cores in DebrisFrameV1 so World::detonate() never emits synthetic Fire events.
     if (debris && !debris->bodies.empty()) {
         for (const auto& b : debris->bodies) {
             if (b.archetype != static_cast<std::uint8_t>(ipc::DebrisArchetypeV1::BurningChunk)) continue;
@@ -1073,15 +1133,45 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
             if (b.ageS > 3.0f) continue;
 
             const vsg::dvec3 pEcef(b.positionEcef[0], b.positionEcef[1], b.positionEcef[2]);
-            bool alreadyTracked = false;
-            for (const vsg::dvec3& c : craterPoolCenters_) {
-                if (vsg::length2(pEcef - c) < 144.0) { // within 12 m belongs to the same crater cluster
-                    alreadyTracked = true;
+            effects::CarrierId chunkCarrierId = effects::kNoCarrier;
+            double chunkShipLocal[3] = {0.0, 0.0, 0.0};
+            for (const auto& cs : carriers) {
+                const double relEcef[3] = {pEcef.x - cs.positionEcef[0], pEcef.y - cs.positionEcef[1], pEcef.z - cs.positionEcef[2]};
+                if (relEcef[0] * relEcef[0] + relEcef[1] * relEcef[1] + relEcef[2] * relEcef[2] > 230.0 * 230.0) continue;
+                double loc[3] = {};
+                effects::carrier_math::mulMat3TVec(cs.rotationShipToEcef, relEcef, loc);
+                if (cs.geometry.isPointOnDeck(loc[0], loc[1]) &&
+                    std::abs(loc[2] + cs.geometry.deckSurfaceHeightLocalM(loc[0], loc[1])) <= 6.0) {
+                    chunkCarrierId = cs.id;
+                    chunkShipLocal[0] = loc[0];
+                    chunkShipLocal[1] = loc[1];
+                    chunkShipLocal[2] = -cs.geometry.deckSurfaceHeightLocalM(loc[0], loc[1]);
                     break;
                 }
             }
+
+            bool alreadyTracked = false;
+            if (chunkCarrierId != effects::kNoCarrier) {
+                for (const PoolFire& pf : pools_) {
+                    if (pf.carrierId == chunkCarrierId) {
+                        const double dx = pf.shipLocalPos[0] - chunkShipLocal[0];
+                        const double dy = pf.shipLocalPos[1] - chunkShipLocal[1];
+                        if (dx * dx + dy * dy < 144.0) {
+                            alreadyTracked = true;
+                            break;
+                        }
+                    }
+                }
+            } else {
+                for (const vsg::dvec3& c : craterPoolCenters_) {
+                    if (vsg::length2(pEcef - c) < 144.0) { // within 12 m belongs to the same crater cluster
+                        alreadyTracked = true;
+                        break;
+                    }
+                }
+            }
             if (alreadyTracked) continue;
-            craterPoolCenters_.push_back(pEcef);
+            if (chunkCarrierId == effects::kNoCarrier) craterPoolCenters_.push_back(pEcef);
             origin(pEcef, now, ellipsoid);
             const double alt = ellipsoid.convertECEFToLatLongAltitude(pEcef).z;
             const double pressure = flowfires::pressureAt(air_, alt);
@@ -1094,7 +1184,8 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
                 groundPlane_.normal[0] = 0.0;
                 groundPlane_.normal[1] = 0.0;
                 groundPlane_.normal[2] = 1.0;
-                groundPlane_.halfExtent = 250.0;
+                groundPlane_.halfExtent = (chunkCarrierId != effects::kNoCarrier) ? 165.0 : 250.0;
+                groundCarrierId_ = chunkCarrierId;
             }
             const double ext = std::clamp(static_cast<double>(b.halfExtentsM[0]), 0.3, 3.0);
             PoolFire pool;
@@ -1104,6 +1195,10 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
             pool.pressurePa = pressure;
             pool.at[0] = surf.x; pool.at[1] = surf.y; pool.at[2] = surf.z;
             pool.luid = nextLuid_;
+            pool.carrierId = chunkCarrierId;
+            pool.shipLocalPos[0] = chunkShipLocal[0];
+            pool.shipLocalPos[1] = chunkShipLocal[1];
+            pool.shipLocalPos[2] = chunkShipLocal[2];
             nextLuid_ += 24;
             if (pools_.size() >= 64u) pools_.erase(pools_.begin());
             pools_.push_back(pool);
@@ -1156,33 +1251,45 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
         }
     }
 
-    // the leaks that burn now: each its component on its aircraft (skip hulls retired into debris so no ghost
-    // flame floats at the invisible camera centroid — ground craters burn via pools_ and chunks via debrisBurners!)
+    // the leaks that burn now:
+    //  - In-flight burning aircraft (!crashed && airspeed > 25 m/s) emit high-speed aerodynamic jet flames (ff::leak)
+    //  - Crashed intact burning wrecks (crashed && !hullRetired) emit buoyant hydrocarbon pool fires (ff::poolFire)
+    //    moving with their live hull/deck position — NEVER an aerodynamic horizontal jet-flame cigar!
     struct Burning {
         const Leak* leak;
         const sim::VehicleState* state;
         vsg::dvec3 at; ///< the component (body axes)
+        bool isWreck = false;
     };
     std::vector<Burning> burning;
     for (const Leak& l : leaks_) {
         if (!(l.rateKgS > 0.0) || now < l.since || l.slot >= states.size() || l.slot >= alive.size() || !alive[l.slot]) continue;
         bool slotRetired = false;
+        bool slotWaterImpact = false;
         if (debris) {
             for (const auto& dv : debris->vehicles) {
-                if (dv.slot == l.slot && dv.hullRetired != 0u) {
-                    slotRetired = true;
+                if (dv.slot == l.slot) {
+                    if (dv.hullRetired != 0u) slotRetired = true;
+                    if (dv.surfaceKind == static_cast<std::uint8_t>(ipc::SurfaceKindV1::Water)) slotWaterImpact = true;
                     break;
                 }
             }
         }
-        if (slotRetired) continue;
+        if (slotRetired || (states[l.slot].crashed && slotWaterImpact)) continue;
         const VehicleVisuals::Shape& shape = visuals.shape(l.slot);
         if (!shape.valid) continue;
-        for (const auto& c : shape.components)
+        const bool isWreck = states[l.slot].crashed || states[l.slot].airspeedTrueMs < 22.0;
+        bool matched = false;
+        for (const auto& c : shape.components) {
             if (c.name == l.component) {
-                burning.push_back(Burning{&l, &states[l.slot], c.at});
+                burning.push_back(Burning{&l, &states[l.slot], c.at, isWreck});
+                matched = true;
                 break;
             }
+        }
+        if (!matched && isWreck) {
+            burning.push_back(Burning{&l, &states[l.slot], vsg::dvec3(0.0, 0.0, 0.0), true});
+        }
     }
     // (a leak burning on after the solver was left to rest: its frame made again, where the aircraft is now)
     if (!haveOrigin_ && !burning.empty()) origin(positionEcef(*burning.front().state), now, ellipsoid);
@@ -1192,9 +1299,11 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
         // the leaks' holes now, and how they move (through the air)
         struct Hole {
             double rateKgS = 0.0;
+            double ageS = 0.0;
             std::uint64_t luid = 0;
             vsg::dvec3 at, velocity;
             double pressure;
+            bool isWreckPool = false;
         };
         std::vector<Hole> holes;
         // and the burning aircraft's wakes: each its middle, velocity, axes (the solver's frame), its air
@@ -1210,20 +1319,25 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
                 const sim::VehicleState& st = *fire.state;
                 const vsg::dvec3 v = bodyAxisEcef(st, 0) * st.velocityBodyMs[0] + bodyAxisEcef(st, 1) * st.velocityBodyMs[1] +
                                      bodyAxisEcef(st, 2) * st.velocityBodyMs[2];
-                holes.push_back(Hole{l.rateKgS, l.luid, toAir(bodyToEcef(st) * fire.at, now), velocityToAir(v),
-                                     flowfires::pressureAt(air_, st.altitudeMslM)});
-                bool laid = false;
-                for (const Wake& w : wakes) laid = laid || w.slot == l.slot;
-                if (!laid && l.slot < aircraft_.size() && aircraft_[l.slot].x > 0.0) {
-                    const auto axis = [&](const vsg::dvec3& e) { return vsg::dvec3(vsg::dot(e, east_), vsg::dot(e, north_), vsg::dot(e, up_)); };
-                    wakes.push_back(Wake{l.slot, toAir(positionEcef(st), now), velocityToAir(v), axis(bodyAxisEcef(st, 1)), -axis(bodyAxisEcef(st, 2)),
-                                         flowfires::pressureAt(air_, st.altitudeMslM),
-                                         std::max(216.65, air_.seaLevelK - 0.0065 * st.altitudeMslM)});
+                holes.push_back(Hole{l.rateKgS, std::max(0.0, now - l.since), l.luid,
+                                     toAir(bodyToEcef(st) * fire.at, now), velocityToAir(v),
+                                     flowfires::pressureAt(air_, st.altitudeMslM), fire.isWreck});
+                if (!fire.isWreck) {
+                    bool laid = false;
+                    for (const Wake& w : wakes) laid = laid || w.slot == l.slot;
+                    if (!laid && l.slot < aircraft_.size() && aircraft_[l.slot].x > 0.0) {
+                        const auto axis = [&](const vsg::dvec3& e) { return vsg::dvec3(vsg::dot(e, east_), vsg::dot(e, north_), vsg::dot(e, up_)); };
+                        wakes.push_back(Wake{l.slot, toAir(positionEcef(st), now), velocityToAir(v), axis(bodyAxisEcef(st, 1)), -axis(bodyAxisEcef(st, 2)),
+                                             flowfires::pressureAt(air_, st.altitudeMslM),
+                                             std::max(216.65, air_.seaLevelK - 0.0065 * st.altitudeMslM)});
+                    }
                 }
             }
             for (const DebrisBurner& db : debrisBurners) {
-                holes.push_back(Hole{db.rateKgS, db.luid, toAir(db.posEcef, now), velocityToAir(db.velEcef),
-                                     flowfires::pressureAt(air_, db.altitudeM)});
+                const vsg::dvec3 dbVelAir = velocityToAir(db.velEcef);
+                const bool slowOrDeckChunk = vsg::length(dbVelAir) < 35.0;
+                holes.push_back(Hole{db.rateKgS, 0.0, db.luid, toAir(db.posEcef, now), dbVelAir,
+                                     flowfires::pressureAt(air_, db.altitudeM), slowOrDeckChunk});
             }
         }
         // The solver's steps that have fallen due, each given with its sources where they are at its time (the
@@ -1265,7 +1379,14 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
             for (const Hole& h : holes) {
                 const vsg::dvec3 a = h.at - h.velocity * (now - t);
                 const double at[3] = {a.x, a.y, a.z}, velocity[3] = {h.velocity.x, h.velocity.y, h.velocity.z};
-                ff::leak(h.rateKgS, at, velocity, h.pressure, step, h.luid, sources_);
+                if (h.isWreckPool) {
+                    // Crashed burning wreck on carrier deck or ground: buoyant hydrocarbon pool fire rising off the hull!
+                    const double wreckPoolKg = std::clamp(h.rateKgS * 20.0, 22.0, 240.0);
+                    ff::poolFire(wreckPoolKg, std::clamp(h.rateKgS, 0.5, 4.0), at, h.pressure,
+                                 std::max(0.0, h.ageS - (now - t)), h.luid, sources_, velocity, step);
+                } else {
+                    ff::leak(h.rateKgS, at, velocity, h.pressure, step, h.luid, sources_);
+                }
             }
             const vsg::dvec3 wind = windLocal();
             pools_.erase(std::remove_if(pools_.begin(), pools_.end(),
@@ -1277,8 +1398,26 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
                                             if (age > life) return true;
                                             const double rampIn = std::clamp((age - onset) / 1.5, 0.0, 1.0);
                                             const double fadeOut = age > 0.65 * life ? std::max(0.0, 1.0 - (age - 0.65 * life) / (0.35 * life)) : 1.0;
-                                            const double at[3] = {pool.at[0] - wind.x * age, pool.at[1] - wind.y * age, pool.at[2]};
-                                            ff::poolFire(pool.spilledKg, pool.rateKgS * rampIn * fadeOut, at, pool.pressurePa, age - onset, pool.luid, sources_);
+                                            if (const effects::CarrierState* cs = findCarrierById(pool.carrierId)) {
+                                                // Live moving 6-DOF carrier flight-deck pool fire: rigidly glued to the steaming ship!
+                                                double deckEcefArr[3] = {};
+                                                effects::carrier_math::shipLocalToEcef(*cs, pool.shipLocalPos, deckEcefArr);
+                                                const vsg::dvec3 shipVel(cs->velocityEcefMs[0], cs->velocityEcefMs[1], cs->velocityEcefMs[2]);
+                                                // Back-extrapolate carrier linearly from frame time `now` to substep time `t`.
+                                                const vsg::dvec3 liveEcef =
+                                                    vsg::dvec3(deckEcefArr[0], deckEcefArr[1], deckEcefArr[2]) - shipVel * (now - t);
+                                                const vsg::dvec3 atAir = toAir(liveEcef, t);
+                                                const vsg::dvec3 velAir = velocityToAir(shipVel);
+                                                const double at[3] = {atAir.x, atAir.y, atAir.z};
+                                                const double va[3] = {velAir.x, velAir.y, velAir.z};
+                                                ff::poolFire(pool.spilledKg, pool.rateKgS * rampIn * fadeOut, at, pool.pressurePa,
+                                                             age - onset, pool.luid, sources_, va, step);
+                                            } else {
+                                                const double at[3] = {pool.at[0] - wind.x * age, pool.at[1] - wind.y * age, pool.at[2]};
+                                                const double va[3] = {-wind.x, -wind.y, 0.0};
+                                                ff::poolFire(pool.spilledKg, pool.rateKgS * rampIn * fadeOut, at, pool.pressurePa,
+                                                             age - onset, pool.luid, sources_, va, step);
+                                            }
                                             return false;
                                         }),
                          pools_.end());
@@ -1287,9 +1426,28 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
             job.sources = sources_;
             job.ground = groundPlane_;
             if (job.ground.enabled) {
-                const double dtGround = t - originTime_;
-                job.ground.centerX -= wind.x * dtGround;
-                job.ground.centerY -= wind.y * dtGround;
+                if (const effects::CarrierState* gcs = findCarrierById(groundCarrierId_)) {
+                    // Track the live steaming carrier flight deck collider plane (axis-aligned below deck surface
+                    // by 0.35 m so Sea State pitch/roll never clips bow/stern fire emitter spheres!).
+                    const double deckCenterLocal[3] = {0.0, 0.0, -gcs->geometry.deckHeightMslM};
+                    double deckCenterEcef[3] = {};
+                    effects::carrier_math::shipLocalToEcef(*gcs, deckCenterLocal, deckCenterEcef);
+                    const vsg::dvec3 shipVel(gcs->velocityEcefMs[0], gcs->velocityEcefMs[1], gcs->velocityEcefMs[2]);
+                    const vsg::dvec3 liveCenter =
+                        vsg::dvec3(deckCenterEcef[0], deckCenterEcef[1], deckCenterEcef[2]) - shipVel * (now - t);
+                    const vsg::dvec3 liveAir = toAir(liveCenter, t);
+                    job.ground.centerX = liveAir.x;
+                    job.ground.centerY = liveAir.y;
+                    job.ground.z = liveAir.z - 0.35;
+                    job.ground.normal[0] = 0.0;
+                    job.ground.normal[1] = 0.0;
+                    job.ground.normal[2] = 1.0;
+                    job.ground.halfExtent = 165.0;
+                } else {
+                    const double dtGround = t - originTime_;
+                    job.ground.centerX -= wind.x * dtGround;
+                    job.ground.centerY -= wind.y * dtGround;
+                }
             }
             job.clear = cleared_;
             job.epoch = epoch_;

@@ -221,6 +221,8 @@ struct FlowSolver::Host {
         p.advection.smokePerBurn = static_cast<float>(k.smokePerBurn);
         p.advection.divergencePerBurn = static_cast<float>(k.divergencePerBurn);
         p.advection.buoyancyPerTemp = static_cast<float>(k.buoyancyPerTemp);
+        p.advection.buoyancyPerSmoke = static_cast<float>(k.buoyancyPerSmoke);
+        p.advection.buoyancyMaxSmoke = static_cast<float>(k.buoyancyMaxSmoke);
         p.advection.coolingRate = static_cast<float>(k.coolingRate);
         p.advection.smoke.fade = static_cast<float>(k.smokeFade);
         p.advection.smoke.damping = static_cast<float>(k.smokeDamping);

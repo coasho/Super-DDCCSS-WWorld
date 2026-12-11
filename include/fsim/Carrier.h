@@ -546,7 +546,13 @@ struct CarrierGeometry {
 
         if (dStern < minD) {
             minD = dStern;
-            normalLocalOut[0] = -1.0; normalLocalOut[1] = 0.0; normalLocalOut[2] = 0.0;
+            if (dDeck < 0.85) {
+                // Beveled 35-deg stern rounddown lip (ramp edge): oblique upward-aft normal so shallow ramp-lip
+                // strikes shear gear and deflect forward-up onto the flight deck (matching real ramp strikes).
+                normalLocalOut[0] = -0.57357643635; normalLocalOut[1] = 0.0; normalLocalOut[2] = -0.81915204428;
+            } else {
+                normalLocalOut[0] = -1.0; normalLocalOut[1] = 0.0; normalLocalOut[2] = 0.0;
+            }
             partKindOut = 3u; // Stern transom / ramp strike!
         }
         if (dBow < minD) {

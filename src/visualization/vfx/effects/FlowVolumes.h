@@ -26,6 +26,7 @@
 #include "contracts/world_stream/DebrisLayoutV1.h"
 #include "contracts/world_stream/WorldLayout.h"
 #include "foundation/transport/DebrisSegmentV1.h"
+#include "fsim/Carrier.h"
 #include "fsim/VehicleState.h"
 #include "visualization/scene/Blackbody.h"
 #include "visualization/scene/Clouds.h"
@@ -99,7 +100,9 @@ public:
 
     /// An engagement's event: a detonation (its charge), a fire (the fuel its holed tank spills at once, and what leaks
     /// and burns on from its component, as it changes). Other kinds are not this one's.
-    void add(const ipc::EngagementEvent& event, const vsg::EllipsoidModel& ellipsoid);
+    /// Pass live `carriers` so carrier-deck fires bind rigidly to the steaming 6-DOF flight deck!
+    void add(const ipc::EngagementEvent& event, const vsg::EllipsoidModel& ellipsoid,
+             Span<const effects::CarrierState> carriers = {});
     /// Everything forgotten (a replay's seek, its loop): the grid cleared.
     void clear();
     /// Per frame, after VehicleVisuals::update(): the world's time (s), the vehicles as drawn (their burning
@@ -107,7 +110,8 @@ public:
     /// the ellipsoid and the sun (ECEF). The solver is given its steps up to `now`; the newest fields it has packed are drawn.
     void update(double now, Span<const sim::VehicleState> states, const std::vector<unsigned char>& alive, const VehicleVisuals& visuals,
                 const vsg::dmat4& projection, const vsg::dvec3& eye, const vsg::EllipsoidModel& ellipsoid, const vsg::dvec3& sunEcef,
-                const vsg::dmat4* view = nullptr, const ipc::DebrisFrameV1* debris = nullptr);
+                const vsg::dmat4* view = nullptr, const ipc::DebrisFrameV1* debris = nullptr,
+                Span<const effects::CarrierState> carriers = {});
 
     /// What the fire costs: the solver's GPU time a step (ms, its own queue's, its profiler's), the frame's thread's
     /// time in the last update (ms), the solver's thread's for the fields drawn (ms: its step's recording and
@@ -154,8 +158,11 @@ private:
     };
     struct PoolFire {
         double spilledKg = 0.0, rateKgS = 0.0, since = 0.0, pressurePa = 101325.0;
-        double at[3] = {0.0, 0.0, 0.0}; ///< surface impact point in solver local frame
+        double at[3] = {0.0, 0.0, 0.0}; ///< surface impact point in solver local frame (static terrain)
         std::uint64_t luid = 0;
+        std::size_t ownerSlot = static_cast<std::size_t>(-1); ///< vehicle slot if attached to a wreck/spill
+        effects::CarrierId carrierId = effects::kNoCarrier;   ///< nonzero when pool fire rides a moving 6-DOF carrier deck!
+        double shipLocalPos[3] = {0.0, 0.0, 0.0};             ///< fixed deck coordinates in ship body frame
     };
     /// ECEF to the air's frame at time t (m), and a velocity (ECEF, m/s) to the air's frame (m/s)
     vsg::dvec3 toAir(const vsg::dvec3& ecef, double t) const;
@@ -214,6 +221,7 @@ private:
     std::vector<PoolFire> pools_;
     std::vector<vsg::dvec3> craterPoolCenters_; ///< Deduplication centres (ECEF) for presentation-side crater PoolFires
     FlowSolver::GroundPlane groundPlane_;
+    effects::CarrierId groundCarrierId_ = effects::kNoCarrier; ///< nonzero when groundPlane_ tracks a live carrier flight deck
     std::vector<vsg::dvec2> aircraft_; ///< by slot: span (m), mass (kg)
     std::vector<FlowSolver::Sphere> sources_;
     bool haveOrigin_ = false, cleared_ = true;

@@ -591,60 +591,128 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
                 }
             }
         }
+        // Snapshot live carrier state once for deck-coupled wreck, debris, and scorch attachment.
+        effects::CarrierState hitCarrierState{};
+        const bool hasHitCarrierState =
+            isCarrierSteel && hitCarrierId != effects::kNoCarrier && carriers_ &&
+            carriers_->carrierState(hitCarrierId, hitCarrierState);
+
         // Moving 6-DOF carrier deck wreck coupling (both sliding AND resting crumpled hulls stay welded to the moving carrier!)
-        if (!e.destruction.hullRetired && onCarrierDeck && hitCarrierId != effects::kNoCarrier && carriers_) {
-            effects::CarrierState cs{};
-            if (carriers_->carrierState(hitCarrierId, cs)) {
-                const dmg::V3 tangVelRel = o.after - normal * dmg::dot(o.after, normal);
-                const double relPosEcef[3] = {
-                    impactPosEcef.x - cs.positionEcef[0],
-                    impactPosEcef.y - cs.positionEcef[1],
-                    impactPosEcef.z - cs.positionEcef[2]
-                };
-                double localPos[3] = {};
-                effects::carrier_math::mulMat3TVec(cs.rotationShipToEcef, relPosEcef, localPos);
-                const double deckZ = -cs.geometry.deckSurfaceHeightLocalM(localPos[0], localPos[1]);
-                const double bellyClearM = std::max(impactScale.minBellyCgM, 0.35);
-                localPos[2] = std::min(localPos[2], deckZ - bellyClearM);
+        if (!e.destruction.hullRetired && onCarrierDeck && hasHitCarrierState) {
+            const auto& cs = hitCarrierState;
+            const dmg::V3 tangVelRel = o.after - normal * dmg::dot(o.after, normal);
+            const double relPosEcef[3] = {
+                impactPosEcef.x - cs.positionEcef[0],
+                impactPosEcef.y - cs.positionEcef[1],
+                impactPosEcef.z - cs.positionEcef[2]
+            };
+            double localPos[3] = {};
+            effects::carrier_math::mulMat3TVec(cs.rotationShipToEcef, relPosEcef, localPos);
 
-                const double tangRelArr[3] = {tangVelRel.x, tangVelRel.y, tangVelRel.z};
-                double localVel[3] = {};
-                effects::carrier_math::mulMat3TVec(cs.rotationShipToEcef, tangRelArr, localVel);
-                localVel[2] = 0.0;
-
-                // Ship-local body orientation: R_body_to_ship = R_ship_to_ecef^T * R_body_to_ecef
-                const double* Rs = cs.rotationShipToEcef;
-                const double* Rb = after.rotationBodyToEcef;
-                for (int r = 0; r < 3; ++r) {
-                    for (int c = 0; c < 3; ++c) {
-                        e.wreckShipLocalRot[r * 3 + c] =
-                            Rs[0 * 3 + r] * Rb[0 * 3 + c] +
-                            Rs[1 * 3 + r] * Rb[1 * 3 + c] +
-                            Rs[2 * 3 + r] * Rb[2 * 3 + c];
-                    }
-                }
-                e.wreckCarrierId = hitCarrierId;
-                e.wreckOnCarrierDeck = true;
-                std::copy_n(localPos, 3, e.wreckShipLocalPosM);
-                std::copy_n(localVel, 3, e.wreckShipLocalVelMs);
-                e.slidePoseActive = true;
-                e.slideWreckBodyId = 0;
-                e.slideState = after;
-                e.slideMinBellyCgM = bellyClearM;
-                e.slideSizeScale = impactScale.sizeScale;
-                e.slideMassKg = std::max(strike.massKg, 0.02);
-                const dmg::V3 liveWorldVel = tangVelRel + surfaceVel;
-                for (int k = 0; k < 3; ++k) {
-                    e.slidePositionEcef[k] = (&impactPosEcef.x)[k];
-                    e.slideVelocityEcef[k] = (&liveWorldVel.x)[k];
-                    e.slideNormalEcef[k] = (&normal.x)[k];
-                    e.slideState.positionEcef[k] = (&impactPosEcef.x)[k];
-                }
-                e.slideState.fuelKg = std::max(0.0, strike.fuelKg - o.fireballKg);
-                e.slideSparkAccumS = 0.0;
-                e.destruction.groundSliding = (std::hypot(localVel[0], localVel[1]) > 1.5);
-                e.destruction.slideSpeedMs = std::hypot(localVel[0], localVel[1]);
+            // Clamp stern-ramp carry-through or deck-level island strikes cleanly onto the flight deck outside island boxes.
+            const double halfLen = std::max(0.5 * cs.geometry.lengthM - 2.0, 10.0);
+            localPos[0] = std::clamp(localPos[0], -halfLen + 1.5, halfLen - 1.5);
+            double yPort = -25.0, yStbd = 25.0;
+            if (cs.geometry.deckEdgesAtX(localPos[0], yPort, yStbd)) {
+                localPos[1] = std::clamp(localPos[1], yPort + 1.5, yStbd - 1.5);
             }
+            const double deckZ = -cs.geometry.deckSurfaceHeightLocalM(localPos[0], localPos[1]);
+            const double bellyClearM = std::max(impactScale.minBellyCgM, 0.35);
+            std::array<effects::CarrierGeometry::CollisionBox, 4> islBoxes{};
+            const std::size_t nIsl = cs.geometry.islandCollisionBoxes(islBoxes);
+            const double islPad = std::clamp(impactScale.sizeScale * 1.8, 1.0, 3.5);
+            for (std::size_t bi = 0; bi < nIsl; ++bi) {
+                const auto& b = islBoxes[bi];
+                if (deckZ - 0.5 < b.zMin || deckZ - 0.5 > b.zMax) continue;
+                if (localPos[0] >= b.xMin - islPad && localPos[0] <= b.xMax + islPad &&
+                    localPos[1] >= b.yMin - islPad && localPos[1] <= b.yMax + islPad) {
+                    localPos[1] = b.yMin - islPad;
+                }
+            }
+            localPos[2] = deckZ - bellyClearM;
+
+            const double tangRelArr[3] = {tangVelRel.x, tangVelRel.y, tangVelRel.z};
+            double localVel[3] = {};
+            effects::carrier_math::mulMat3TVec(cs.rotationShipToEcef, tangRelArr, localVel);
+            if (carrierOverride && carrierOverride->partKind == 3u && localVel[0] < 6.0) {
+                // Ramp lip strike carrying onto deck retains forward slide momentum along deck plane.
+                double inRelArr[3] = {strike.velocity.x, strike.velocity.y, strike.velocity.z};
+                double inLoc[3] = {};
+                effects::carrier_math::mulMat3TVec(cs.rotationShipToEcef, inRelArr, inLoc);
+                localVel[0] = std::max(localVel[0], std::clamp(inLoc[0] * 0.55, 8.0, 55.0));
+                localVel[1] = std::clamp(inLoc[1] * 0.55, -25.0, 25.0);
+            }
+            localVel[2] = 0.0;
+
+            // Ship-local body orientation: R_body_to_ship = R_ship_to_ecef^T * R_body_to_ecef
+            const double* Rs = cs.rotationShipToEcef;
+            const double* Rb = after.rotationBodyToEcef;
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) {
+                    e.wreckShipLocalRot[r * 3 + c] =
+                        Rs[0 * 3 + r] * Rb[0 * 3 + c] +
+                        Rs[1 * 3 + r] * Rb[1 * 3 + c] +
+                        Rs[2 * 3 + r] * Rb[2 * 3 + c];
+                }
+            }
+            double snappedEcef[3] = {};
+            effects::carrier_math::shipLocalToEcef(cs, localPos, snappedEcef);
+            e.wreckCarrierId = hitCarrierId;
+            e.wreckOnCarrierDeck = true;
+            e.wreckPlungedOverboard = false;
+            std::copy_n(localPos, 3, e.wreckShipLocalPosM);
+            std::copy_n(localVel, 3, e.wreckShipLocalVelMs);
+            e.slidePoseActive = true;
+            e.slideWreckBodyId = 0;
+            e.slideState = after;
+            e.slideMinBellyCgM = bellyClearM;
+            e.slideSizeScale = impactScale.sizeScale;
+            e.slideMassKg = std::max(strike.massKg, 0.02);
+            const dmg::V3 liveWorldVel = tangVelRel + surfaceVel;
+            for (int k = 0; k < 3; ++k) {
+                e.slidePositionEcef[k] = snappedEcef[k];
+                e.slideVelocityEcef[k] = (&liveWorldVel.x)[k];
+                e.slideNormalEcef[k] = (&normal.x)[k];
+                e.slideState.positionEcef[k] = snappedEcef[k];
+            }
+            e.slideState.fuelKg = std::max(0.0, strike.fuelKg - o.fireballKg);
+            e.slideSparkAccumS = 0.0;
+            e.destruction.groundSliding = (std::hypot(localVel[0], localVel[1]) > 1.5);
+            e.destruction.slideSpeedMs = std::hypot(localVel[0], localVel[1]);
+        } else if (!e.destruction.hullRetired && isCarrierSteel && !onCarrierDeck) {
+            // Hull-side / lower transom / high-mast carrier strike rebounding off the ship into open air:
+            // NEVER freeze in mid-air — hand off to Jolt 6-DOF ballistic plunge into ocean splash & fire quench!
+            const dmg::V3 reboundVel = worldAfter;
+            e.wreckCarrierId = effects::kNoCarrier;
+            e.wreckOnCarrierDeck = false;
+            e.wreckPlungedOverboard = true;
+            e.destruction.groundSliding = true;
+            e.destruction.slideSpeedMs = dmg::length(reboundVel);
+            e.slidePoseActive = true;
+            e.slideState = after;
+            e.slideMinBellyCgM = impactScale.minBellyCgM;
+            e.slideSizeScale = impactScale.sizeScale;
+            e.slideMassKg = std::max(strike.massKg, 0.02);
+            for (int k = 0; k < 3; ++k) {
+                e.slidePositionEcef[k] = after.positionEcef[k];
+                e.slideVelocityEcef[k] = (&reboundVel.x)[k];
+                e.slideNormalEcef[k] = (&normal.x)[k];
+            }
+            GroundWreckSpawn gws;
+            gws.ownerVehicleId = e.info.id;
+            std::copy_n(after.positionEcef, 3, gws.positionEcef);
+            gws.velocityEcef[0] = reboundVel.x; gws.velocityEcef[1] = reboundVel.y; gws.velocityEcef[2] = reboundVel.z;
+            gws.normalEcef[0] = normal.x; gws.normalEcef[1] = normal.y; gws.normalEcef[2] = normal.z;
+            std::copy_n(after.rotationBodyToEcef, 9, gws.rotationBodyToEcef);
+            gws.halfExtentsM[0] = impactScale.wreckHalfM[0];
+            gws.halfExtentsM[1] = impactScale.wreckHalfM[1];
+            gws.halfExtentsM[2] = impactScale.wreckHalfM[2];
+            gws.massKg = std::max(strike.massKg, 0.02);
+            gws.bankKickDeg = 28.0;
+            gws.surface = ms::damage::SurfaceKind::Water;
+            e.slideWreckBodyId = debrisField_.spawnGroundWreck(gws, baseGround_.get(), debrisRng_);
+            e.slideState.fuelKg = std::max(0.0, strike.fuelKg - o.fireballKg);
+            e.slideSparkAccumS = 0.0;
         } else if (lw && e.destruction.groundSliding) {
             // B-54 post-impact belly slide along static terrain driven by real JoltPhysics 5.3 6-DOF rigid body!
             const dmg::V3 tangVel = o.after - normal * dmg::dot(o.after, normal);
@@ -670,7 +738,7 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
             gws.massKg = std::max(strike.massKg, 0.02);
             gws.bankKickDeg = 19.0;
             gws.surface = o.surface;
-            e.slideWreckBodyId = debrisField_.spawnGroundWreck(gws, ground_.get(), debrisRng_);
+            e.slideWreckBodyId = debrisField_.spawnGroundWreck(gws, baseGround_.get(), debrisRng_);
             dmg::V3 liveVel = tangVel;
             if (e.slideWreckBodyId != 0) {
                 double wp[3], wv[3], wr[9], we[3];
@@ -720,6 +788,8 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
                 }
             }
             cloud.surface = o.surface;
+            cloud.carrier = hasHitCarrierState ? &hitCarrierState : nullptr;
+            cloud.isSteelDeck = isCarrierSteel;
             cloud.hullDisintegrated = e.destruction.hullRetired;
             cloud.deformOnly = (impactRegime == dmg::ImpactRegime::DeformOnly);
             if (e.damage) {
@@ -1779,6 +1849,8 @@ void World::stepWreckSlidesAndFuel(double dt) {
                             sp.sizeScale = e->slideSizeScale;
                             sp.massKg = e->slideMassKg;
                             sp.surface = ms::damage::SurfaceKind::Rock; // steel deck sparks
+                            sp.carrier = &cs;
+                            sp.isSteelDeck = true;
                             sp.suppressSparks = false;
                             sp.burning = (dst.wreckBurnRateKgS > 0.0 && dst.wreckFuelKg > 0.0);
                             debrisField_.spawnSlideSparks(sp, debrisRng_);
@@ -1789,8 +1861,9 @@ void World::stepWreckSlidesAndFuel(double dt) {
                 // Slid off the flight-deck edge: detach from carrier and hand off to JoltPhysics 6-DOF plunge into the ocean!
                 e->wreckOnCarrierDeck = false;
                 e->wreckCarrierId = effects::kNoCarrier;
+                e->wreckPlungedOverboard = true;
                 dst.groundSliding = true;
-                if (lw && e->slideWreckBodyId == 0) {
+                if (e->slideWreckBodyId == 0) {
                     GroundWreckSpawn gws;
                     gws.ownerVehicleId = e->info.id;
                     std::copy_n(posEcefArr, 3, gws.positionEcef);
@@ -1803,17 +1876,18 @@ void World::stepWreckSlidesAndFuel(double dt) {
                     gws.massKg = std::max(e->slideMassKg, 0.02);
                     gws.bankKickDeg = 28.0;
                     gws.surface = ms::damage::SurfaceKind::Water;
-                    e->slideWreckBodyId = debrisField_.spawnGroundWreck(gws, ground_.get(), debrisRng_);
+                    e->slideWreckBodyId = debrisField_.spawnGroundWreck(gws, baseGround_.get(), debrisRng_);
                 }
             }
         }
-        // 2. B-54 JoltPhysics 6-DOF ground-wreck belly-slide deceleration along real terrain heightfield
-        // (hullRetired vehicles are removed cleanly by retireDestroyedVehicles(); only intact sliding wrecks remain here).
-        if (!lw || !e->slidePoseActive || !dst.groundSliding) continue;
+        // 2. B-54 JoltPhysics 6-DOF ground-wreck belly-slide / overboard plunge deceleration along real ocean/DEM heightfield
+        // (hullRetired vehicles are removed cleanly by retireDestroyedVehicles(); only intact sliding/plunging wrecks remain here).
+        if ((!lw && !e->wreckPlungedOverboard) || !e->slidePoseActive || !dst.groundSliding) continue;
         ms::damage::V3 pos = v3(e->slidePositionEcef);
         ms::damage::V3 vel = v3(e->slideVelocityEcef);
         ms::damage::V3 normal = ms::damage::normalized(v3(e->slideNormalEcef));
         double nextSpeed = 0.0;
+        double liveAglM = 0.0;
         if (e->slideWreckBodyId != 0) {
             double wp[3], wv[3], wr[9], we[3];
             if (debrisField_.queryGroundWreck(e->slideWreckBodyId, wp, wv, wr, we)) {
@@ -1822,7 +1896,8 @@ void World::stepWreckSlidesAndFuel(double dt) {
                 nextSpeed = ms::damage::length(vel);
                 double lat = 0.0, lon = 0.0, h = 0.0;
                 ms::damage::geodetic(pos, lat, lon, h);
-                const double groundH = ground_ ? ground_->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
+                const sim::GroundProvider* terrainProv = baseGround_ ? baseGround_.get() : ground_.get();
+                const double groundH = terrainProv ? terrainProv->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
                 const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
                 const ms::damage::V3 up{cl * co, cl * so, sl};
                 const ms::damage::V3 north{-sl * co, -sl * so, cl}, east{-so, co, 0.0}, down = up * (-1.0);
@@ -1833,6 +1908,23 @@ void World::stepWreckSlidesAndFuel(double dt) {
                 if (h < groundH + minBellyCgM) {
                     pos += up * (groundH + minBellyCgM - h);
                     h = groundH + minBellyCgM;
+                }
+                liveAglM = std::max(0.0, h - groundH);
+
+                // Overboard carrier wreck hitting the ocean surface: genuine hydrodynamic water splash + instant fire quench!
+                if (e->wreckPlungedOverboard && groundH <= 0.25 && liveAglM <= minBellyCgM + 0.65) {
+                    e->wreckPlungedOverboard = false;
+                    dst.surface = ms::damage::SurfaceKind::Water;
+                    dst.tier = ms::damage::DestructionTier::WaterImpact;
+                    dst.wreckFuelKg = 0.0;
+                    dst.wreckBurnRateKgS = 0.0;
+                    if (e->wreckFireUntilS > 0.0) {
+                        engage(engagementEvent(*e, ipc::EngagementKind::Fire, e->wreckFireName));
+                        e->wreckFireUntilS = 0.0;
+                    }
+                    const double splPos[3] = {pos.x, pos.y, pos.z};
+                    const double splVel[3] = {vel.x, vel.y, vel.z};
+                    debrisField_.spawnWaterPlungeSplash(e->info.id, splPos, splVel, e->slideMassKg, e->slideSizeScale, debrisRng_);
                 }
                 std::copy_n(wr, 9, e->slideState.rotationBodyToEcef);
                 std::copy_n(we, 3, e->slideState.eulerRad);
@@ -1845,7 +1937,7 @@ void World::stepWreckSlidesAndFuel(double dt) {
                 e->slideState.latitudeRad = lat;
                 e->slideState.longitudeRad = lon;
                 e->slideState.altitudeMslM = h;
-                e->slideState.altitudeAglM = std::max(0.0, h - groundH);
+                e->slideState.altitudeAglM = liveAglM;
                 e->slideState.velocityNedMs[0] = ms::damage::dot(vel, north);
                 e->slideState.velocityNedMs[1] = ms::damage::dot(vel, east);
                 e->slideState.velocityNedMs[2] = ms::damage::dot(vel, down);
@@ -1859,25 +1951,28 @@ void World::stepWreckSlidesAndFuel(double dt) {
                 dst.slideSpeedMs = nextSpeed;
             }
         }
+        const bool inContactWithSurface = !e->wreckPlungedOverboard && (liveAglM <= e->slideMinBellyCgM + 1.2);
         if (nextSpeed > 4.0) {
-            e->slideSparkAccumS += dt;
-            if (e->slideSparkAccumS >= 0.055) {
-                e->slideSparkAccumS = 0.0;
-                SlideSparkSpawn sp;
-                sp.ownerVehicleId = e->info.id;
-                std::copy_n(e->slidePositionEcef, 3, sp.positionEcef);
-                std::copy_n(e->slideVelocityEcef, 3, sp.velocityEcef);
-                sp.normalEcef[0] = normal.x; sp.normalEcef[1] = normal.y; sp.normalEcef[2] = normal.z;
-                const bool isBurningWreck = (dst.wreckBurnRateKgS > 0.0 && dst.wreckFuelKg > 0.0);
-                sp.sizeScale = e->slideSizeScale;
-                sp.massKg = e->slideMassKg;
-                sp.surface = dst.surface;
-                // Low-energy non-burning belly slide on soil kicks up dirt dust without incandescent fireworks.
-                sp.suppressSparks = (nextSpeed < 24.0) || (!isBurningWreck && dst.surface == ms::damage::SurfaceKind::Soil && nextSpeed < 85.0);
-                sp.burning = isBurningWreck;
-                debrisField_.spawnSlideSparks(sp, debrisRng_);
+            if (inContactWithSurface) {
+                e->slideSparkAccumS += dt;
+                if (e->slideSparkAccumS >= 0.055) {
+                    e->slideSparkAccumS = 0.0;
+                    SlideSparkSpawn sp;
+                    sp.ownerVehicleId = e->info.id;
+                    std::copy_n(e->slidePositionEcef, 3, sp.positionEcef);
+                    std::copy_n(e->slideVelocityEcef, 3, sp.velocityEcef);
+                    sp.normalEcef[0] = normal.x; sp.normalEcef[1] = normal.y; sp.normalEcef[2] = normal.z;
+                    const bool isBurningWreck = (dst.wreckBurnRateKgS > 0.0 && dst.wreckFuelKg > 0.0);
+                    sp.sizeScale = e->slideSizeScale;
+                    sp.massKg = e->slideMassKg;
+                    sp.surface = dst.surface;
+                    // Low-energy non-burning belly slide on soil kicks up dirt dust without incandescent fireworks.
+                    sp.suppressSparks = (nextSpeed < 24.0) || (!isBurningWreck && dst.surface == ms::damage::SurfaceKind::Soil && nextSpeed < 85.0);
+                    sp.burning = isBurningWreck;
+                    debrisField_.spawnSlideSparks(sp, debrisRng_);
+                }
             }
-        } else {
+        } else if (!e->wreckPlungedOverboard) {
             for (int k = 0; k < 3; ++k) {
                 e->slideVelocityEcef[k] = 0.0;
                 e->slideState.velocityNedMs[k] = 0.0;

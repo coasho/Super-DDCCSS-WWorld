@@ -205,7 +205,74 @@ bool isEjectionArchetype(ipc::DebrisArchetypeV1 a) noexcept {
 }
 
 bool usesJoltRigidBody(const DebrisBody& b) noexcept {
-    return isSolidRigidBody(b.archetype);
+    return isSolidRigidBody(b.archetype) && !b.onCarrierDeck;
+}
+
+void attachBodyToCarrierDeck(DebrisBody& b, const effects::CarrierState& cs, const V3& worldPos,
+                             const V3& worldVel, const double worldQuat[4], bool clampOnDeck,
+                             double deckOffsetM) noexcept {
+    const double relPosArr[3] = {
+        worldPos.x - cs.positionEcef[0],
+        worldPos.y - cs.positionEcef[1],
+        worldPos.z - cs.positionEcef[2]
+    };
+    double locPos[3] = {};
+    effects::carrier_math::mulMat3TVec(cs.rotationShipToEcef, relPosArr, locPos);
+
+    if (clampOnDeck) {
+        const double halfLen = std::max(0.5 * cs.geometry.lengthM - 2.0, 10.0);
+        locPos[0] = std::clamp(locPos[0], -halfLen, halfLen);
+        double yPort = -25.0, yStbd = 25.0;
+        if (cs.geometry.deckEdgesAtX(locPos[0], yPort, yStbd)) {
+            locPos[1] = std::clamp(locPos[1], yPort + 1.5, yStbd - 1.5);
+        }
+        // Keep outside starboard island superstructure boxes on the flight deck.
+        std::array<effects::CarrierGeometry::CollisionBox, 4> islBoxes{};
+        const std::size_t nIsl = cs.geometry.islandCollisionBoxes(islBoxes);
+        const double zDeck = -cs.geometry.deckSurfaceHeightLocalM(locPos[0], locPos[1]);
+        for (std::size_t bi = 0; bi < nIsl; ++bi) {
+            const auto& bx = islBoxes[bi];
+            if (zDeck - 0.5 < bx.zMin || zDeck - 0.5 > bx.zMax) continue;
+            if (locPos[0] >= bx.xMin - 0.8 && locPos[0] <= bx.xMax + 0.8 &&
+                locPos[1] >= bx.yMin - 0.8 && locPos[1] <= bx.yMax + 0.8) {
+                locPos[1] = bx.yMin - 1.2;
+            }
+        }
+        locPos[2] = -cs.geometry.deckSurfaceHeightLocalM(locPos[0], locPos[1]) - deckOffsetM;
+    }
+
+    double rotVelShip[3] = {};
+    effects::carrier_math::cross3(cs.angularRateShipRadS, locPos, rotVelShip);
+    double rotVelEcef[3] = {};
+    effects::carrier_math::mulMat3Vec(cs.rotationShipToEcef, rotVelShip, rotVelEcef);
+    const double relVelArr[3] = {
+        worldVel.x - cs.velocityEcefMs[0] - rotVelEcef[0],
+        worldVel.y - cs.velocityEcefMs[1] - rotVelEcef[1],
+        worldVel.z - cs.velocityEcefMs[2] - rotVelEcef[2]
+    };
+    double locVel[3] = {};
+    effects::carrier_math::mulMat3TVec(cs.rotationShipToEcef, relVelArr, locVel);
+    locVel[2] = 0.0;
+
+    double qShip[4] = {0.0, 0.0, 0.0, 1.0};
+    mat3ToQuat(cs.rotationShipToEcef, qShip);
+    const double qShipInv[4] = {-qShip[0], -qShip[1], -qShip[2], qShip[3]};
+    double qLoc[4] = {0.0, 0.0, 0.0, 1.0};
+    quatMul(qShipInv, worldQuat, qLoc);
+
+    b.attachedCarrierId = cs.id;
+    b.onCarrierDeck = true;
+    b.grounded = true;
+    for (int k = 0; k < 3; ++k) {
+        b.shipLocalPosM[k] = locPos[k];
+        b.shipLocalVelMs[k] = locVel[k];
+    }
+    for (int k = 0; k < 4; ++k) b.shipLocalQuat[k] = qLoc[k];
+
+    double outPos[3] = {};
+    effects::carrier_math::shipLocalToEcef(cs, locPos, outPos);
+    for (int k = 0; k < 3; ++k) b.positionEcef[k] = outPos[k];
+    quatMul(qShip, qLoc, b.quatBodyToEcef);
 }
 
 int archetypePriority(ipc::DebrisArchetypeV1 a) noexcept {
@@ -850,6 +917,7 @@ void DebrisField::spawnImpactCloud(const ImpactCloudSpawn& in, Rng& rng) {
     const bool isMicro = (in.massKg < 15.0 || sScale < 0.15);
     const double dustTempK = rock ? 345.0 : 300.0; // >325 K signals cool grey-tan granite/rock dust on steep mountain slopes
     const double sparkScale = std::clamp(sScale, 0.08, 1.8);
+    const V3 carrierBaseVel = in.carrier ? v3(in.carrier->velocityEcefMs) : V3{};
 
     if (in.hullDisintegrated) {
         // Real 5 aircraft GLB sections hurled violently out of steep land dive, mountainside strike, or water shatter!
@@ -892,7 +960,7 @@ void DebrisField::spawnImpactCloud(const ImpactCloudSpawn& in, Rng& rng) {
                 const double velScale = std::clamp(inSpeed / 180.0, 0.35, 1.35);
                 const double upSpd = (18.0 + 18.0 * rng.uniform()) * velScale;
                 const double outSpd = (14.0 + 18.0 * rng.uniform()) * velScale;
-                store(b.velocityEcef, radDir * outSpd + fwdHoriz * ((4.0 + 6.0 * rng.uniform()) * velScale) + normal * upSpd);
+                store(b.velocityEcef, carrierBaseVel + radDir * outSpd + fwdHoriz * ((4.0 + 6.0 * rng.uniform()) * velScale) + normal * upSpd);
             } else {
                 const double sideSign = (i == 1) ? -1.0 : ((i == 2) ? 1.0 : (rng.uniform() - 0.5) * 1.4);
                 store(b.positionEcef, pos + fwdHoriz * ((1.0 + 1.8 * i) * posSpread) + sideHoriz * (sideSign * (1.5 + 2.0 * rng.uniform()) * posSpread) +
@@ -901,7 +969,7 @@ void DebrisField::spawnImpactCloud(const ImpactCloudSpawn& in, Rng& rng) {
                                            : (12.0 + 0.14 * inSpeed * (0.45 + 0.85 * rng.uniform()));
                 const double fwdSpd = (water ? 0.17 : 0.42) * inSpeed * (0.50 + 0.55 * rng.uniform());
                 const double latSpd = (water ? (3.5 + 0.045 * inSpeed) : (5.0 + 0.09 * inSpeed)) * sideSign * (0.5 + 0.7 * rng.uniform());
-                store(b.velocityEcef, fwdHoriz * fwdSpd + sideHoriz * latSpd + normal * upSpd);
+                store(b.velocityEcef, carrierBaseVel + fwdHoriz * fwdSpd + sideHoriz * latSpd + normal * upSpd);
             }
             mat3ToQuat(in.rotationBodyToEcef, b.quatBodyToEcef);
             b.omegaBodyRadS[0] = (rng.uniform() - 0.5) * 7.5;
@@ -948,11 +1016,12 @@ void DebrisField::spawnImpactCloud(const ImpactCloudSpawn& in, Rng& rng) {
         if (steepLandDive) {
             const double upSpd = (16.0 + 28.0 * rng.uniform()) * spdScale;
             const double outSpd = (12.0 + 26.0 * rng.uniform()) * spdScale;
-            store(b.velocityEcef, normal * upSpd + radial * outSpd + fwdHoriz * ((3.0 + 6.0 * rng.uniform()) * spdScale));
+            store(b.velocityEcef, carrierBaseVel + normal * upSpd + radial * outSpd + fwdHoriz * ((3.0 + 6.0 * rng.uniform()) * spdScale));
         } else {
             const double upSpd = (8.0 + 0.15 * inSpeed) * (0.4 + 0.9 * rng.uniform()) * (isMicro ? 0.35 : 1.0);
             const double outSpd = (7.0 + 0.14 * inSpeed) * (0.4 + 0.8 * rng.uniform()) * (isMicro ? 0.35 : 1.0);
-            store(b.velocityEcef, after * (0.42 + 0.38 * rng.uniform()) + normal * upSpd + radial * outSpd);
+            const V3 afterRel = after - carrierBaseVel;
+            store(b.velocityEcef, carrierBaseVel + afterRel * (0.42 + 0.38 * rng.uniform()) + normal * upSpd + radial * outSpd);
         }
         randomUnitQuat(rng, b.quatBodyToEcef);
         b.omegaBodyRadS[0] = (rng.uniform() - 0.5) * 12.0;
@@ -1052,34 +1121,74 @@ void DebrisField::spawnImpactCloud(const ImpactCloudSpawn& in, Rng& rng) {
             fw.smokeIntensity = (i < 3) ? 0.54 : (0.32 + 0.16 * rng.uniform());
             fw.maxAgeS = (8.0 + 4.0 * rng.uniform()) * std::clamp(std::sqrt(splashScale), 0.40, 1.4);
         }
-    } else if (steepLandDive) {
+    } else if (steepLandDive || (in.isSteelDeck && !in.deformOnly)) {
         const double fuelScale = hasFuel ? std::clamp(std::cbrt(std::max(in.fireballKg + in.poolKg, 1.0) / 1500.0), 0.22, 2.6) : 0.0;
         const double craterScale = hasFuel ? std::clamp(0.45 * sScale + 0.55 * fuelScale, 0.22, 2.8) : 0.0;
         const double dustScale = std::clamp(0.45 * sScale + 0.55 * mScale, 0.06, 2.8);
-        // 1) Irregular charred blast crater floor aligned strictly to terrain/mountain slope normal (ONLY if fuelled!)
+        // 1) Irregular charred burn mark / crater floor aligned strictly to surface normal (locked to moving carrier deck when on a carrier!).
         if (hasFuel && craterScale > 0.05) {
-            for (int i = 0; i < 8; ++i) {
+            const int nScorch = in.isSteelDeck ? 6 : 8;
+            for (int i = 0; i < nScorch; ++i) {
                 auto& sc = allocate(ipc::DebrisArchetypeV1::SplashPlume);
                 sc.ownerVehicleId = in.ownerVehicleId;
                 sc.partTag = ipc::DebrisPartTagV1::ScorchMark;
-                const double ang = (static_cast<double>(i) / 8.0) * 2.0 * kPi + (rng.uniform() - 0.5) * 0.4;
+                const double ang = (static_cast<double>(i) / static_cast<double>(nScorch)) * 2.0 * kPi + (rng.uniform() - 0.5) * 0.4;
                 const V3 radial = t1 * std::cos(ang) + t2 * std::sin(ang);
-                const double off = (i == 0) ? 0.0 : ((3.0 + 5.5 * rng.uniform()) * craterScale);
-                store(sc.positionEcef, pos + radial * off + normal * 0.18);
-                store(sc.velocityEcef, radial);
+                const double off = (i == 0) ? 0.0 : ((2.6 + 4.8 * rng.uniform()) * craterScale);
+                const V3 scPos = pos + radial * off + normal * 0.18;
+                store(sc.positionEcef, scPos);
+                store(sc.velocityEcef, in.carrier ? carrierBaseVel : radial);
                 surfaceFrameQuat(radial, normal, sc.quatBodyToEcef);
                 sc.massKg = 100.0;
                 sc.areaM2 = 18.0;
-                const double r = std::clamp(((i == 0) ? 9.5 : (5.5 + 3.5 * rng.uniform())) * craterScale, 0.8, 30.0);
+                const double r = std::clamp(((i == 0) ? 8.2 : (4.8 + 3.2 * rng.uniform())) * craterScale, 0.8, in.isSteelDeck ? 14.0 : 30.0);
                 sc.halfExtentsM[0] = r * 1.25; sc.halfExtentsM[1] = r; sc.halfExtentsM[2] = 0.25;
                 sc.grounded = true;
                 sc.temperatureK = 350.0;
                 sc.smokeIntensity = 0.90;
-                sc.maxAgeS = 35.0;
+                sc.maxAgeS = in.isSteelDeck ? 60.0 : 35.0;
+                if (in.isSteelDeck && in.carrier != nullptr) {
+                    attachBodyToCarrierDeck(sc, *in.carrier, scPos, carrierBaseVel, sc.quatBodyToEcef, true, 0.14);
+                }
+            }
+        }
+        // 1b) On a moving steel carrier flight deck: anchor 3 charred burning JP-5 wreckage cores directly on deck
+        //     so fire, black soot plumes, and glowing scorched wreckage ride 100% locked with the steaming ship!
+        if (in.isSteelDeck && in.carrier != nullptr && hasFuel && !isMicro) {
+            const V3 afterRel = after - carrierBaseVel;
+            const V3 slideRel = afterRel - normal * dot(afterRel, normal);
+            const double slideSpd = std::min(length(slideRel), 28.0);
+            const V3 slideDir = (slideSpd > 0.5) ? (slideRel * (1.0 / length(slideRel))) : fwdHoriz;
+            for (int i = 0; i < 3; ++i) {
+                auto& bc = allocate(ipc::DebrisArchetypeV1::BurningChunk);
+                bc.ownerVehicleId = in.ownerVehicleId;
+                bc.partTag = static_cast<ipc::DebrisPartTagV1>(
+                    static_cast<std::uint8_t>(ipc::DebrisPartTagV1::VoronoiShard0) + (i % 3));
+                const double ang = (static_cast<double>(i) / 3.0) * 2.0 * kPi + 0.4;
+                const V3 radial = t1 * std::cos(ang) + t2 * std::sin(ang);
+                const V3 bcPos = pos + radial * ((i == 0) ? 0.0 : (2.2 + 1.8 * rng.uniform()) * std::clamp(sScale, 0.5, 1.8)) + normal * 0.35;
+                const V3 bcVel = carrierBaseVel + slideDir * (slideSpd * (0.20 + 0.25 * rng.uniform()));
+                store(bc.positionEcef, bcPos);
+                store(bc.velocityEcef, bcVel);
+                surfaceFrameQuat(slideDir, normal, bc.quatBodyToEcef);
+                bc.massKg = 120.0 * mScale;
+                bc.halfExtentsM[0] = std::clamp((1.15 - 0.15 * i) * sScale, 0.45, 2.4);
+                bc.halfExtentsM[1] = std::clamp((0.85 - 0.10 * i) * sScale, 0.35, 1.8);
+                bc.halfExtentsM[2] = std::clamp(0.28 * sScale, 0.14, 0.65);
+                bc.areaM2 = 2.0 * bc.halfExtentsM[0] * bc.halfExtentsM[1];
+                bc.burning = true;
+                bc.fuelRemainingKg = std::clamp(in.poolKg * 0.22, 18.0, 220.0);
+                bc.burnRateKgS = std::clamp(bc.fuelRemainingKg / 36.0, 0.7, 3.5);
+                bc.temperatureK = 1650.0;
+                bc.smokeIntensity = 0.96;
+                bc.maxAgeS = 45.0 + 12.0 * rng.uniform();
+                attachBodyToCarrierDeck(bc, *in.carrier, bcPos, bcVel, bc.quatBodyToEcef, true,
+                                        std::max(bc.halfExtentsM[2], 0.20));
             }
         }
         // 2) Continuous overlapping shockwave dust skirt hugging the ground/mountainside
-        const int dustCount = isMicro ? 4 : 14;
+        //    (NEVER emit fake granite/soil dirt dust on a steel aircraft carrier flight deck!).
+        const int dustCount = in.isSteelDeck ? 0 : (isMicro ? 4 : 14);
         for (int i = 0; i < dustCount; ++i) {
             auto& d = allocate(ipc::DebrisArchetypeV1::SplashPlume);
             d.ownerVehicleId = in.ownerVehicleId;
@@ -1098,8 +1207,8 @@ void DebrisField::spawnImpactCloud(const ImpactCloudSpawn& in, Rng& rng) {
             d.smokeIntensity = rock ? 0.72 : 0.65;
             d.maxAgeS = (3.8 + 1.6 * rng.uniform()) * std::clamp(std::sqrt(dustScale), 0.35, 1.5);
         }
-        // 3) Incandescent crater sparks showering out of the impact (tiny electric drones emit only a brief handful)
-        const int sparkCount = isMicro ? 4 : (hasFuel ? 44 : (rock ? 18 : 12));
+        // 3) Incandescent crater / HY-100 steel impact sparks showering out of the impact!
+        const int sparkCount = isMicro ? 4 : (in.isSteelDeck ? 52 : (hasFuel ? 44 : (rock ? 18 : 12)));
         for (int i = 0; i < sparkCount; ++i) {
             auto& sp = allocate(ipc::DebrisArchetypeV1::SparkEmber);
             sp.ownerVehicleId = in.ownerVehicleId;
@@ -1107,7 +1216,7 @@ void DebrisField::spawnImpactCloud(const ImpactCloudSpawn& in, Rng& rng) {
             const V3 radial = t1 * std::cos(ang) + t2 * std::sin(ang);
             store(sp.positionEcef, pos + radial * ((0.8 + 3.2 * rng.uniform()) * dustScale) + normal * ((1.0 + 2.0 * rng.uniform()) * dustScale));
             const double vMul = isMicro ? 0.25 : std::clamp(inSpeed / 180.0, 0.45, 1.4);
-            store(sp.velocityEcef, normal * ((18.0 + 30.0 * rng.uniform()) * vMul) + radial * ((12.0 + 28.0 * rng.uniform()) * vMul));
+            store(sp.velocityEcef, carrierBaseVel + normal * ((14.0 + 28.0 * rng.uniform()) * vMul) + radial * ((12.0 + 28.0 * rng.uniform()) * vMul));
             randomUnitQuat(rng, sp.quatBodyToEcef);
             sp.massKg = 0.07;
             sp.areaM2 = 0.01;
@@ -1121,7 +1230,7 @@ void DebrisField::spawnImpactCloud(const ImpactCloudSpawn& in, Rng& rng) {
         // Shallow ground / hillside belly-slide crash: scaled soil/rock dust ejecta + scraping sparks!
         const double dustScale = std::clamp(0.45 * sScale + 0.55 * mScale, 0.04, 2.8) * (in.deformOnly ? 0.65 : 1.0);
         const double velScale = std::clamp(dustScale, 0.04, 2.0) * (in.deformOnly ? std::clamp(inSpeed / 40.0, 0.25, 0.70) : 1.0);
-        const int dustCount = in.deformOnly ? (isMicro ? 2 : 7) : (isMicro ? 3 : 16);
+        const int dustCount = in.isSteelDeck ? 0 : (in.deformOnly ? (isMicro ? 2 : 7) : (isMicro ? 3 : 16));
         for (int i = 0; i < dustCount; ++i) {
             auto& d = allocate(ipc::DebrisArchetypeV1::SplashPlume);
             d.ownerVehicleId = in.ownerVehicleId;
@@ -1141,14 +1250,14 @@ void DebrisField::spawnImpactCloud(const ImpactCloudSpawn& in, Rng& rng) {
             d.smokeIntensity = in.deformOnly ? 0.50 : 0.75;
             d.maxAgeS = (3.8 + 2.6 * rng.uniform()) * std::clamp(std::sqrt(dustScale), 0.28, 1.4);
         }
-        const int sparkCount = (in.deformOnly || isMicro) ? 0 : (in.massKg < 50.0 ? 6 : 24);
+        const int sparkCount = (in.deformOnly && !in.isSteelDeck) || isMicro ? 0 : (in.massKg < 50.0 ? 6 : 24);
         for (int i = 0; i < sparkCount; ++i) {
             auto& sp = allocate(ipc::DebrisArchetypeV1::SparkEmber);
             sp.ownerVehicleId = in.ownerVehicleId;
             const double ang = 2.0 * kPi * rng.uniform();
             const V3 radial = t1 * std::cos(ang) + t2 * std::sin(ang);
             store(sp.positionEcef, pos + radial * ((1.0 + 3.0 * rng.uniform()) * dustScale) + normal * (0.8 * dustScale));
-            store(sp.velocityEcef, after * (0.45 + 0.40 * rng.uniform()) + normal * (6.0 + 18.0 * rng.uniform()) + radial * (8.0 + 22.0 * rng.uniform()));
+            store(sp.velocityEcef, carrierBaseVel + (after - carrierBaseVel) * (0.45 + 0.40 * rng.uniform()) + normal * (6.0 + 18.0 * rng.uniform()) + radial * (8.0 + 22.0 * rng.uniform()));
             randomUnitQuat(rng, sp.quatBodyToEcef);
             sp.massKg = 0.06;
             sp.areaM2 = 0.01;
@@ -1534,15 +1643,18 @@ void DebrisField::spawnSlideSparks(const SlideSparkSpawn& in, Rng& rng) {
         return;
     }
 
-    // Ground / rocky slope belly-slide:
-    // 1) Incandescent belly-friction sparks spraying aft & sideways (only at high scraping speeds!)
-    const int nSparks = (in.suppressSparks || speed < 24.0) ? 0 : (rock ? 8 : 6);
+    // Ground / rocky slope / steel flight deck belly-slide:
+    // 1) Incandescent belly-friction sparks spraying aft & sideways
+    const double sparkThreshMs = in.isSteelDeck ? 8.0 : 24.0;
+    const int nSparks = (in.suppressSparks || speed < sparkThreshMs) ? 0 : (in.isSteelDeck ? 10 : (rock ? 8 : 6));
+    const V3 carrierBaseVel = in.carrier ? v3(in.carrier->velocityEcefMs) : V3{};
     for (int i = 0; i < nSparks; ++i) {
         auto& sp = allocate(ipc::DebrisArchetypeV1::SparkEmber);
         sp.ownerVehicleId = in.ownerVehicleId;
         const double side = (rng.uniform() - 0.5) * 2.2 * sScale;
         store(sp.positionEcef, pos + fwd * ((-1.0 + 2.5 * rng.uniform()) * sScale) + sideDir * side - normal * (0.65 * std::min(sScale, 2.2)));
-        store(sp.velocityEcef, vel * (0.28 + 0.35 * rng.uniform()) + normal * (2.5 + 0.09 * speed * rng.uniform()) +
+        store(sp.velocityEcef, carrierBaseVel + (vel - carrierBaseVel) * (0.28 + 0.35 * rng.uniform()) +
+                                   normal * (2.5 + 0.09 * speed * rng.uniform()) +
                                    sideDir * ((rng.uniform() - 0.5) * (6.0 + 0.14 * speed)));
         randomUnitQuat(rng, sp.quatBodyToEcef);
         sp.massKg = 0.04;
@@ -1553,33 +1665,37 @@ void DebrisField::spawnSlideSparks(const SlideSparkSpawn& in, Rng& rng) {
         sp.smokeIntensity = 0.0;
         sp.maxAgeS = 0.55 + 0.85 * rng.uniform();
     }
-    // 2) Continuous overlapping soil/rock dust rooster-tail staggered along the skid path (zero separated dots!)
-    const double stepSpanM = std::clamp(speed * 0.055, 1.5 * sScale, 10.0 * sScale);
-    for (int i = 0; i < 3; ++i) {
-        auto& d = allocate(ipc::DebrisArchetypeV1::SplashPlume);
-        d.ownerVehicleId = in.ownerVehicleId;
-        d.partTag = ipc::DebrisPartTagV1::DustPlume;
-        const double frac = (static_cast<double>(i) + rng.uniform() * 0.65) / 3.0;
-        const double sideOff = (rng.uniform() - 0.5) * 2.8 * sScale;
-        store(d.positionEcef, pos - fwd * (1.2 * sScale + frac * stepSpanM) + sideDir * sideOff + normal * ((0.4 + 0.6 * rng.uniform()) * sScale));
-        store(d.velocityEcef, vel * 0.14 + normal * ((2.0 + 3.2 * rng.uniform()) * std::clamp(sScale, 0.4, 2.0)) +
-                                  sideDir * ((rng.uniform() - 0.5) * 4.2 * std::clamp(sScale, 0.4, 2.0)));
-        randomUnitQuat(rng, d.quatBodyToEcef);
-        d.massKg = 20.0;
-        d.areaM2 = 4.5;
-        const double r = std::clamp((3.2 + 2.2 * rng.uniform()) * std::clamp(sScale, 0.35, 2.6), 0.55, 13.5);
-        d.halfExtentsM[0] = r; d.halfExtentsM[1] = r; d.halfExtentsM[2] = r;
-        d.temperatureK = rock ? 345.0 : 300.0;
-        d.smokeIntensity = 0.68;
-        d.maxAgeS = 3.2 + 2.0 * rng.uniform();
+    // 2) Continuous overlapping soil/rock dust rooster-tail staggered along the skid path
+    //    (NEVER emit dirt/rock dust on a steel carrier flight deck!).
+    if (!in.isSteelDeck) {
+        const double stepSpanM = std::clamp(speed * 0.055, 1.5 * sScale, 10.0 * sScale);
+        for (int i = 0; i < 3; ++i) {
+            auto& d = allocate(ipc::DebrisArchetypeV1::SplashPlume);
+            d.ownerVehicleId = in.ownerVehicleId;
+            d.partTag = ipc::DebrisPartTagV1::DustPlume;
+            const double frac = (static_cast<double>(i) + rng.uniform() * 0.65) / 3.0;
+            const double sideOff = (rng.uniform() - 0.5) * 2.8 * sScale;
+            store(d.positionEcef, pos - fwd * (1.2 * sScale + frac * stepSpanM) + sideDir * sideOff + normal * ((0.4 + 0.6 * rng.uniform()) * sScale));
+            store(d.velocityEcef, vel * 0.14 + normal * ((2.0 + 3.2 * rng.uniform()) * std::clamp(sScale, 0.4, 2.0)) +
+                                      sideDir * ((rng.uniform() - 0.5) * 4.2 * std::clamp(sScale, 0.4, 2.0)));
+            randomUnitQuat(rng, d.quatBodyToEcef);
+            d.massKg = 20.0;
+            d.areaM2 = 4.5;
+            const double r = std::clamp((3.2 + 2.2 * rng.uniform()) * std::clamp(sScale, 0.35, 2.6), 0.55, 13.5);
+            d.halfExtentsM[0] = r; d.halfExtentsM[1] = r; d.halfExtentsM[2] = r;
+            d.temperatureK = rock ? 345.0 : 300.0;
+            d.smokeIntensity = 0.68;
+            d.maxAgeS = 3.2 + 2.0 * rng.uniform();
+        }
     }
-    // 3) Skid furrow aligned strictly to terrain/slope normal behind the fuselage (dark charred only when burning)
-    if (in.burning || speed >= 22.0) {
+    // 3) Skid furrow aligned strictly to terrain/slope/deck normal behind the fuselage (welded to moving carrier deck when on a carrier!).
+    if (in.burning || speed >= (in.isSteelDeck ? 10.0 : 22.0)) {
         auto& sc = allocate(ipc::DebrisArchetypeV1::SplashPlume);
         sc.ownerVehicleId = in.ownerVehicleId;
         sc.partTag = ipc::DebrisPartTagV1::ScorchMark;
-        store(sc.positionEcef, pos - fwd * (2.5 * sScale) - normal * (0.65 * std::min(sScale, 2.2)));
-        store(sc.velocityEcef, fwd * 1.0);
+        const V3 scPos = pos - fwd * (2.5 * sScale) - normal * (0.65 * std::min(sScale, 2.2));
+        store(sc.positionEcef, scPos);
+        store(sc.velocityEcef, in.carrier ? carrierBaseVel : (fwd * 1.0));
         surfaceFrameQuat(fwd, normal, sc.quatBodyToEcef);
         sc.massKg = 100.0;
         sc.areaM2 = 8.0;
@@ -1588,7 +1704,74 @@ void DebrisField::spawnSlideSparks(const SlideSparkSpawn& in, Rng& rng) {
         sc.grounded = true;
         sc.temperatureK = 320.0;
         sc.smokeIntensity = in.burning ? 0.82 : 0.42;
-        sc.maxAgeS = 25.0;
+        sc.maxAgeS = in.isSteelDeck ? 50.0 : 25.0;
+        if (in.isSteelDeck && in.carrier != nullptr) {
+            attachBodyToCarrierDeck(sc, *in.carrier, scPos, carrierBaseVel, sc.quatBodyToEcef, true, 0.14);
+        }
+    }
+}
+
+void DebrisField::spawnWaterPlungeSplash(std::uint32_t ownerVehicleId, const double posEcef[3],
+                                         const double velEcef[3], double massKg, double sizeScale, Rng& rng) {
+    const V3 pos = v3(posEcef);
+    const V3 vel = v3(velEcef);
+    double lat = 0.0, lon = 0.0, alt = 0.0;
+    ms::damage::geodetic(pos, lat, lon, alt);
+    const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
+    const V3 up{cl * co, cl * so, sl};
+    V3 t1, t2;
+    orthonormalBasis(up, t1, t2);
+    const V3 horiz = vel - up * dot(vel, up);
+    const V3 fwdHoriz = length(horiz) > 0.5 ? normalized(horiz) : t1;
+    const V3 sideHoriz = normalized(cross(up, fwdHoriz));
+
+    const double spd = std::max(length(vel), 12.0);
+    const double impactKE = std::max(massKg, 50.0) * spd * spd;
+    constexpr double kRefFighterKE = 12000.0 * 120.0 * 120.0;
+    const double splashScale = std::clamp(std::cbrt(impactKE / kRefFighterKE) * std::clamp(sizeScale, 0.45, 2.2), 0.28, 1.85);
+
+    const int spireCount = 14;
+    for (int i = 0; i < spireCount; ++i) {
+        auto& p = allocate(ipc::DebrisArchetypeV1::SplashPlume);
+        p.ownerVehicleId = ownerVehicleId;
+        p.partTag = ipc::DebrisPartTagV1::Generic;
+        const double ang = (static_cast<double>(i) / static_cast<double>(spireCount)) * 2.0 * kPi + (rng.uniform() - 0.5) * 0.35;
+        const bool outer = (i >= 8);
+        const double rad = (outer ? (3.5 + 3.8 * rng.uniform()) : (1.0 + 2.8 * rng.uniform())) * splashScale;
+        const V3 radial = fwdHoriz * std::cos(ang) + sideHoriz * std::sin(ang);
+        store(p.positionEcef, pos + radial * rad + up * (0.4 * splashScale));
+        const double outDrift = (outer ? (3.5 + 4.5 * rng.uniform()) : (1.2 + 2.4 * rng.uniform())) * splashScale;
+        store(p.velocityEcef, radial * outDrift + horiz * 0.15);
+        randomUnitQuat(rng, p.quatBodyToEcef);
+        p.massKg = 45.0 * splashScale;
+        p.areaM2 = 5.0 * splashScale * splashScale;
+        p.halfExtentsM[0] = std::clamp((3.0 + 1.8 * rng.uniform()) * splashScale, 0.8, 14.0);
+        p.halfExtentsM[1] = std::clamp((outer ? (9.0 + 6.0 * rng.uniform()) : (16.0 + 11.0 * rng.uniform())) * splashScale, 3.0, 42.0);
+        p.halfExtentsM[2] = std::max(0.5, 1.4 * splashScale);
+        p.inWater = true;
+        p.grounded = true;
+        p.temperatureK = 288.0;
+        p.smokeIntensity = 0.85;
+        p.maxAgeS = (2.2 + 1.0 * rng.uniform()) * std::clamp(std::sqrt(splashScale), 0.55, 1.4);
+    }
+    for (int i = 0; i < 6; ++i) {
+        auto& fw = allocate(ipc::DebrisArchetypeV1::SplashPlume);
+        fw.ownerVehicleId = ownerVehicleId;
+        fw.partTag = ipc::DebrisPartTagV1::FoamWake;
+        const double ang = (static_cast<double>(i) / 6.0) * 2.0 * kPi + (rng.uniform() - 0.5) * 0.4;
+        const V3 radial = fwdHoriz * std::cos(ang) + sideHoriz * std::sin(ang);
+        store(fw.positionEcef, pos + radial * ((1.2 + 2.5 * rng.uniform()) * splashScale) + up * 0.35);
+        store(fw.velocityEcef, radial * ((3.5 + 4.5 * rng.uniform()) * splashScale));
+        randomUnitQuat(rng, fw.quatBodyToEcef);
+        fw.massKg = 80.0;
+        fw.areaM2 = 10.0;
+        const double r = std::clamp((3.6 + 2.0 * rng.uniform()) * splashScale, 1.0, 16.0);
+        fw.halfExtentsM[0] = r; fw.halfExtentsM[1] = r; fw.halfExtentsM[2] = 0.5;
+        fw.inWater = true;
+        fw.grounded = true;
+        fw.temperatureK = 288.0;
+        fw.smokeIntensity = 0.48;
+        fw.maxAgeS = 8.0 + 3.5 * rng.uniform();
     }
 }
 
@@ -1897,10 +2080,13 @@ bool DebrisField::queryGroundWreck(std::uint32_t handle, double posEcef[3], doub
     return true;
 }
 
-void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::EnvironmentState& env, double simTime) {
+void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::EnvironmentState& env, double simTime,
+                       const effects::ICarrierQuery* carriers) {
     (void)simTime;
     const bool hasWrecks = jolt_ && !jolt_->wrecks.empty();
     if ((activeCount_ == 0 && !hasWrecks) || !(dt > 0.0)) return;
+    const bool hasCarriers = (carriers != nullptr && carriers->carrierCount() > 0);
+    const double deckMu = (env.precipitation > 0.25) ? 0.32 : 0.48;
 
     // Ensure Jolt world is initialized around the first active solid body!
     if (!jolt_ || !jolt_->initialized) {
@@ -2064,7 +2250,106 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
         }
         double bodyAltM = 0.0;
 
-        if (usesJoltRigidBody(b) && jolt_ && b.joltBodyId != 0xFFFFFFFFu) {
+        if (b.onCarrierDeck) {
+            effects::CarrierState cs{};
+            if (hasCarriers && carriers->carrierState(b.attachedCarrierId, cs)) {
+                if (b.partTag == ipc::DebrisPartTagV1::ScorchMark) {
+                    // Deck-welded scorch mark / skid furrow moves rigidly with the steaming, pitching 6-DOF ship!
+                    double outPos[3] = {};
+                    effects::carrier_math::shipLocalToEcef(cs, b.shipLocalPosM, outPos);
+                    double qShip[4] = {0.0, 0.0, 0.0, 1.0};
+                    mat3ToQuat(cs.rotationShipToEcef, qShip);
+                    store(b.positionEcef, v3(outPos));
+                    store(b.velocityEcef, v3(cs.velocityEcefMs));
+                    quatMul(qShip, b.shipLocalQuat, b.quatBodyToEcef);
+                    continue;
+                }
+                // Solid debris chunk or burning JP-5 wreckage core sliding across the moving steel flight deck!
+                double vx = b.shipLocalVelMs[0];
+                double vy = b.shipLocalVelMs[1];
+                const double spd0 = std::hypot(vx, vy);
+                const double decel = deckMu * kG * dt;
+                if (spd0 > decel + 1e-6) {
+                    const double sc = (spd0 - decel) / spd0;
+                    vx *= sc;
+                    vy *= sc;
+                } else {
+                    vx = 0.0;
+                    vy = 0.0;
+                }
+                b.shipLocalPosM[0] += vx * dt;
+                b.shipLocalPosM[1] += vy * dt;
+
+                // Deflect sliding deck wreckage cleanly off the starboard island superstructure boxes.
+                std::array<effects::CarrierGeometry::CollisionBox, 4> islBoxes{};
+                const std::size_t nIsl = cs.geometry.islandCollisionBoxes(islBoxes);
+                const double zTest = -cs.geometry.deckSurfaceHeightLocalM(b.shipLocalPosM[0], b.shipLocalPosM[1]) - 0.4;
+                const double pad = std::clamp(std::max(b.halfExtentsM[0], b.halfExtentsM[1]), 0.3, 2.4);
+                for (std::size_t bi = 0; bi < nIsl; ++bi) {
+                    const auto& ib = islBoxes[bi];
+                    if (zTest < ib.zMin || zTest > ib.zMax) continue;
+                    if (b.shipLocalPosM[0] >= ib.xMin - pad && b.shipLocalPosM[0] <= ib.xMax + pad &&
+                        b.shipLocalPosM[1] >= ib.yMin - pad && b.shipLocalPosM[1] <= ib.yMax + pad) {
+                        const double dXLo = b.shipLocalPosM[0] - (ib.xMin - pad);
+                        const double dXHi = (ib.xMax + pad) - b.shipLocalPosM[0];
+                        const double dYLo = b.shipLocalPosM[1] - (ib.yMin - pad);
+                        const double dYHi = (ib.yMax + pad) - b.shipLocalPosM[1];
+                        const double mD = std::min({dXLo, dXHi, dYLo, dYHi});
+                        if (mD == dYLo) { b.shipLocalPosM[1] = ib.yMin - pad; vy = std::min(vy, 0.0) * -0.22; }
+                        else if (mD == dYHi) { b.shipLocalPosM[1] = ib.yMax + pad; vy = std::max(vy, 0.0) * -0.22; }
+                        else if (mD == dXLo) { b.shipLocalPosM[0] = ib.xMin - pad; vx = std::min(vx, 0.0) * -0.22; }
+                        else { b.shipLocalPosM[0] = ib.xMax + pad; vx = std::max(vx, 0.0) * -0.22; }
+                    }
+                }
+                b.shipLocalVelMs[0] = vx;
+                b.shipLocalVelMs[1] = vy;
+                b.shipLocalVelMs[2] = 0.0;
+                const double xL = b.shipLocalPosM[0];
+                const double yL = b.shipLocalPosM[1];
+                const bool stillOnDeck = cs.geometry.isPointOnDeck(xL, yL);
+                const double deckZ = -cs.geometry.deckSurfaceHeightLocalM(xL, yL);
+                b.shipLocalPosM[2] = deckZ - std::max(b.halfExtentsM[2], 0.14);
+
+                double outPos[3] = {};
+                effects::carrier_math::shipLocalToEcef(cs, b.shipLocalPosM, outPos);
+                double rotVelShip[3] = {};
+                effects::carrier_math::cross3(cs.angularRateShipRadS, b.shipLocalPosM, rotVelShip);
+                const double totVelShip[3] = {rotVelShip[0] + vx, rotVelShip[1] + vy, rotVelShip[2]};
+                double velOffEcef[3] = {};
+                effects::carrier_math::mulMat3Vec(cs.rotationShipToEcef, totVelShip, velOffEcef);
+                const V3 worldVel{
+                    cs.velocityEcefMs[0] + velOffEcef[0],
+                    cs.velocityEcefMs[1] + velOffEcef[1],
+                    cs.velocityEcefMs[2] + velOffEcef[2]
+                };
+                double qShip[4] = {0.0, 0.0, 0.0, 1.0};
+                mat3ToQuat(cs.rotationShipToEcef, qShip);
+                store(b.positionEcef, v3(outPos));
+                store(b.velocityEcef, worldVel);
+                quatMul(qShip, b.shipLocalQuat, b.quatBodyToEcef);
+                double latD = 0.0, lonD = 0.0;
+                ms::damage::geodetic(v3(outPos), latD, lonD, bodyAltM);
+                b.grounded = stillOnDeck;
+                if (!stillOnDeck) {
+                    // Chunk slid off the carrier deck edge: detach and hand off cleanly to Jolt 6-DOF plunge into sea!
+                    b.onCarrierDeck = false;
+                    b.attachedCarrierId = effects::kNoCarrier;
+                    if (!jolt_ || !jolt_->initialized) ensureJolt(b.positionEcef, ground);
+                    if (jolt_ && jolt_->initialized) registerJoltBody(b);
+                }
+            } else {
+                b.onCarrierDeck = false;
+                b.attachedCarrierId = effects::kNoCarrier;
+                if (b.partTag == ipc::DebrisPartTagV1::ScorchMark) {
+                    retire(b);
+                    continue;
+                }
+                if (isSolidRigidBody(b.archetype)) {
+                    if (!jolt_ || !jolt_->initialized) ensureJolt(b.positionEcef, ground);
+                    if (jolt_ && jolt_->initialized) registerJoltBody(b);
+                }
+            }
+        } else if (usesJoltRigidBody(b) && jolt_ && b.joltBodyId != 0xFFFFFFFFu) {
             auto& bi = jolt_->physics.GetBodyInterfaceNoLock();
             const JPH::BodyID bid(b.joltBodyId);
             const JPH::RVec3 pEun = bi.GetCenterOfMassPosition(bid);
@@ -2072,53 +2357,136 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
             const JPH::Quat qEun = bi.GetRotation(bid);
             const JPH::Vec3 wEun = bi.GetAngularVelocity(bid);
 
-            const V3 pos = jolt_->posToEcef(JPH::Vec3(pEun));
-            const V3 vel = jolt_->vecToEcef(vEun);
+            V3 pos = jolt_->posToEcef(JPH::Vec3(pEun));
+            V3 vel = jolt_->vecToEcef(vEun);
             double qEcef[4];
             jolt_->quatEunToBodyEcef(qEun, qEcef);
             const V3 wBody = quatRotateInverse(qEcef, jolt_->vecToEcef(wEun));
 
             double lat = 0.0, lon = 0.0, h = 0.0;
             ms::damage::geodetic(pos, lat, lon, h);
-            const double gh = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
             const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
             const V3 up{cl * co, cl * so, sl};
-            const double agl = h - gh;
-            const bool wasGrounded = b.grounded;
             const bool isMajor = (b.archetype == ipc::DebrisArchetypeV1::AirframeHull ||
                                   b.archetype == ipc::DebrisArchetypeV1::WingFragment);
             const double chunkScale = std::clamp(b.halfExtentsM[0] / 2.2, 0.12, 2.8);
-            b.grounded = agl <= std::max(b.halfExtentsM[2] + std::min(0.55, b.halfExtentsM[2] + 0.15), 0.18);
-            if (b.inWater && agl <= std::max(b.halfExtentsM[2] + std::min(0.9, b.halfExtentsM[2] + 0.25), 0.25)) {
-                // Realistic heavy hydrodynamic ocean deceleration: incompressible water rapidly arrests wreckage within ~20-45 m.
-                const float damp = static_cast<float>(std::exp(-5.4 * dt));
-                bi.SetLinearVelocity(bid, JPH::Vec3(vEun.GetX() * damp, vEun.GetY() * 0.62f, vEun.GetZ() * damp));
-                bi.SetAngularVelocity(bid, wEun * damp);
-            }
-            if (b.inWater) {
-                const V3 horizVel = vel - up * dot(vel, up);
-                const double hSpd = length(horizVel);
-                const std::uint32_t detSeed = b.id * 2654435761u ^ static_cast<std::uint32_t>(b.ageS * 120.0);
-                // Sparse localized splash rings ONLY on genuine wave slaps (plus at most a brief short entry disturbance < 0.55 s)
-                // -> eliminates cartoon solid-white highway/arrow stripes painted across the ocean!
-                if (b.grounded && !wasGrounded && length(vel) > 8.0) {
-                    if (waveSkipSplashes.size() < 6)
-                        waveSkipSplashes.push_back({pos, horizVel, length(vel), chunkScale, b.ownerVehicleId, detSeed, isMajor, true});
-                    if (waveFoamWakes.size() < 4)
-                        waveFoamWakes.push_back({pos, horizVel, std::max(hSpd, 10.0), chunkScale, b.ownerVehicleId, detSeed ^ 0x9e3779b9u, isMajor, true});
-                } else if (isMajor && b.ageS < 0.55 && agl <= std::max(b.halfExtentsM[2] + 1.8, 0.8) && hSpd > 14.0) {
-                    b.waveWakeTimerS += dt;
-                    if (b.waveWakeTimerS >= 0.22 && waveFoamWakes.size() < 3) {
-                        b.waveWakeTimerS = 0.0;
-                        waveFoamWakes.push_back({pos, horizVel, hSpd, chunkScale, b.ownerVehicleId, detSeed, isMajor, false});
+
+            // Dynamic live-carrier deck & island bounce/landing for airborne Jolt wreckage chunks!
+            bool handledOnCarrier = false;
+            if (hasCarriers && h < 95.0 && h > 2.0) {
+                const double posArr[3] = {pos.x, pos.y, pos.z};
+                effects::DeckContactSample dcs{};
+                if (carriers->sampleDeckContactEcef(posArr, lat, lon, h, dcs)) {
+                    effects::CarrierState cs{};
+                    if (carriers->carrierState(dcs.carrierId, cs)) {
+                        double penM = 0.0;
+                        double nLoc[3] = {};
+                        std::uint8_t pk = 0u;
+                        const bool hitSolid = cs.geometry.testSolidPoint(
+                            dcs.shipLocalPosM[0], dcs.shipLocalPosM[1], dcs.shipLocalPosM[2], penM, nLoc, pk);
+                        const double minDeckClear = std::max(b.halfExtentsM[2], 0.14);
+                        if (hitSolid && (pk == 1u || pk == 2u)) {
+                            // Bounced off carrier island superstructure wall!
+                            double nEcefArr[3] = {};
+                            effects::carrier_math::mulMat3Vec(cs.rotationShipToEcef, nLoc, nEcefArr);
+                            const V3 nWall = normalized(v3(nEcefArr));
+                            const V3 vShip = v3(dcs.deckVelocityEcefMs);
+                            const V3 vRel = vel - vShip;
+                            const double vn = dot(vRel, nWall);
+                            pos += nWall * (penM + minDeckClear);
+                            if (vn < 0.0) {
+                                const V3 vTang = vRel - nWall * vn;
+                                vel = vShip + vTang * 0.65 - nWall * (vn * 0.22);
+                            }
+                            bi.SetPositionAndRotationWhenChanged(bid, jolt_->posToEun(pos), qEun, JPH::EActivation::Activate);
+                            bi.SetLinearVelocity(bid, jolt_->vecToEun(vel));
+                        } else if (dcs.onDeckFootprint && dcs.heightAboveDeckM <= minDeckClear + 0.18 &&
+                                   dcs.heightAboveDeckM >= -3.8) {
+                            const V3 nDeck = normalized(v3(dcs.deckNormalEcef));
+                            const V3 vDeck = v3(dcs.deckVelocityEcefMs);
+                            const V3 vRel = vel - vDeck;
+                            const double vn = dot(vRel, nDeck);
+                            if (vn <= 1.2) {
+                                pos += nDeck * (minDeckClear - dcs.heightAboveDeckM);
+                                if (vn < -5.5) {
+                                    // High-speed bounce off steel non-skid flight deck!
+                                    const V3 vTang = vRel - nDeck * vn;
+                                    vel = vDeck + vTang * 0.62 - nDeck * (vn * 0.20);
+                                    bi.SetPositionAndRotationWhenChanged(bid, jolt_->posToEun(pos), qEun, JPH::EActivation::Activate);
+                                    bi.SetLinearVelocity(bid, jolt_->vecToEun(vel));
+                                    bi.SetAngularVelocity(bid, wEun * 0.7f);
+                                } else {
+                                    // Settled onto moving 6-DOF flight deck: switch to ship-coupled deck sliding!
+                                    unregisterJoltBody(b);
+                                    attachBodyToCarrierDeck(b, cs, pos, vel, qEcef, true, minDeckClear);
+                                    bodyAltM = h;
+                                    handledOnCarrier = true;
+                                }
+                            }
+                        }
                     }
                 }
             }
-            store(b.positionEcef, pos);
-            store(b.velocityEcef, vel);
-            for (int k = 0; k < 4; ++k) b.quatBodyToEcef[k] = qEcef[k];
-            store(b.omegaBodyRadS, wBody);
-            bodyAltM = h;
+            if (!handledOnCarrier) {
+                const double gh = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
+                const double agl = h - gh;
+                const bool wasGrounded = b.grounded;
+                const double groundThresh = std::max(b.halfExtentsM[2] + std::min(0.55, b.halfExtentsM[2] + 0.15), 0.18);
+                b.grounded = agl <= groundThresh;
+
+                // Universal ocean water entry detection: ANY airborne/carrier chunk falling into open sea
+                // immediately quenches fire, erupts a hydrodynamic ocean splash & foam ring, and sinks cleanly!
+                // Flat non-terrain ground (resolutionM() == +inf) without carriers represents dry land Soil, not ocean.
+                const bool hasOceanSurface = hasCarriers || (ground && std::isfinite(ground->resolutionM()));
+                const bool overOpenSea = hasOceanSurface && (gh <= 0.25);
+                if (!b.inWater && overOpenSea && agl <= std::max(b.halfExtentsM[2] + 0.80, 0.70)) {
+                    b.inWater = true;
+                    b.burning = false;
+                    b.fuelRemainingKg = 0.0;
+                    b.burnRateKgS = 0.0;
+                    b.temperatureK = std::min(b.temperatureK, 365.0);
+                    b.smokeIntensity *= 0.12;
+                    b.maxAgeS = std::min(b.maxAgeS, b.ageS + 8.0);
+                    const double entrySpd = length(vel);
+                    const std::uint32_t detSeed = b.id * 2654435761u ^ static_cast<std::uint32_t>(b.ageS * 120.0);
+                    if (entrySpd > 4.5) {
+                        const V3 horizVel = vel - up * dot(vel, up);
+                        if (waveSkipSplashes.size() < 8)
+                            waveSkipSplashes.push_back({pos, horizVel, entrySpd, chunkScale, b.ownerVehicleId, detSeed, isMajor, true});
+                        if (waveFoamWakes.size() < 6)
+                            waveFoamWakes.push_back({pos, horizVel, std::max(length(horizVel), 8.0), chunkScale, b.ownerVehicleId, detSeed ^ 0x9e3779b9u, isMajor, true});
+                    }
+                }
+
+                if (b.inWater && agl <= std::max(b.halfExtentsM[2] + std::min(0.9, b.halfExtentsM[2] + 0.25), 0.25)) {
+                    // Realistic heavy hydrodynamic ocean deceleration: incompressible water rapidly arrests wreckage within ~20-45 m.
+                    const float damp = static_cast<float>(std::exp(-5.4 * dt));
+                    bi.SetLinearVelocity(bid, JPH::Vec3(vEun.GetX() * damp, vEun.GetY() * 0.62f, vEun.GetZ() * damp));
+                    bi.SetAngularVelocity(bid, wEun * damp);
+                }
+                if (b.inWater) {
+                    const V3 horizVel = vel - up * dot(vel, up);
+                    const double hSpd = length(horizVel);
+                    const std::uint32_t detSeed = b.id * 2654435761u ^ static_cast<std::uint32_t>(b.ageS * 120.0);
+                    if (b.grounded && !wasGrounded && length(vel) > 8.0) {
+                        if (waveSkipSplashes.size() < 6)
+                            waveSkipSplashes.push_back({pos, horizVel, length(vel), chunkScale, b.ownerVehicleId, detSeed, isMajor, true});
+                        if (waveFoamWakes.size() < 4)
+                            waveFoamWakes.push_back({pos, horizVel, std::max(hSpd, 10.0), chunkScale, b.ownerVehicleId, detSeed ^ 0x9e3779b9u, isMajor, true});
+                    } else if (isMajor && b.ageS < 0.55 && agl <= std::max(b.halfExtentsM[2] + 1.8, 0.8) && hSpd > 14.0) {
+                        b.waveWakeTimerS += dt;
+                        if (b.waveWakeTimerS >= 0.22 && waveFoamWakes.size() < 3) {
+                            b.waveWakeTimerS = 0.0;
+                            waveFoamWakes.push_back({pos, horizVel, hSpd, chunkScale, b.ownerVehicleId, detSeed, isMajor, false});
+                        }
+                    }
+                }
+                store(b.positionEcef, pos);
+                store(b.velocityEcef, vel);
+                for (int k = 0; k < 4; ++k) b.quatBodyToEcef[k] = qEcef[k];
+                store(b.omegaBodyRadS, wBody);
+                bodyAltM = h;
+            }
         } else {
             // Lightweight ballistic/buoyant VFX particles (SparkEmber, SplashPlume, DustPlume, FoamWake, ScorchMark).
             V3 pos = v3(b.positionEcef);

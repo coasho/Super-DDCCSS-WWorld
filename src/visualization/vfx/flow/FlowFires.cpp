@@ -79,8 +79,12 @@ FlowSolver::Combustion combustion() {
     k.coolingRate = kCooling;
     k.smokePerBurn = 0.0;
     k.divergencePerBurn = 0.0;
-    // hot gas rises as its density deficit, (T - T0) / T0 of the air's: per unit of the solver's temperature
+    // Hot flame gas rises vigorously as its density deficit (T - T0) / T0, while cooled post-flame soot
+    // (still 120..350 K above ambient air in a hydrocarbon pool plume; Briggs 1969 / Heskestad 1984)
+    // retains buoyant thermal lift via buoyancyPerSmoke until dilution cools/thins the column!
     k.buoyancyPerTemp = (kFlameK - kAmbientK) / kAmbientK;
+    k.buoyancyPerSmoke = 2.4;
+    k.buoyancyMaxSmoke = 1.0;
     // its smoke thinning as a plume's does (Flow's advection keeps what it carries: no mixing with the air), so the
     // solver's blocks free once it is gone
     k.smokeFade = 0.0, k.smokeDamping = kSmokeDilution;
@@ -88,8 +92,8 @@ FlowSolver::Combustion combustion() {
     k.velocityDamping = kVelocityDamping;
     // (a block with no smoke left in it freed once its gas is slower than a wake's last stirring)
     k.keepSpeed = kKeepSpeed;
-    // Strong vorticity confinement curls expanding explosion shells into turbulent boiling billows & smoke folds!
-    k.vorticity = 2.1;
+    // Strong vorticity confinement curls flames and rising hydrocarbon plumes into churning turbulent billows!
+    k.vorticity = 2.8;
     return k;
 }
 
@@ -382,41 +386,75 @@ double poolRadius(double spilledKg) {
 }
 
 void poolFire(double spilledKg, double rateKgS, const double at[3], double pressurePa, double age, std::uint64_t luid,
-              std::vector<FlowSolver::Sphere>& out) {
+              std::vector<FlowSolver::Sphere>& out, const double velAir[3], double dt) {
     if (!(spilledKg > 0.0) || !(rateKgS > 0.0)) return;
     // Pool spreads rapidly over the first ~2.5 s after impact to its spill-mass radius.
     const double targetR = poolRadius(spilledKg);
     const double spread = 1.0 - std::exp(-std::max(age, 0.0) / 1.2);
     const double R = std::max(1.5, targetR * (0.35 + 0.65 * spread));
     const double products = kProductsM3PerKg * std::pow(thinner(pressurePa), 3.0) * rateKgS;
-    // Place a ring of shallow burning fuel patches just above the ground plane so buoyant flame rises off the pool.
-    const int ringCount = R > 4.5 ? 6 : 4;
-    const double patchR = std::clamp(R * 0.45, 1.25, 3.2);
+    // Heskestad (1984) / McCaffrey (1979) buoyant JP-5 hydrocarbon pool fire plume:
+    // strong vertical thermal flame updraft (9..16 m/s) lifts ragged licking flames 4..8 m high above the
+    // deck collider and feeds a towering dark-black soot column leaning ~30..45 deg downwind under WOD!
+    const int ringCount = R > 4.2 ? 6 : 4;
+    const double patchR = std::clamp(R * 0.40, 1.05, 2.5);
     const double totalVol = static_cast<double>(ringCount + 1) * sphereVolume(patchR);
-    const double smokeVal = 0.35 * soot(kSootYield * rateKgS, std::max(products, 1.0));
+    const double smokeVal = 1.55 * soot(kSootYield * rateKgS, std::max(products, 1.0));
     const double divVal = 0.30 * products / std::max(totalVol, 1.0);
+    const double buoyUpMs = std::clamp(9.0 + 1.85 * std::sqrt(R), 9.5, 16.0);
+    const std::uint64_t timeTick = static_cast<std::uint64_t>(std::max(age, 0.0) * 60.0);
+    const double vxAir = velAir ? velAir[0] : 0.0;
+    const double vyAir = velAir ? velAir[1] : 0.0;
+    const double vzAir = velAir ? velAir[2] : 0.0;
+    const double airSpd = std::sqrt(vxAir * vxAir + vyAir * vyAir + vzAir * vzAir);
+    // Keep luminous flame residence compact in strong Wind-Over-Deck so flames rise vertically/diagonally
+    // off the burning wreck/pool rather than smearing into a flat horizontal ribbon along the flight deck.
+    const double fuelCore = std::clamp(0.42 / (1.0 + 0.075 * airSpd), 0.14, 0.42);
+    const double moved[3] = {vxAir * dt, vyAir * dt, vzAir * dt};
+    const double moveLen = std::sqrt(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]);
+    const bool doSweep = (velAir != nullptr && dt > 0.0 && moveLen > 0.35 * patchR);
+
+    auto hashUnit = [](std::uint64_t s) noexcept -> double {
+        s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ull;
+        s = (s ^ (s >> 27)) * 0x94d049bb133111ebull;
+        s ^= (s >> 31);
+        return static_cast<double>(s >> 11) / 9007199254740992.0;
+    };
+
     for (int k = 0; k <= ringCount; ++k) {
+        const std::uint64_t seedK = luid * 131u + static_cast<std::uint64_t>(k) * 7919u + (timeTick / 3u) * 37u;
+        const double jR = 0.78 + 0.44 * hashUnit(seedK + 1u);
+        const double jH = 0.85 + 0.65 * hashUnit(seedK + 2u);
         FlowSolver::Sphere s;
-        s.radius = patchR;
-        const double ang = (k > 0) ? (2.0 * kPi * (k - 1) / ringCount) : 0.0;
-        const double rad = (k > 0) ? 0.55 * R : 0.0;
+        s.radius = ((k == 0) ? (patchR * 1.10) : (patchR * 0.80)) * jR;
+        const double ang = (k > 0) ? (2.0 * kPi * (k - 1) / ringCount + 0.42 * std::sin(age * 2.1 + k * 1.7)) : 0.0;
+        const double rad = (k > 0) ? (R * (0.34 + 0.30 * hashUnit(seedK + 3u))) : 0.0;
         s.at[0] = at[0] + rad * std::cos(ang);
         s.at[1] = at[1] + rad * std::sin(ang);
-        s.at[2] = at[2] + 0.45 * patchR;
-        s.velocity[0] = (k > 0) ? 1.5 * std::cos(ang) : 0.0;
-        s.velocity[1] = (k > 0) ? 1.5 * std::sin(ang) : 0.0;
-        s.velocity[2] = 1.5;
-        s.velocityRate = 15.0;
-        s.fuel = 0.65;
+        // Position emitter centers cleanly above the deck collider (no bottom burial into groundBox)
+        // with staggered vertical tongues so flames lick naturally upward!
+        s.at[2] = at[2] + ((k == 0) ? std::max(1.05 * s.radius, 1.25) : std::max(0.85 * s.radius * jH, 0.95));
+        // Carry ship boundary-layer momentum (~55% of ship-air velocity) while launching strong upward thermal jet.
+        s.velocity[0] = 0.55 * vxAir + ((k > 0) ? 2.2 * std::cos(ang) : 0.0);
+        s.velocity[1] = 0.55 * vyAir + ((k > 0) ? 2.2 * std::sin(ang) : 0.0);
+        s.velocity[2] = 0.35 * vzAir + buoyUpMs * ((k == 0) ? 1.20 : (0.85 * jH));
+        s.velocityRate = kRate;
+        s.fuel = (k == 0) ? fuelCore : (fuelCore * (0.65 + 0.35 * hashUnit(seedK + 4u)));
         s.fuelRate = kRate;
-        s.temperature = 1.0;
+        s.temperature = (k == 0) ? 1.0 : (0.82 + 0.18 * hashUnit(seedK + 5u));
         s.temperatureRate = kRate;
-        s.smoke = smokeVal;
+        s.smoke = smokeVal * ((k == 0) ? 1.25 : (0.95 + 0.45 * hashUnit(seedK + 6u)));
         s.smokeRate = kRate;
         s.divergence = divVal;
         s.divergenceRate = kRate;
-        s.luid = luid * 16u + static_cast<std::uint64_t>(k);
-        out.push_back(s);
+        turbulence(s, 3.8 + 0.45 * std::sqrt(R), luid * 131u + static_cast<std::uint64_t>(k) * 7919u + timeTick * 17u);
+        const std::uint64_t patchLuid = luid * 16u + static_cast<std::uint64_t>(k);
+        if (doSweep) {
+            along(s, moved, patchLuid, out);
+        } else {
+            s.luid = patchLuid;
+            out.push_back(s);
+        }
     }
 }
 

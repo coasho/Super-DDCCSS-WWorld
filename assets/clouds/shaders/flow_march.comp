@@ -125,8 +125,9 @@ void main() {
 
   vec3 sunL = normalize(toLocal * F_sun.xyz);
   float phase = phaseFunction(dot(d, sunL));
-  // Physically dark, neutral-cool hydrocarbon kerosene soot (zero warm peanut-butter tint against ocean spray & sky!).
-  vec3 albedoRgb = albedo * vec3(0.58, 0.61, 0.66);
+  // Physically deep jet-black / dark charcoal JP-5 hydrocarbon soot (Bond & Bergstrom 2006 / NIST open-pool soot
+  // effective single-scattering albedo ~0.06, zero pale grey or tan washout under afternoon sun!).
+  vec3 albedoRgb = albedo * vec3(0.28, 0.30, 0.34);
   float leafM = 8.0 * voxel;
 
   vec3 radiance = vec3(0.0);

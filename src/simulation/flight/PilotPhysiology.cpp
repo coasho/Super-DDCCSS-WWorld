@@ -28,6 +28,7 @@ void PilotPhysiology::configure(bool manned, bool hasGSuit, std::uint64_t seed, 
     recoveryRampRemainingS_ = 0.0;
     negReserve_ = 1.0;
     pushPullDebtG_ = 0.0;
+    gSuitInflation01_ = 0.0;
 }
 
 void PilotPhysiology::reset() noexcept {
@@ -39,6 +40,7 @@ void PilotPhysiology::reset() noexcept {
     recoveryRampRemainingS_ = 0.0;
     negReserve_ = 1.0;
     pushPullDebtG_ = 0.0;
+    gSuitInflation01_ = 0.0;
 }
 
 bool PilotPhysiology::step(double loadFactorG, double dtS) noexcept {
@@ -75,10 +77,31 @@ bool PilotPhysiology::step(double loadFactorG, double dtS) noexcept {
     const double rapidOnsetPenalty =
         (onsetRateGS > 3.0) ? std::min(0.8, (onsetRateGS - 3.0) * spec_.onsetRatePenaltyGain) : 0.0;
 
-    // Effective instantaneous +Gz tolerance: resting + G-suit + stamina-scaled AGSM - rapid-onset lag - push-pull debt
+    // 2b. Pneumatic anti-G suit valve pressurization dynamics (MIL-V-87255 / CSU-13B/P / Burton USAF SAM):
+    // Valve cracks at +2.0 Gz and ramps linearly to full pressure at +7.0 Gz (~1.5 psi/G) with a physical
+    // pneumatic fill time constant (~1.1 s). During rapid-onset pulls (>= 6 G/s) bladder inflation lags
+    // behind G demand, temporarily denying up to spec_.gSuitBonusG until suit pressure catches up (Whinnery
+    // Rapid-Onset G-LOC); during gradual onset or level <= 2 G flight the lag deficit stays ~0.
+    double suitLagDeficitG = 0.0;
+    if (spec_.gSuitBonusG > 0.0) {
+        const double suitCmd = std::clamp((nz - 2.0) / 5.0, 0.0, 1.0);
+        const double suitTau = (suitCmd >= gSuitInflation01_)
+                                   ? std::max(spec_.gSuitInflateTauS, 1e-3)
+                                   : std::max(spec_.gSuitDeflateTauS, 1e-3);
+        gSuitInflation01_ = std::clamp(
+            gSuitInflation01_ + (suitCmd - gSuitInflation01_) * (1.0 - std::exp(-dtS / suitTau)),
+            0.0, 1.0);
+        if (suitCmd > gSuitInflation01_) {
+            suitLagDeficitG = spec_.gSuitBonusG * (suitCmd - gSuitInflation01_);
+        }
+    } else {
+        gSuitInflation01_ = 0.0;
+    }
+
+    // Effective instantaneous +Gz tolerance: resting + G-suit (net of pneumatic inflation lag) + stamina-scaled AGSM - rapid-onset lag - push-pull debt
     const double effTol = std::max(
         1.5,
-        spec_.restingToleranceG + spec_.gSuitBonusG + spec_.agsmMaxBonusG * state_.stamina
+        spec_.restingToleranceG + spec_.gSuitBonusG - suitLagDeficitG + spec_.agsmMaxBonusG * state_.stamina
             - rapidOnsetPenalty - pushPullDebtG_);
     state_.effectiveToleranceG = effTol;
 
@@ -103,11 +126,17 @@ bool PilotPhysiology::step(double loadFactorG, double dtS) noexcept {
             negReserve_ = std::max(negReserve_, 0.60);
         }
     } else {
-        // 4. Positive +Gz retinal/cerebral perfusion reserve (Stoll 1956 / Burton centrifuge excess-G curve)
+        // 4. Positive +Gz retinal/cerebral perfusion reserve (Stoll 1956 / Burton centrifuge excess-G curve,
+        //    bounded by Rossen 1943 / Whinnery 1990 complete-circulatory-arrest cerebral O2 reserve floor ~4.2 s).
         if (nz > effTol) {
             const double excess = nz - effTol;
-            // Calibrated to human centrifuge G-LOC times: ~8-10 s at sustained 9.0 G, ~5-7 s at 9.5 G
-            const double rate = (0.048 * excess + 0.022 * excess * excess) * (5.5 / std::max(spec_.perfusionReserveS, 1.0));
+            const double reserveScale = 5.5 / std::max(spec_.perfusionReserveS, 1.0);
+            // Calibrated to human centrifuge G-LOC times: ~8-10 s at sustained 9.0 G, ~5-7 s at 9.5 G;
+            // saturates at complete zero-flow cerebral anoxia metabolic ceiling so rapid-onset G-suit lag
+            // cannot exhaust cerebral O2 faster than total carotid arrest (~4.2 s).
+            const double rawRate = (0.048 * excess + 0.022 * excess * excess) * reserveScale;
+            const double maxAnoxicRate = (1.0 / 4.2) * reserveScale;
+            const double rate = std::min(rawRate, maxAnoxicRate);
             state_.bloodSupply = std::clamp(state_.bloodSupply - rate * dtS, 0.0, 1.0);
         } else if (nz >= -0.5) {
             const double headMargin = std::clamp((effTol - nz) / 3.0, 0.15, 1.5);

@@ -2654,7 +2654,15 @@ int main(int argc, char** argv) {
             }
         }
         if (controls->viewMode.load(std::memory_order_relaxed) != static_cast<int>(ui::ViewMode::Tacview)) {
-            flow->add(e, *ellipsoid);
+            if (!carrierTrack.empty()) {
+                std::vector<effects::CarrierState> eventCarriers;
+                std::vector<effects::CarrierVisualOverlayState> eventOverlays;
+                std::vector<app::CarrierPlaybackTrack::HookSample> eventHooks;
+                carrierTrack.sample(e.simTime, eventCarriers, eventOverlays, eventHooks);
+                flow->add(e, *ellipsoid, eventCarriers);
+            } else {
+                flow->add(e, *ellipsoid, frameCarriers);
+            }
         }
         if (e.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Detonation) && e.amountKg > 0.0) {
             const vsg::dvec3 detPos(e.positionEcef[0], e.positionEcef[1], e.positionEcef[2]);
@@ -5136,7 +5144,7 @@ int main(int argc, char** argv) {
                                    viewer.lookAt()->eye, *ellipsoid, sunDir, frame.tacticalFrame);
 
                     flow->update(drawnTime, frame.drawnStates, visibleAlive, visuals, projMat, viewer.lookAt()->eye,
-                                 *ellipsoid, sunDir, &viewMat, frame.debrisFrame);
+                                 *ellipsoid, sunDir, &viewMat, frame.debrisFrame, frameCarriers);
                     flowRef.active = flow->activeCenterEcef(flowRef.centerEcef, flowRef.laid, flowRef.scale);
                     telemetry.accumulateFlowCost(flow->cost());
                 }

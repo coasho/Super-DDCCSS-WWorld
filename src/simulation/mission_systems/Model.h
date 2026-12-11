@@ -81,6 +81,9 @@ struct LaserSpot {
     double attenuatedPowerW = 0.0;      ///< 1-way atmospherically attenuated power arriving at target spot (W)
     std::uint16_t prfCode = 1688;       ///< STANAG 3733 laser PRF code (default 1688)
     double rangeM = 0.0;                ///< designator-to-spot slant range (m)
+    double spotNormalEcef[3] = {0.0, 0.0, 0.0}; ///< outward illuminated target surface facet normal (ECEF unit vector)
+    double beamDivergenceMrad = 0.30;   ///< STANAG 3733 full-angle 1/e^2 LTD beam divergence (mrad; LITENING/Sniper ~0.30 mrad)
+    double targetRadiusM = 4.0;         ///< characteristic illuminated target radius for Gaussian spot spillover (m)
 };
 
 /// A decoy in the air (MS-9a): a chaff cloud or a flare, flown by the world.

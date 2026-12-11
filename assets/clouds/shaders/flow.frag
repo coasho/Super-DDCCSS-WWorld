@@ -96,8 +96,8 @@ void main() {
   vec3 sunL = normalize(toLocal * F_sun.xyz);
   const vec3 upL = vec3(0.0, 0.0, 1.0);
   float phase = phaseFunction(dot(d, sunL));
-  // soot absorbs blue more than red (an absorption Angstrom exponent near 1): the puffs brown-black (detonation.frag's)
-  vec3 albedoRgb = albedo * vec3(1.15, 1.0, 0.8);
+  // Physically deep jet-black / dark charcoal JP-5 hydrocarbon soot (matches flow_march.comp).
+  vec3 albedoRgb = albedo * vec3(0.28, 0.30, 0.34);
   float leafM = 8.0 * voxel;
 
   vec3 radiance = vec3(0.0);

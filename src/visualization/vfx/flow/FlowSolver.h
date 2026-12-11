@@ -21,7 +21,7 @@ class FlowSolver {
 public:
     struct Combustion {
         double ignition = 0.05, burnPerTemp = 4.0, fuelPerBurn = 0.25, tempPerBurn = 5.0, smokePerBurn = 3.0;
-        double divergencePerBurn = 0.0, buoyancyPerTemp = 2.0, coolingRate = 1.5;
+        double divergencePerBurn = 0.0, buoyancyPerTemp = 2.0, buoyancyPerSmoke = 0.0, buoyancyMaxSmoke = 1.0, coolingRate = 1.5;
         double smokeFade = 0.0, smokeDamping = 0.0; ///< a second: absolute, and the share (the solver's advection)
         double velocityDamping = 0.01;              ///< the velocity's share lost a second (Flow's default)
         double keepSpeed = 1.0;                     ///< a block without smoke kept while its gas moves faster (m/s; Flow's default)

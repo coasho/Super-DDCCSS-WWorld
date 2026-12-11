@@ -1735,3 +1735,247 @@ TEST_CASE("carrier: live Sea-State 3 -> 6 setEnvironment blends 6-DOF deck pose 
     CHECK(maxStepHeaveJumpM < 0.06); // < 3.6 m/s vertical heave rate at 60 Hz; zero teleport spike!
     CHECK(maxHeaveAbsM > 0.15);      // Real Sea State 6 carrier heave develops smoothly!
 }
+
+// ============================================================================
+// 9. Exact Aircraft-vs-Carrier Physical Bump/Scrape & Moving-Deck Crash Coupling
+// ============================================================================
+
+TEST_CASE("carrier: graded physical bump/scrape against island, moving-deck wreck/scorch coupling, zero deck dirt dust, and overboard splash quench",
+          "[carrier_vi][carrier_crash_physics]") {
+    // --- Part A1: Low-speed deck taxi physical bump against CV-18 island superstructure (Regime 1: survives!) ---
+    {
+        session::WorldOptions opts = modes::options("carrier-island-lowspeed-bump");
+        session::World w(opts);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        CarrierSpec spec = makeCarrierPreset("CV-18");
+        spec.latitudeRad = 22.0 * kDeg2Rad;
+        spec.longitudeRad = 115.0 * kDeg2Rad;
+        spec.headingRad = 0.0;
+        spec.speedMs = 14.0;
+        spec.seaState = 0;
+        const auto cv18 = w.addCarrier(spec);
+        REQUIRE(cv18 != kNoCarrier);
+
+        CarrierState cs0{};
+        REQUIRE(w.carrierFleet()->carrierState(cv18, cs0));
+        // Slow airborne hover/pass at 18 m/s relative speed grazing the island port wall (yMin = 22.2 m):
+        // closing ~ 3.2 m/s -> elastic-plastic physical bump with sparks & localized damage, ZERO wing shear, ZERO crash!
+        const double acLocal[3] = {-58.0, 15.6, -cs0.geometry.deckHeightMslM - 9.0};
+        double lat0 = 0.0, lon0 = 0.0, alt0 = 0.0;
+        carrier_math::shipLocalToGeodetic(cs0, acLocal, lat0, lon0, alt0);
+
+        session::VehicleSpec vspec{};
+        vspec.name = "hornet-bump";
+        vspec.type = "jsbsim:fa18c";
+        vspec.initial.latitudeDeg = lat0 * kRad2Deg;
+        vspec.initial.longitudeDeg = lon0 * kRad2Deg;
+        vspec.initial.altitudeMslM = alt0;
+        vspec.initial.headingDeg = 6.0; // ~3.3 m/s East closing into island wall at 32 m/s total (18 m/s wrt ship)
+        vspec.initial.airspeedTrueMs = 32.0;
+        vspec.initial.fuelFraction = 0.45;
+        const auto id = w.createVehicle(vspec);
+        REQUIRE(id != 0);
+
+        bool sawDamage = false;
+        bool sawSparks = false;
+        bool survivedInitialBump = false;
+        double minEastVelAfterHit = 1e9;
+        for (unsigned step = 0; step < stepsFor(w, 0.75); ++step) {
+            w.step();
+            const sim::VehicleState* st = w.vehicleState(id);
+            if (!st || st->crashed) break;
+            if (const auto* ds = w.destructionState(id); ds && ds->overallDamage > 0.01) {
+                sawDamage = true;
+                survivedInitialBump = !st->crashed;
+                minEastVelAfterHit = std::min(minEastVelAfterHit, st->velocityNedMs[1]);
+            }
+            for (const auto& b : w.debrisField().slots()) {
+                if (b.alive && b.ownerVehicleId == id && b.archetype == ipc::DebrisArchetypeV1::SparkEmber) {
+                    sawSparks = true;
+                }
+            }
+        }
+        const double initEastVelMs = 32.0 * std::sin(6.0 * kDeg2Rad); // +3.34 m/s East toward island
+        INFO("Regime 1 low-speed island bump: survived=" << survivedInitialBump
+             << ", sawDamage=" << sawDamage << ", sawSparks=" << sawSparks
+             << ", initEastVel=" << initEastVelMs << ", minEastVelAfterHit=" << minEastVelAfterHit);
+        CHECK(survivedInitialBump);
+        CHECK(sawDamage);
+        CHECK(sawSparks);
+        CHECK(minEastVelAfterHit < initEastVelMs - 0.5); // Real portward (-East) physical rebound impulse away from steel island!
+        if (const auto* dsEnd = w.destructionState(id)) {
+            CHECK(dsEnd->tier == ms::damage::DestructionTier::Damaged); // Localized scrape damage, NOT whole-wing shear!
+        }
+    }
+
+    // --- Part A2: High-speed wingtip clip on CV-18 island (Regime 2: right wing shears cleanly & parent kicks!) ---
+    {
+        session::WorldOptions opts = modes::options("carrier-island-wingshear");
+        session::World w(opts);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        CarrierSpec spec = makeCarrierPreset("CV-18");
+        spec.latitudeRad = 22.0 * kDeg2Rad;
+        spec.longitudeRad = 115.0 * kDeg2Rad;
+        spec.headingRad = 0.0;
+        spec.speedMs = 14.0;
+        spec.seaState = 2;
+        const auto cv18 = w.addCarrier(spec);
+        REQUIRE(cv18 != kNoCarrier);
+
+        CarrierState cs0{};
+        REQUIRE(w.carrierFleet()->carrierState(cv18, cs0));
+        const double zMid = -cs0.geometry.deckHeightMslM - 9.5;
+        const double acLocal[3] = {-62.0, 15.8, zMid};
+        double lat0 = 0.0, lon0 = 0.0, alt0 = 0.0;
+        carrier_math::shipLocalToGeodetic(cs0, acLocal, lat0, lon0, alt0);
+
+        session::VehicleSpec vspec{};
+        vspec.name = "hornet-scrape";
+        vspec.type = "jsbsim:fa18c";
+        vspec.initial.latitudeDeg = lat0 * kRad2Deg;
+        vspec.initial.longitudeDeg = lon0 * kRad2Deg;
+        vspec.initial.altitudeMslM = alt0;
+        vspec.initial.headingDeg = 2.6;
+        vspec.initial.airspeedTrueMs = 105.0;
+        vspec.initial.fuelFraction = 0.45;
+        const auto id = w.createVehicle(vspec);
+        REQUIRE(id != 0);
+        const VelocityCommand levelCmd{105.0, 0.0, 2.6 * kDeg2Rad, kHold, kHold, kHold};
+        REQUIRE(w.submit(id, levelCmd).accepted());
+
+        bool wingShearedWhileAirborne = false;
+        bool sawSparks = false;
+        double minEastVelAfterHit = 1e9;
+        for (unsigned step = 0; step < stepsFor(w, 0.8); ++step) {
+            w.step();
+            const sim::VehicleState* st = w.vehicleState(id);
+            if (!st) break;
+            if (!st->crashed) {
+                if (const auto* ds = w.destructionState(id);
+                    ds && ds->tier == ms::damage::DestructionTier::StructuralBreakup) {
+                    wingShearedWhileAirborne = true;
+                    minEastVelAfterHit = std::min(minEastVelAfterHit, st->velocityNedMs[1]);
+                }
+            }
+            for (const auto& b : w.debrisField().slots()) {
+                if (b.alive && b.ownerVehicleId == id && b.archetype == ipc::DebrisArchetypeV1::SparkEmber) {
+                    sawSparks = true;
+                }
+            }
+        }
+        const double initEastVelMs = 105.0 * std::sin(2.6 * kDeg2Rad); // +4.76 m/s East toward island
+        INFO("Regime 2 high-speed island wing shear: wingShearedWhileAirborne=" << wingShearedWhileAirborne
+             << ", sawSparks=" << sawSparks << ", initEastVel=" << initEastVelMs
+             << ", minEastVelAfterHit=" << minEastVelAfterHit);
+        CHECK(wingShearedWhileAirborne);
+        CHECK(sawSparks);
+        CHECK(minEastVelAfterHit < initEastVelMs - 1.0); // Strong structural-fuse portward rebound impulse!
+    }
+
+    // --- Part B: High-energy flight-deck crash on steaming CV-18 (14 m/s) -> deck-locked scorch/fire cores,
+    //     zero fake dirt DustPlume on steel deck, and overboard plunge splash + instant fire quench ---
+    {
+        session::WorldOptions opts = modes::options("carrier-deck-crash-coupling");
+        session::World w(opts);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        CarrierSpec spec = makeCarrierPreset("CV-18");
+        spec.latitudeRad = 22.0 * kDeg2Rad;
+        spec.longitudeRad = 115.0 * kDeg2Rad;
+        spec.headingRad = 0.0;
+        spec.speedMs = 14.0;
+        spec.seaState = 3;
+        const auto cv18 = w.addCarrier(spec);
+        REQUIRE(cv18 != kNoCarrier);
+
+        CarrierState cs0{};
+        REQUIRE(w.carrierFleet()->carrierState(cv18, cs0));
+        // Spawn an F/A-18C in a steep gear-up dive onto the mid-aft flight deck so it crashes cleanly on deck.
+        const double hitLocal[3] = {-70.0, -4.0, -(cs0.geometry.deckHeightMslM + 18.0)};
+        double lat0 = 0.0, lon0 = 0.0, alt0 = 0.0;
+        carrier_math::shipLocalToGeodetic(cs0, hitLocal, lat0, lon0, alt0);
+
+        session::VehicleSpec vspec{};
+        vspec.name = "hornet-deck-crash";
+        vspec.type = "jsbsim:fa18c";
+        vspec.initial.latitudeDeg = lat0 * kRad2Deg;
+        vspec.initial.longitudeDeg = lon0 * kRad2Deg;
+        vspec.initial.altitudeMslM = alt0;
+        vspec.initial.headingDeg = 0.0;
+        vspec.initial.pitchDeg = -28.0;
+        vspec.initial.airspeedTrueMs = 115.0;
+        vspec.initial.fuelFraction = 0.65;
+        const auto id = w.createVehicle(vspec);
+        REQUIRE(id != 0);
+
+        bool crashed = false;
+        double impactTimeS = -1.0;
+        int dustPlumesSeen = 0;
+        int burningChunksOnWater = 0;
+        double maxScorchDriftFromDeckM = 0.0;
+        int deckScorchSamples = 0;
+        int deckBurnCoreSamples = 0;
+
+        for (unsigned step = 0; step < stepsFor(w, 10.0); ++step) {
+            w.step();
+            const sim::VehicleState* st = w.vehicleState(id);
+            CarrierState csNow{};
+            REQUIRE(w.carrierFleet()->carrierState(cv18, csNow));
+
+            if (!crashed && ((st && st->crashed) || !st)) {
+                crashed = true;
+                impactTimeS = w.simTime();
+            }
+            if (crashed && w.simTime() >= impactTimeS + 0.5) {
+                for (const auto& b : w.debrisField().slots()) {
+                    if (!b.alive || b.ownerVehicleId != id) continue;
+                    if (b.partTag == ipc::DebrisPartTagV1::DustPlume) ++dustPlumesSeen;
+
+                    const double relEcef[3] = {
+                        b.positionEcef[0] - csNow.positionEcef[0],
+                        b.positionEcef[1] - csNow.positionEcef[1],
+                        b.positionEcef[2] - csNow.positionEcef[2]
+                    };
+                    double bLoc[3] = {};
+                    carrier_math::mulMat3TVec(csNow.rotationShipToEcef, relEcef, bLoc);
+                    const bool onDeckFootprint = csNow.geometry.isPointOnDeck(bLoc[0], bLoc[1]);
+                    const double deckZ = -csNow.geometry.deckSurfaceHeightLocalM(bLoc[0], bLoc[1]);
+                    const double approxAltM = -bLoc[2] + csNow.altitudeMslM;
+
+                    if (b.partTag == ipc::DebrisPartTagV1::ScorchMark) {
+                        ++deckScorchSamples;
+                        const double zErr = std::abs(bLoc[2] - deckZ);
+                        maxScorchDriftFromDeckM = std::max(maxScorchDriftFromDeckM, onDeckFootprint ? zErr : 999.0);
+                    }
+                    if (b.archetype == ipc::DebrisArchetypeV1::BurningChunk && b.burning) {
+                        if (onDeckFootprint && std::abs(bLoc[2] - deckZ) < 3.0) {
+                            ++deckBurnCoreSamples;
+                        } else if (approxAltM <= 0.65) {
+                            ++burningChunksOnWater;
+                        }
+                    }
+                }
+            }
+        }
+        CarrierState csEnd{};
+        REQUIRE(w.carrierFleet()->carrierState(cv18, csEnd));
+        const double shipTravelM = std::hypot(
+            (csEnd.latitudeRad - cs0.latitudeRad) * carrier_math::kEarthMeanR,
+            (csEnd.longitudeRad - cs0.longitudeRad) * carrier_math::kEarthMeanR * std::cos(cs0.latitudeRad));
+
+        INFO("Deck crash after carrier steamed " << shipTravelM << " m: crashed=" << crashed
+             << ", dustPlumesSeen=" << dustPlumesSeen << ", deckScorchSamples=" << deckScorchSamples
+             << ", maxScorchDriftFromDeckM=" << maxScorchDriftFromDeckM
+             << ", deckBurnCoreSamples=" << deckBurnCoreSamples
+             << ", burningChunksOnWater=" << burningChunksOnWater);
+        CHECK(crashed);
+        CHECK(shipTravelM > 120.0);
+        CHECK(dustPlumesSeen == 0);               // ZERO fake granite/soil dirt dust on HY-100 steel flight deck!
+        CHECK(deckScorchSamples > 0);             // Charred deck scorch marks exist...
+        CHECK(maxScorchDriftFromDeckM < 1.5);     // ...and ride 100% locked to the moving 6-DOF deck!
+        CHECK(deckBurnCoreSamples > 0);           // Deck JP-5 fire cores ride 100% locked to the moving deck!
+        CHECK(burningChunksOnWater == 0);         // ZERO unquenched burning chunks sitting on open ocean water!
+    }
+}

@@ -76,6 +76,41 @@ public:
         for(double& v:out)v/=std::sqrt(norm);
         return true;
     }
+
+    /// Pierson-Moskowitz fully-developed sea surface RMS wave height sigma_h (m) from 10 m wind speed U_10 (m/s):
+    ///   m_0 = (alpha / (4 * beta)) * U_10^4 / g^2,  alpha = 8.1e-3, beta = 0.74, g = 9.80665 m/s^2
+    ///   sigma_h = sqrt(m_0) = 0.005334 * U_10^2 (H_s = 4 * sigma_h, capped at 14 m WMO Sea State 9).
+    /// Returns 0.0 for calm air (U_10 <= 0), preserving smooth-surface regressions bit-for-bit.
+    static double seaRmsHeightFromWindM(double windSpeedMs) noexcept {
+        if (!std::isfinite(windSpeedMs) || !(windSpeedMs > 0.0)) return 0.0;
+        constexpr double kAlpha = 8.1e-3;
+        constexpr double kBeta = 0.74;
+        constexpr double kG = 9.80665;
+        const double coeff = std::sqrt(kAlpha / (4.0 * kBeta)) / kG; // ~0.00533434 s^2/m
+        return std::min(3.5, coeff * windSpeedMs * windSpeedMs);
+    }
+
+    /// Miller-Brown-Vegh (1984) / Blake (1986) rough-surface coherent specular reflection attenuation factor:
+    ///   g = 2 * pi * sigma_h * sin(psi) / lambda,   x = 2 * g^2
+    ///   rho_s = exp(-x) * I_0(x) in (0, 1].
+    /// Uses exact std::cyl_bessel_i for x <= 20 and Abramowitz & Stegun 9.7.1 asymptotic expansion for x > 20
+    /// to avoid overflow/underflow at high frequency or rough sea states.
+    static double roughSurfaceSpecularFactor(double rmsHeightM, double sinGrazing, double wavelengthM) noexcept {
+        if (!std::isfinite(rmsHeightM) || !std::isfinite(sinGrazing) || !std::isfinite(wavelengthM)) return 1.0;
+        if (!(rmsHeightM > 0.0) || !(sinGrazing > 0.0) || !(wavelengthM > 0.0)) return 1.0;
+        constexpr double kTwoPi = 6.2831853071795864769;
+        const double g = kTwoPi * rmsHeightM * std::clamp(sinGrazing, 0.0, 1.0) / wavelengthM;
+        const double x = 2.0 * g * g;
+        if (!(x > 1e-12)) return 1.0;
+        if (x <= 20.0) {
+            const double val = std::exp(-x) * std::cyl_bessel_i(0.0, x);
+            return std::isfinite(val) ? std::clamp(val, 0.0, 1.0) : 1.0;
+        }
+        const double invX = 1.0 / x;
+        const double series = 1.0 + invX * (0.125 + invX * (0.0703125 + invX * 0.0732421875));
+        const double val = series / std::sqrt(kTwoPi * x);
+        return std::isfinite(val) ? std::clamp(val, 0.0, 1.0) : 0.0;
+    }
 private:
     ErrorParameters p_;
     signal::Stream stream_;
