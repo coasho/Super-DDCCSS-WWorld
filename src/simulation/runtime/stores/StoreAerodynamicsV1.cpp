@@ -35,9 +35,8 @@ Bracket bracket(const std::vector<double>& a, double value) {
     const auto low = std::min(a.size() - 2, upper == a.begin() ? std::size_t(0) : std::size_t(upper - a.begin() - 1));
     return {low, (value - a[low]) / (a[low + 1] - a[low])};
 }
-double one(const std::vector<double>& grid, const std::vector<double>& values, double x) {
+double interp(const std::vector<double>& values, Bracket b) noexcept {
     if (values.empty()) return 0.;
-    const auto b = bracket(grid, x);
     return values[b.low] + b.fraction * (values[b.low + 1] - values[b.low]);
 }
 double two(const std::vector<double>& values, std::size_t columns, Bracket a, Bracket b) {
@@ -121,18 +120,21 @@ std::array<double,6> StoreAerodynamicsV1::coefficients(double mach, double alpha
     double speed, const double rates[3], double heightOverSpan) const {
     const double a=alpha*kDegrees,b=beta*kDegrees;
     const auto ab=bracket(alpha_,a),bb=bracket(beta_,b);
+    const auto mb=bracket(mach_,mach),hb=bracket(height_,heightOverSpan);
     std::array<double,6> c{};
     double circulation=two(inducedBase_,beta_.size(),ab,bb);
     for (unsigned k=0;k<6;++k)c[k]=two(base_[k],beta_.size(),ab,bb);
-    const double lowLift=c[2],kl=one(mach_,lift_,mach),ky=one(mach_,side_,mach);
-    c[2]*=kl*one(height_,groundLift_,heightOverSpan); for (unsigned k : {1u,3u,5u}) c[k]*=ky;
-    c[4]+=lowLift*one(mach_,pitch_,mach);
-    const double rateScale[]={span/(2*std::max(speed,1.e-9)),chord/(2*std::max(speed,1.e-9)),span/(2*std::max(speed,1.e-9))};
+    const double lowLift=c[2],kl=interp(lift_,mb),ky=interp(side_,mb);
+    c[2]*=kl*interp(groundLift_,hb); for (unsigned k : {1u,3u,5u}) c[k]*=ky;
+    c[4]+=lowLift*interp(pitch_,mb);
+    const double invSpeed2 = 1.0 / (2.0 * std::max(speed, 1.e-9));
+    const double rateScale[]={span*invSpeed2,chord*invSpeed2,span*invSpeed2};
     for (unsigned rate=0;rate<3;++rate) {
-        for (unsigned k=0;k<6;++k)c[k]+=one(alpha_,rates_[rate][k],a)*rates[rate]*rateScale[rate]*kl;
-        circulation+=one(alpha_,inducedRates_[rate],a)*rates[rate]*rateScale[rate]*kl;
+        const double factor = rates[rate] * rateScale[rate] * kl;
+        for (unsigned k=0;k<6;++k)c[k]+=interp(rates_[rate][k],ab)*factor;
+        circulation+=interp(inducedRates_[rate],ab)*factor;
     }
-    c[0]+=one(mach_,drag_,mach)+circulation*(one(mach_,induced_,mach)*one(height_,groundDrag_,heightOverSpan)-1.);
+    c[0]+=interp(drag_,mb)+circulation*(interp(induced_,mb)*interp(groundDrag_,hb)-1.);
     return c;
 }
 } // namespace fsim::session

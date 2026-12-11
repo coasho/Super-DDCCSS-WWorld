@@ -549,7 +549,7 @@ void JsbsimModel::clearNativeBindingsV1() {
     loadedBaseJ_.clear();baseJ_.clear();changing_=false;
     std::fill(std::begin(baseCgIn_),std::end(baseCgIn_),0.);
     std::fill(std::begin(changeCgIn_),std::end(changeCgIn_),0.);
-    crashState_={};structuralIncoming_={};structuralObserved_={};lastGood_={};
+    crashState_={};structuralIncoming_={};primedPreStepState_={};preStepStatePrimed_=false;structuralObserved_={};lastGood_={};
 }
 
 JsbsimModel::~JsbsimModel() = default;
@@ -579,6 +579,7 @@ bool JsbsimModel::load(const AircraftSpec& aircraft, const InitialConditions& ic
     passiveRolleron_.reset();passiveRolleronOutputs_.clear();
     loaded_ = false;
     diverged_ = crashed_ = false;
+    preStepStatePrimed_ = false;
     structuralContact_ = false;
     structuralObservedValid_ = false;
     contactLoad_ = {};
@@ -681,6 +682,7 @@ bool JsbsimModel::load(const AircraftSpec& aircraft, const InitialConditions& ic
 bool JsbsimModel::reset(const InitialConditions& ic) {
     if (!loaded_) return false;
     diverged_ = crashed_ = false;
+    preStepStatePrimed_ = false;
     structuralContact_ = false;
     structuralObservedValid_ = false;
     contactLoad_ = {};
@@ -873,6 +875,7 @@ JsbsimModel::Rigid JsbsimModel::rigid() const {
 
 void JsbsimModel::setBodyRates(const double ratesBody[3]) {
     if (!loaded_) return;
+    preStepStatePrimed_ = false;
     for (unsigned k = 1; k <= 3; ++k) fdm_->GetPropagate()->SetPQR(k, ratesBody[k - 1]);
 }
 
@@ -890,6 +893,7 @@ bool JsbsimModel::cgFromOriginBodyM(double out[3]) const {
 
 bool JsbsimModel::applyImpulse(const double linearBodyNs[3], const double angularBodyNms[3]) {
     if (!loaded_) return false;
+    preStepStatePrimed_ = false;
     constexpr double kLbfSPerNs = 0.224808943099711, kLbfFtSPerNms = 0.737562149277;
     auto mb = fdm_->GetMassBalance();
     auto propagate = fdm_->GetPropagate();
@@ -994,6 +998,7 @@ bool JsbsimModel::nativePositionV1(const double positionEcefM[3], NativePosition
 
 double JsbsimModel::refuel(double kg) {
     if (!loaded_ || !(kg > 0.0) || !std::isfinite(kg)) return 0.0;
+    preStepStatePrimed_ = false;
     constexpr double kLbPerKg = 2.20462262185;
     // B-35: enforce declared maximum take-off weight headroom on refuel without changing FlightModel vtable.
     if (auto* mtowNode = fdm_->GetPropertyManager()->GetNode("fsim/envelope/max_takeoff_kg")) {
@@ -1036,6 +1041,7 @@ bool JsbsimModel::beginMassChange() {
 
 bool JsbsimModel::endMassChange(const double partInertia[6], const double impulseBodyNs[3]) {
     if (!loaded_ || !changing_) return false;
+    preStepStatePrimed_ = false;
     changing_ = false;
     auto mb = fdm_->GetMassBalance();
     runMassBalance();
@@ -1476,6 +1482,8 @@ void JsbsimModel::step(const ControlInputs& in) {
 }
 
 void JsbsimModel::stepObservedV1(const ControlInputs& in, NativeStepObserverV1 directObserver) {
+    const bool hasPrimed = preStepStatePrimed_;
+    preStepStatePrimed_ = false;
     if (!loaded_ || diverged_ || crashed_) return;
 
     // Preserve TerrainStrikeSourceV1's fixed-tick incoming observation and
@@ -1484,8 +1492,18 @@ void JsbsimModel::stepObservedV1(const ControlInputs& in, NativeStepObserverV1 d
     // at fixed-tick boundaries also cannot rewrite the legacy history.
     // TerrainContactSourceV1 independently records the exact substep below.
     if (!structuralContact_) {
-        state(structuralIncoming_);
-        structuralIncomingMassKg_ = fdm_->GetMassBalance()->GetWeight() * 0.45359237;
+        if (hasPrimed) {
+            structuralIncoming_ = primedPreStepState_;
+            structuralIncomingMassKg_ = fdm_->GetMassBalance()->GetWeight() * 0.45359237;
+        } else {
+            const bool farFromTerrain = hasPrevPos_ && !prevOnGround_ && dt_ <= 0.02 &&
+                static_cast<const ProviderGroundCallback*>(groundCallback_)->deepestFt() > 1500.0 &&
+                fdm_->GetPropagate()->GetDistanceAGL() > 1650.0;
+            if (!farFromTerrain) {
+                state(structuralIncoming_);
+                structuralIncomingMassKg_ = fdm_->GetMassBalance()->GetWeight() * 0.45359237;
+            }
+        }
     }
 
     aileronCmd_.set(in.aileron);
@@ -1954,6 +1972,7 @@ void JsbsimModel::state(VehicleState& out) const {
     out.loadFactor = aux->GetNlf();
 
     out.onGround = fdm_->GetGroundReactions()->GetWOW();
+    const double relGndSpeedMs = out.onGround ? groundRelSpeedMs() : 0.0;
 
     const double rawDa = fcs->GetDaLPos(JSBSim::ofRad);
     const double rawDe = fcs->GetDePos(JSBSim::ofRad);
@@ -1964,7 +1983,7 @@ void JsbsimModel::state(VehicleState& out) const {
         out.elevatorRad = rawDe * (1.0 - gndMask_) + gndElevatorRad_ * gndMask_;
         out.rudderRad = rawDr * (1.0 - gndMask_) + gndRudderRad_ * gndMask_;
         out.leadingEdgeFlapRad = rawLef * (1.0 - gndMask_) + gndLefRad_ * gndMask_;
-    } else if (out.onGround && groundRelSpeedMs() < 18.0) {
+    } else if (out.onGround && relGndSpeedMs < 18.0) {
         // Initial pre-step spawn on ground/carrier deck: start strictly calm before step 1!
         const double cmdDa = aileronCmd_.valid() ? aileronCmd_.get() : 0.0;
         const double cmdDe = elevatorCmd_.valid() ? elevatorCmd_.get() : 0.0;
@@ -2004,7 +2023,7 @@ void JsbsimModel::state(VehicleState& out) const {
         }
     }
     // the wheels: each strut's compression, its steering, the wheel's roll
-    const bool parkedOnSurface = out.onGround && groundRelSpeedMs() < 0.35;
+    const bool parkedOnSurface = out.onGround && relGndSpeedMs < 0.35;
     const auto& ground = fdm_->GetGroundReactions();
     out.wheelCount = 0;
     for (int i = 0; i < ground->GetNumGearUnits() && out.wheelCount < VehicleState::kMaxWheels; ++i) {

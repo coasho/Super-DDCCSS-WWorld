@@ -1,5 +1,6 @@
 #include "simulation/mission_systems/comm/CommTerminal.h"
 #include "simulation/mission_systems/ea/Jammer.h"
+#include "foundation/core/Attitude.h"
 
 #include <algorithm>
 #include <array>
@@ -76,7 +77,8 @@ public:
             const double txGain = e.gainTowardsDbi(own.positionEcef);
             const double evalFreqHz = 0.5 * (ovLo + ovHi);
             const double lossDb = scene.pathLossDb(e.entity, evalFreqHz);
-            const double rxTotalW = e.powerW * std::pow(10.0, (txGain + rxGainDbi_ - lossDb) / 10.0);
+            const double bladeRxDb = (rxGainDbi_ <= 6.0) ? bladeAntennaGainTowardsDb(own, e.state->positionEcef) : 0.0;
+            const double rxTotalW = e.powerW * std::pow(10.0, (txGain + rxGainDbi_ + bladeRxDb - lossDb) / 10.0);
             const double rxInBandW = rxTotalW * std::clamp(ovHz / jBwHz, 0.0, 1.0);
             if (!(rxInBandW > 0.0) || !std::isfinite(rxInBandW)) continue;
             totalJamPowerW += rxInBandW;
@@ -105,7 +107,8 @@ public:
                 if (!(ov1090 > 0.0)) continue;
                 const double txGain = e.gainTowardsDbi(own.positionEcef);
                 const double lossDb = scene.pathLossDb(e.entity, kIffReplyHz);
-                ownJ01090 += ea::receivedJammerDensityWHz(e.powerW, txGain, rxGainDbi_, lossDb, e.bandwidthHz, ov1090);
+                const double bladeRxDb = (rxGainDbi_ <= 6.0) ? bladeAntennaGainTowardsDb(own, e.state->positionEcef) : 0.0;
+                ownJ01090 += ea::receivedJammerDensityWHz(e.powerW, txGain, rxGainDbi_ + bladeRxDb, lossDb, e.bandwidthHz, ov1090);
             }
             const double ownJamDeg1090Db = (ownJ01090 > 0.0)
                                                ? (10.0 * std::log10(1.0 + ownJ01090 / (n0 * iffAjLin)))
@@ -158,12 +161,14 @@ public:
                                                    ? (10.0 * std::log10(1.0 + tgtJ01030 / (n0 * iffAjLin)))
                                                    : 0.0;
 
+                const double ownBladeDb = (rxGainDbi_ <= 6.0) ? bladeAntennaGainTowardsDb(own, targets[k]->positionEcef) : 0.0;
+                const double tgtBladeDb = bladeAntennaGainTowardsDb(*targets[k], own.positionEcef);
                 const double loss1030Db = scene.pathLossDb(ids[k], kIffInterrogateHz);
                 // ICAO Annex 10 Vol. IV 3.1.2.10.1 nominal transponder Minimum Triggering Level (-74 dBm)
-                if (iffLinkMarginDb(30.0, loss1030Db, 0.0, -74.0 + tgtJamDeg1030Db) < 0.0) continue;
+                if (iffLinkMarginDb(30.0 + ownBladeDb, loss1030Db, tgtBladeDb, -74.0 + tgtJamDeg1030Db) < 0.0) continue;
 
                 const double loss1090Db = scene.pathLossDb(ids[k], kIffReplyHz);
-                if (iffLinkMarginDb(27.0, loss1090Db, rxGainDbi_, -80.0 + ownJamDeg1090Db) >= 0.0) {
+                if (iffLinkMarginDb(27.0 + tgtBladeDb, loss1090Db, rxGainDbi_ + ownBladeDb, -80.0 + ownJamDeg1090Db) >= 0.0) {
                     ++iffInRangeCount_;
                 }
             }
@@ -237,6 +242,48 @@ private:
 double iffLinkMarginDb(double txErpDbw, double pathLossDb, double rxGainDbi, double rxSensitivityDbm) noexcept {
     const double rxDbm = (txErpDbw + 30.0) - pathLossDb + rxGainDbi;
     return rxDbm - rxSensitivityDbm;
+}
+
+double bladeAntennaElevationGainDb(double bodyElevationRad) noexcept {
+    if (!std::isfinite(bodyElevationRad)) return 0.0;
+    const double absEl = std::min(0.5 * kPi, std::fabs(bodyElevationRad));
+    constexpr double kFlatEdgeRad = 0.25 * kPi; // +-45 deg flat horizon coverage (RTCA DO-181F / MIL-STD-6016)
+    if (absEl <= kFlatEdgeRad) return 0.0;
+    const double u = (absEl - kFlatEdgeRad) / (0.5 * kPi - kFlatEdgeRad); // [0, 1]
+    const double s = std::sin(0.5 * kPi * u);
+    return -15.0 * s * s; // Smooth C1 roll-off to -15 dB zenith/nadir cone-of-silence axial null
+}
+
+double bladeAntennaGainTowardsDb(const sim::VehicleState& self, const double targetEcef[3]) noexcept {
+    if (!targetEcef) return 0.0;
+    const double dx = targetEcef[0] - self.positionEcef[0];
+    const double dy = targetEcef[1] - self.positionEcef[1];
+    const double dz = targetEcef[2] - self.positionEcef[2];
+    const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(dist > 1.0) || !std::isfinite(dist)) return 0.0;
+
+    // Extract body Z-axis (downward normal to wing plane) in ECEF from rotationBodyToEcef or attitude quaternion.
+    double zEcef[3] = {self.rotationBodyToEcef[2], self.rotationBodyToEcef[5], self.rotationBodyToEcef[8]};
+    double zNorm = std::sqrt(zEcef[0] * zEcef[0] + zEcef[1] * zEcef[1] + zEcef[2] * zEcef[2]);
+    if (zNorm < 0.5) {
+        const double qNormSq = self.attitudeEcefToBody[0] * self.attitudeEcefToBody[0] +
+                               self.attitudeEcefToBody[1] * self.attitudeEcefToBody[1] +
+                               self.attitudeEcefToBody[2] * self.attitudeEcefToBody[2] +
+                               self.attitudeEcefToBody[3] * self.attitudeEcefToBody[3];
+        if (qNormSq < 0.25) return 0.0; // Synthetic state without initialized attitude -> preserve 0 dB omnidirectional
+        double r[9];
+        core::attitude::bodyToEcefFromQuaternion(self.attitudeEcefToBody, r);
+        zEcef[0] = r[2];
+        zEcef[1] = r[5];
+        zEcef[2] = r[8];
+        zNorm = std::sqrt(zEcef[0] * zEcef[0] + zEcef[1] * zEcef[1] + zEcef[2] * zEcef[2]);
+        if (zNorm < 0.5) return 0.0;
+    }
+    const double sinAbsEl = std::clamp(std::fabs((dx * zEcef[0] + dy * zEcef[1] + dz * zEcef[2]) / (dist * zNorm)), 0.0, 1.0);
+    // Exact O(1) fast-path: sin(45 deg) = sqrt(0.5); skip asin() completely whenever within +-45 deg of wing plane!
+    constexpr double kSin45 = 0.7071067811865475;
+    if (sinAbsEl <= kSin45) return 0.0;
+    return bladeAntennaElevationGainDb(std::asin(sinAbsEl));
 }
 
 std::unique_ptr<Model> makeCommTerminal(const Card& card, std::uint16_t count) {

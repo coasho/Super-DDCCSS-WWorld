@@ -13,6 +13,8 @@
 // effects on the worker that owns each vehicle, the environment applied per
 // step, the message fabric, and the shared-memory publisher for viewers.
 
+#include "simulation/flight/AirframeIcing.h"
+#include "simulation/flight/NegativeGFuelFeed.h"
 #include "simulation/flight/PilotPhysiology.h"
 #include "simulation/communications/network/Comm.h"
 #include "simulation/flight_control/Adapter.h"
@@ -86,6 +88,7 @@
 #include <vector>
 
 namespace fsim::sim {
+class JsbsimModel;
 class SurfaceUnitModel;
 }
 namespace fsim::effects {
@@ -532,8 +535,12 @@ public:
     ms::CommandResult submit(std::uint32_t id, const ms::EaDeceptionCommandV1& command, const ms::CommandOptions& options = {});
     /// A payload's own reported numeric figures (e.g. jammer active/power/frequency/bandwidth/ERP).
     std::vector<ms::PayloadValue> payloadReport(std::uint32_t id, std::uint16_t payload) const;
-    /// Current physiological pilot G-LOC / greyout / blackout telemetry for `id`.
+    /// Current physiological pilot G-LOC / greyout / blackout / hypoxia telemetry for `id`.
     sim::PilotPhysiologyState pilotPhysiology(std::uint32_t id) const noexcept;
+    /// Current structural airframe in-flight icing accretion & aerodynamic penalty telemetry for `id`.
+    sim::AirframeIcingState airframeIcing(std::uint32_t id) const noexcept;
+    /// Current negative-G / inverted-flight fuel collector & starvation telemetry for `id`.
+    sim::NegativeGFuelState fuelFeedState(std::uint32_t id) const noexcept;
     /// A radar payload's picture (empty for an unknown vehicle or a payload that is not a radar).
     ms::RadarStatus radarStatus(std::uint32_t id, std::uint16_t payload) const noexcept;
     /// A radar payload's detections with serial >= `since` that it still keeps (its last 2048), oldest first.
@@ -856,6 +863,7 @@ private:
         sim::PropertyHandle flapsPosition;                   ///< for flap activities that complete in position
         sim::PropertyHandle rollInertia;                     ///< live Ixx (slug*ft^2) for loaded roll-loop scheduling (B-22)
         sim::PropertyHandle pilotNz;                         ///< exact body-spine normal load factor Nz (-a_z/g, includes gear & TVC)
+        sim::PropertyHandle aeroQbar;                        ///< live dynamic pressure qbar (psf) for airframe icing drag/lift forces
         /// Its body's angular accelerations (p, q, r dot), for its state data's orientation accelerations (StateData.cpp).
         std::array<sim::PropertyHandle, 3> angularAcceleration;
         sim::EffectorInputs effectors;                       ///< as last written to the flight model
@@ -926,9 +934,13 @@ private:
         std::shared_ptr<const ms::rcs::Table> cachedRcsTable;
         bool rcsTableResolved = false;
         const sim::SurfaceUnitModel* surfaceModel = nullptr;
+        sim::JsbsimModel* jsbsimModel = nullptr;
+        int crewSectionIndex = -1;
         std::uint64_t cachedStoreRcsRev = ~0ull;
         std::vector<std::shared_ptr<const ms::rcs::Table>> cachedStoreRcsTables;
-        sim::PilotPhysiology pilot;        ///< physiological G-tolerance, AGSM stamina & G-LOC state
+        sim::PilotPhysiology pilot;        ///< physiological G-tolerance, AGSM stamina, hypoxia & G-LOC state
+        sim::AirframeIcing icing;          ///< structural airframe icing accretion & Bragg (2005) aero penalties
+        sim::NegativeGFuelFeed fuelFeed;   ///< negative-G / inverted collector-tank fuel starvation model
         std::uint8_t pilotEventMask = 0;   ///< bit0=entered G-LOC, bit1=recovered (flushed on main thread)
         ms::damage::VehicleDestructionState destruction;
         Rng destructionRng;

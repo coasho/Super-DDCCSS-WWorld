@@ -127,16 +127,29 @@ void StoreFlightBinding::transferFuel(ms::Host& host, sim::FlightModel& model, d
 
 bool StoreFlightBinding::addDrag(const sim::VehicleState& s, sim::FlightModel& model, double push[3], double turn[3]) const {
     bool applied=false;
-    if(!airframes.empty() && dragDensity.valid()) {
+    const bool hasAirframes = !airframes.empty() && dragDensity.valid();
+    const bool hasDrag = !drag.empty() && dragQbar.valid();
+    if (!hasAirframes && !hasDrag) return false;
+
+    const double sCa = std::cos(s.alphaRad), sSa = std::sin(s.alphaRad);
+    const double sCb = std::cos(s.betaRad), sSb = std::sin(s.betaRad);
+    double cg[3];
+    bool haveCg = false;
+
+    if(hasAirframes) {
         const double density=dragDensity.get()*515.3788183931961;
-        double cg[3];model.cgFromOriginBodyM(cg);
+        model.cgFromOriginBodyM(cg);
+        haveCg = true;
         const auto& omega=s.angularRateBodyRadS;
+        const double vx0 = s.airspeedTrueMs * sCa * sCb;
+        const double vy0 = s.airspeedTrueMs * sSb;
+        const double vz0 = s.airspeedTrueMs * sSa * sCb;
         for(const auto& store:airframes) {
             const auto& t=*store.table;
             double arm[3];for(unsigned k=0;k<3;++k)arm[k]=store.position[k]+t.aeroPoint[k]-cg[k];
-            const double velocity[]={s.airspeedTrueMs*std::cos(s.alphaRad)*std::cos(s.betaRad)+omega[1]*arm[2]-omega[2]*arm[1],
-                s.airspeedTrueMs*std::sin(s.betaRad)+omega[2]*arm[0]-omega[0]*arm[2],
-                s.airspeedTrueMs*std::sin(s.alphaRad)*std::cos(s.betaRad)+omega[0]*arm[1]-omega[1]*arm[0]};
+            const double velocity[]={vx0+omega[1]*arm[2]-omega[2]*arm[1],
+                vy0+omega[2]*arm[0]-omega[0]*arm[2],
+                vz0+omega[0]*arm[1]-omega[1]*arm[0]};
             const double speed=std::sqrt(velocity[0]*velocity[0]+velocity[1]*velocity[1]+velocity[2]*velocity[2]);
             if(speed<1.e-9)continue;
             const double alpha=std::atan2(velocity[2],velocity[0]),beta=std::asin(std::clamp(velocity[1]/speed,-1.,1.));
@@ -153,17 +166,15 @@ bool StoreFlightBinding::addDrag(const sim::VehicleState& s, sim::FlightModel& m
             applied=true;
         }
     }
-    if (!drag.empty() && dragQbar.valid()) {
+    if (hasDrag) {
         // its stores' and their carriage's drag (MS-7g): each against its airflow, at its station - its moment about the
         // CG (a store below it pitches the nose down; one wing's alone yaws it)
         constexpr double kPsfToPa = 47.880258888889;
         const double q0 = dragQbar.get() * kPsfToPa;
         const double q = q0;
         if (q > 0.0) {
-            const double ca = std::cos(s.alphaRad), cb = std::cos(s.betaRad);
-            const double wind[3] = {ca * cb, std::sin(s.betaRad), std::sin(s.alphaRad) * cb}; // (the air's way past it, body axes)
-            double cg[3];
-            model.cgFromOriginBodyM(cg);
+            const double wind[3] = {sCa * sCb, sSb, sSa * sCb}; // (the air's way past it, body axes)
+            if (!haveCg) model.cgFromOriginBodyM(cg);
             for (const auto& p : drag) {
                 const double d = q * p.areaM2;
                 const double F[3] = {-d * wind[0], -d * wind[1], -d * wind[2]};

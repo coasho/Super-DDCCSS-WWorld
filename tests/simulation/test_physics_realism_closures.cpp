@@ -5,6 +5,8 @@
 #include "foundation/core/Units.h"
 #include "simulation/communications/dms/Dms.h"
 #include "simulation/environment/Carrier.h"
+#include "simulation/flight/AirframeIcing.h"
+#include "simulation/flight/NegativeGFuelFeed.h"
 #include "simulation/flight/PilotPhysiology.h"
 #include "simulation/flight/SurfaceUnitModel.h"
 #include "simulation/flight_control/Atmosphere.h"
@@ -8655,5 +8657,460 @@ TEST_CASE("Pass 21: ITU-R P.840 cloud RF loss, gun barrel thermal, asymmetric st
         const double lrfCalm = laserReturnSnr(8000.0, 100.0, 100.0, 4.0e5, 0.10, 1.064, 0.2, 2.5e-9, calmEnv);
         const double lrfTurb = laserReturnSnr(8000.0, 100.0, 100.0, 4.0e5, 0.10, 1.064, 0.2, 2.5e-9, turbEnv);
         CHECK(lrfTurb < lrfCalm * 0.90);
+    }
+}
+
+TEST_CASE("Pass 22: Hypoxia/pressurization, radar rain clutter, airframe icing, negative-G fuel starvation, blade antenna shadowing & hot-path invariance",
+          "[physics][pass22]") {
+    using namespace fsim;
+
+    // 1. Closure 1: High-altitude pilot hypoxia, MIL-STD-3050 cabin pressurization, Severinghaus (1979) SaO2 & USAF AFI 11-403 TUC.
+    {
+        using sim::PilotPhysiology;
+        // Severinghaus (1979) P50 = 26.8 mmHg -> SaO2 ~= 0.50; sea-level PAO2 ~= 101.9 mmHg -> SaO2 ~= 0.976
+        CHECK(PilotPhysiology::severinghausSao2(26.8) == Catch::Approx(0.50).margin(0.01));
+        CHECK(PilotPhysiology::severinghausSao2(60.0) == Catch::Approx(0.906).margin(0.01));
+        const double slPao2 = PilotPhysiology::alveolarPo2MmHg(101325.0, 0.2095);
+        CHECK(slPao2 == Catch::Approx(101.9).margin(1.5));
+        CHECK(PilotPhysiology::severinghausSao2(slPao2) == Catch::Approx(0.976).margin(0.005));
+
+        // MIL-STD-3050 fighter 5.0 psi (34,473.8 Pa) schedule vs unpressurized & breached cabin
+        const double pAmb45k = PilotPhysiology::isaPressurePa(13716.0); // 45,000 ft ~= 14.75 kPa
+        CHECK(pAmb45k == Catch::Approx(14748.0).epsilon(0.02));
+        const double cabFighter = PilotPhysiology::targetCabinPressurePa(pAmb45k, true, 34473.8, 75262.0, false);
+        CHECK(cabFighter == Catch::Approx(pAmb45k + 34473.8).margin(5.0));
+        const double cabBreached = PilotPhysiology::targetCabinPressurePa(pAmb45k, true, 34473.8, 75262.0, true);
+        CHECK(cabBreached == Catch::Approx(pAmb45k).margin(1.0));
+
+        // USAF AFI 11-403 / FAA AC 61-107B TUC altitude table & rapid-decompression halving
+        CHECK(PilotPhysiology::tucSeconds(7620.0, false) == Catch::Approx(240.0).epsilon(0.05));
+        CHECK(PilotPhysiology::tucSeconds(9144.0, false) == Catch::Approx(90.0).epsilon(0.05));
+        CHECK(PilotPhysiology::tucSeconds(10668.0, false) == Catch::Approx(45.0).epsilon(0.05));
+        CHECK(PilotPhysiology::tucSeconds(12192.0, false) == Catch::Approx(18.0).epsilon(0.05));
+        CHECK(PilotPhysiology::tucSeconds(10668.0, true) == Catch::Approx(22.5).epsilon(0.05));
+        CHECK(PilotPhysiology::tucSeconds(13716.0, true) == Catch::Approx(9.0).margin(0.5));
+
+        // Intact pressurized fighter + OBOGS at 45,000 ft stays 100% normoxic
+        PilotPhysiology fighter;
+        fighter.configure(true, true, 22001);
+        fighter.configurePressurization(true, 5.0 * 6894.757, true, false);
+        for (int i = 0; i < 600; ++i) fighter.step(1.0, 0.1, pAmb45k, false, true);
+        CHECK(!fighter.state().hypoxia);
+        CHECK(!fighter.state().hypoxicIncapacitation);
+        CHECK(fighter.state().oxygenReserve == Catch::Approx(1.0).margin(1e-6));
+        CHECK(fighter.state().bloodO2Saturation > 0.97);
+        CHECK(fighter.state().controlAuthority == Catch::Approx(1.0).margin(1e-6));
+
+        // Rapid decompression + OBOGS failure at 45,000 ft incapacitates in ~10-14 s
+        double locTimeS = -1.0;
+        for (int i = 0; i < 300; ++i) {
+            fighter.step(1.0, 0.1, pAmb45k, true, false);
+            if (fighter.state().hypoxicIncapacitation && locTimeS < 0.0) {
+                locTimeS = (i + 1) * 0.1;
+                break;
+            }
+        }
+        CHECK(fighter.state().cabinDepressurized);
+        CHECK(fighter.state().hypoxicIncapacitation);
+        CHECK(fighter.state().controlAuthority == 0.0);
+        CHECK(locTimeS > 8.0);
+        CHECK(locTimeS < 18.0);
+
+        // Descent to 5,000 ft (1,524 m) breathable air restores consciousness & stick authority
+        const double pAmb5k = PilotPhysiology::isaPressurePa(1524.0);
+        for (int i = 0; i < 300; ++i) fighter.step(1.0, 0.1, pAmb5k, true, false);
+        CHECK(!fighter.state().hypoxicIncapacitation);
+        CHECK(fighter.state().controlAuthority > 0.85);
+
+        // Unpressurized GA aircraft at 35,000 ft suffers hypoxic LOC in ~45 s
+        PilotPhysiology ga;
+        ga.configure(true, false, 22002);
+        ga.configurePressurization(false, 0.0, false, false);
+        const double pAmb35k = PilotPhysiology::isaPressurePa(10668.0);
+        double gaLocS = -1.0;
+        for (int i = 0; i < 800; ++i) {
+            ga.step(1.0, 0.1, pAmb35k, false, false);
+            if (ga.state().hypoxicIncapacitation && gaLocS < 0.0) {
+                gaLocS = (i + 1) * 0.1;
+                break;
+            }
+        }
+        CHECK(ga.state().hypoxicIncapacitation);
+        CHECK(gaLocS > 38.0);
+        CHECK(gaLocS < 58.0);
+
+        // Full pressure suit (U-2S) stays normoxic at 65,000 ft (19,812 m)
+        PilotPhysiology u2;
+        u2.configure(true, false, 22003);
+        u2.configurePressurization(true, 3.88 * 6894.757, true, true);
+        const double pAmb65k = PilotPhysiology::isaPressurePa(19812.0);
+        for (int i = 0; i < 600; ++i) u2.step(1.0, 0.1, pAmb65k, false, true);
+        CHECK(!u2.state().hypoxia);
+        CHECK(!u2.state().hypoxicIncapacitation);
+        CHECK(u2.state().bloodO2Saturation > 0.95);
+    }
+
+    // 2. Closure 2: Radar precipitation volume backscatter clutter (Probert-Jones / Marshall-Palmer / Nathanson).
+    {
+        using ms::radar::Radar;
+        // Exact 0-ULP zero when clear or above storm top
+        CHECK(Radar::rainVolumeClutterRcsM2(0.0, 10.0e9, 30000.0, 0.05, 0.05, 150.0, 1500.0, 3500.0, 4000.0) == 0.0);
+        CHECK(Radar::rainVolumeClutterRcsM2(20.0, 10.0e9, 30000.0, 0.05, 0.05, 150.0, 6000.0, 3500.0, 4000.0) == 0.0);
+
+        // X-band 16.5 mm/h heavy rain at 30 km: Probert-Jones + Marshall-Palmer ~= 1,100-1,250 m^2
+        const double rcsX = Radar::rainVolumeClutterRcsM2(16.5, 10.0e9, 30000.0, 0.05, 0.05, 150.0, 1500.0, 3500.0, 5000.0);
+        CHECK(rcsX > 950.0);
+        CHECK(rcsX < 1400.0);
+
+        // S-band (3 GHz) vs X-band (10 GHz): Rayleigh lambda^-4 scaling ~= (10/3)^4 ~= 123.5x
+        const double rcsS = Radar::rainVolumeClutterRcsM2(16.5, 3.0e9, 30000.0, 0.05, 0.05, 150.0, 1500.0, 3500.0, 5000.0);
+        CHECK(rcsX / rcsS == Catch::Approx(123.5).epsilon(0.05));
+
+        // Glaciation above freezing level: |K_i|^2 / |K_w|^2 = 0.197 / 0.93 ~= 0.212 (-6.7 dB)
+        const double rcsIce = Radar::rainVolumeClutterRcsM2(16.5, 10.0e9, 30000.0, 0.05, 0.05, 150.0, 5000.0, 3500.0, 8000.0);
+        CHECK(rcsIce / rcsX == Catch::Approx(0.197 / 0.93).epsilon(0.05));
+
+        // Doppler overlap factor: zero far from rain velocity, large when matching rain velocity
+        CHECK(Radar::rainDopplerOverlapFactor(-300.0, 0.0, 3.0, 5.0) == 0.0);
+        CHECK(Radar::rainDopplerOverlapFactor(0.0, 0.0, 3.0, 5.0) > 0.55);
+
+        // End-to-end Radar::dwell & signal-level clutterMap verification in heavy rain vs clear air
+        ms::radar::Spec rspec;
+        rspec.ok = true;
+        rspec.frequencyHz = 10.0e9;
+        rspec.averagePowerW = 1500.0;
+        rspec.aperture.shape = ms::rf::ApertureShape::Circular;
+        rspec.aperture.widthM = rspec.aperture.heightM = 0.70;
+        rspec.aperture.electronic = true;
+        rspec.dwellS = 0.02;
+        rspec.rangeResolutionM = 150.0;
+        rspec.instrumentedRangeM = 120e3;
+        rspec.notchMs = 15.0;
+
+        struct RainRadarScene final : ms::radar::Scene {
+            double rainMmH = 0.0;
+            bool ground = false;
+            sim::VehicleState tgt{};
+            std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+                if (max == 0) return 0;
+                ids[0] = 2u;
+                states[0] = &tgt;
+                return 1;
+            }
+            double sigma(std::uint32_t, double, double, double& fluct) const override {
+                fluct = 1.0;
+                return 2.0; // 2 m^2 fighter/heli target
+            }
+            double pathLossDb(std::uint32_t, double f) const override {
+                constexpr double c = 299792458.0;
+                return 20.0 * std::log10(4.0 * 3.14159265358979323846 * 25000.0 * f / c);
+            }
+            bool hasGround() const override { return ground; }
+            double rainRateMmH() const override { return rainMmH; }
+            double rainTopM() const override { return 5000.0; }
+            double freezingLevelM() const override { return 3500.0; }
+            void windNedMs(double out[3]) const override { out[0] = 10.0; out[1] = 0.0; out[2] = 0.0; }
+            double turbulence01() const override { return 0.3; }
+        };
+
+        auto makeStateAt = [](double latRad, double lonRad, double altM, double vNorthMs) {
+            sim::VehicleState st{};
+            st.latitudeRad = latRad;
+            st.longitudeRad = lonRad;
+            st.altitudeMslM = altM;
+            st.altitudeAglM = altM;
+            ms::rf::geodeticToEcef(latRad, lonRad, altM, st.positionEcef);
+            st.velocityNedMs[0] = vNorthMs;
+            // Level heading North: body X = North, body Y = East, body Z = Down
+            const double sl = std::sin(latRad), cl = std::cos(latRad);
+            const double so = std::sin(lonRad), co = std::cos(lonRad);
+            const double n[3] = {-sl * co, -sl * so, cl};
+            const double e[3] = {-so, co, 0.0};
+            const double d[3] = {-cl * co, -cl * so, -sl};
+            double R[9] = {n[0], e[0], d[0], n[1], e[1], d[1], n[2], e[2], d[2]};
+            for (int i = 0; i < 9; ++i) st.rotationBodyToEcef[i] = R[i];
+            // Quaternion ECEF->body matching Attitude.h::bodyToEcefFromQuaternion (where m = R^T, so negate vector part!)
+            const double tr = R[0] + R[4] + R[8];
+            if (tr > 0.0) {
+                const double s = 2.0 * std::sqrt(tr + 1.0);
+                st.attitudeEcefToBody[0] = 0.25 * s;
+                st.attitudeEcefToBody[1] = (R[7] - R[5]) / s;
+                st.attitudeEcefToBody[2] = (R[2] - R[6]) / s;
+                st.attitudeEcefToBody[3] = (R[3] - R[1]) / s;
+            } else {
+                const double s = 2.0 * std::sqrt(1.0 + R[8] - R[0] - R[4]);
+                st.attitudeEcefToBody[0] = (R[3] - R[1]) / s;
+                st.attitudeEcefToBody[1] = (R[6] + R[2]) / s;
+                st.attitudeEcefToBody[2] = (R[5] + R[7]) / s;
+                st.attitudeEcefToBody[3] = 0.25 * s;
+            }
+            return st;
+        };
+
+        const double lat0 = 0.0, lon0 = 0.0;
+        const double dLat25km = 25000.0 / 6378137.0;
+        const auto ownSt = makeStateAt(lat0, lon0, 1500.0, 200.0);
+
+        auto measureMeanSnrDb = [&](double rainMmH, double tgtVNorthMs, bool signalLvl) {
+            RainRadarScene sc;
+            sc.rainMmH = rainMmH;
+            sc.tgt = makeStateAt(lat0 + dLat25km, lon0, 1500.0, tgtVNorthMs);
+            Radar rad(rspec, 22010);
+            ms::radar::Search srch;
+            srch.azimuthCentreRad = 0.0;
+            srch.azimuthHalfWidthRad = 0.02;
+            srch.elevationCentreRad = 0.0;
+            srch.bars = 1;
+            srch.rangeScaleM = 80e3;
+            srch.signalLevel = signalLvl;
+            rad.search(srch, 0.0);
+            rad.step(0.25, ownSt, sc);
+            if (signalLvl) {
+                double maxClut = 0.0;
+                for (const auto& iv : rad.clutter()) {
+                    for (double v : iv) maxClut = std::max(maxClut, v);
+                }
+                return maxClut;
+            }
+            if (rad.detections().empty()) return -999.0;
+            double sum = 0.0;
+            int cnt = 0;
+            for (const auto& d : rad.detections()) {
+                if (d.truth == 2u) { sum += d.snrDb; ++cnt; }
+            }
+            return cnt > 0 ? sum / cnt : -999.0;
+        };
+
+        // Target moving with the wind (vNorth = +10 m/s -> matches rain Doppler!) suffers massive SINR drop in 30 mm/h storm
+        const double snrSlowClear = measureMeanSnrDb(0.0, 10.0, false);
+        const double snrSlowRain = measureMeanSnrDb(30.0, 10.0, false);
+        CHECK(snrSlowClear > 25.0);
+        CHECK(snrSlowClear - snrSlowRain > 15.0);
+
+        // Fast closing fighter (vNorth = -250 m/s -> 260 m/s away from rain Doppler) is completely clear of rain volume clutter
+        const double snrFastClear = measureMeanSnrDb(0.0, -250.0, false);
+        const double snrFastRain = measureMeanSnrDb(30.0, -250.0, false);
+        CHECK(snrFastClear > 25.0);
+        CHECK(snrFastRain == Catch::Approx(snrFastClear).margin(1e-6));
+
+        // Signal-level clutterMap injects zero clutter when clear (hasGround=false) and strong clutter when raining
+        CHECK(measureMeanSnrDb(0.0, 10.0, true) == 0.0);
+        CHECK(measureMeanSnrDb(25.0, 10.0, true) > 10.0);
+    }
+
+    // 3. Closure 3: Structural airframe in-flight icing accretion, Mach recovery-temp cutoff & Bragg (2005) penalties.
+    {
+        using sim::AirframeIcing;
+        using sim::AirframeIcingEnv;
+        using sim::IceProtectionClass;
+
+        // Turbulent recovery temperature T_rec = T_s * (1 + 0.178 * M^2)
+        const double tsMinus10 = 263.15;
+        CHECK(AirframeIcing::recoveryTemperatureK(tsMinus10, 0.18) < 273.15); // Slow GA stays supercooled
+        CHECK(AirframeIcing::recoveryTemperatureK(tsMinus10, 0.85) > 290.0);  // Fast jet ram-heating prevents icing!
+
+        // Supercooled LWC envelope: active inside freezing cloud, zero above 0 C or below -40 C
+        CHECK(AirframeIcing::supercooledLwcGm3(2500.0, 268.15, 0.9, 1500.0, 0.0) > 0.5);
+        CHECK(AirframeIcing::supercooledLwcGm3(2500.0, 278.15, 0.9, 1500.0, 0.0) == 0.0);
+        CHECK(AirframeIcing::supercooledLwcGm3(2500.0, 230.0, 0.9, 1500.0, 0.0) == 0.0);
+
+        // Glaze (-4 C) vs Rime (-18 C) Bragg (2005) aerodynamic penalty comparison & protection classes
+        AirframeIcing unprotGlaze, unprotRime, boots, thermal, fastJet;
+        unprotGlaze.configure(IceProtectionClass::None, 16.2);
+        unprotRime.configure(IceProtectionClass::None, 16.2);
+        boots.configure(IceProtectionClass::DeIceBoots, 162.0);
+        thermal.configure(IceProtectionClass::BleedThermal, 28.0);
+        fastJet.configure(IceProtectionClass::None, 28.0);
+
+        AirframeIcingEnv glazeEnv{};
+        glazeEnv.altitudeMslM = 2000.0;
+        glazeEnv.airspeedTrueMs = 60.0;
+        glazeEnv.mach = 0.18;
+        glazeEnv.seaLevelTempK = 282.15; // T(2000 m) = 269.15 K (-4 C -> glaze regime)
+        glazeEnv.cloudCover = 0.70;
+        glazeEnv.cloudBaseM = 1200.0;
+
+        AirframeIcingEnv rimeEnv = glazeEnv;
+        rimeEnv.seaLevelTempK = 268.15;  // T(2000 m) = 255.15 K (-18 C -> rime regime)
+
+        AirframeIcingEnv fastEnv = glazeEnv;
+        fastEnv.airspeedTrueMs = 280.0;
+        fastEnv.mach = 0.85;
+
+        for (int i = 0; i < 1200; ++i) { // 10 minutes
+            unprotGlaze.step(glazeEnv, 0.5);
+            unprotRime.step(rimeEnv, 0.5);
+            boots.step(glazeEnv, 0.5);
+            thermal.step(glazeEnv, 0.5);
+            fastJet.step(fastEnv, 0.5);
+        }
+        CHECK(unprotGlaze.state().iceThicknessM > 0.004);
+        CHECK(unprotGlaze.state().glazeRegime);
+        CHECK(unprotGlaze.state().deltaCd > unprotRime.state().deltaCd * 1.4);
+        CHECK(unprotGlaze.state().liftLossFrac > 0.05);
+        CHECK(boots.state().iceThicknessM <= 0.0061); // Cyclic boot shedding cap
+        CHECK(thermal.state().iceThicknessM < 1e-6);  // Bleed thermal evaporates moderate 0.42 g/m^3 cloud LWC
+        CHECK(fastJet.state().iceThicknessM == 0.0);  // Mach 0.85 ram heating stays 100% ice-free
+
+        // Descending into warm air (+10 C) melts accumulated ice back to zero
+        AirframeIcingEnv warmEnv = glazeEnv;
+        warmEnv.altitudeMslM = 500.0;
+        warmEnv.seaLevelTempK = 288.15;
+        warmEnv.cloudCover = 0.0;
+        for (int i = 0; i < 600; ++i) unprotGlaze.step(warmEnv, 0.5);
+        CHECK(unprotGlaze.state().iceThicknessM == 0.0);
+        CHECK(unprotGlaze.state().deltaCd == 0.0);
+    }
+
+    // 4. Closure 4: Negative-G / inverted-flight fuel starvation & baffled collector tank endurance.
+    {
+        using sim::NegativeGFuelFeed;
+        // Gravity-feed GA starves within ~1.5-2 s under -0.5 G
+        NegativeGFuelFeed ga;
+        ga.configure(true, 0.04, 0.025, 0.08);
+        double gaStarveS = -1.0;
+        for (int i = 0; i < 60; ++i) {
+            ga.step(-0.5, 0.025, 0.1);
+            if (ga.state().starved && gaStarveS < 0.0) { gaStarveS = (i + 1) * 0.1; break; }
+        }
+        CHECK(ga.state().starved);
+        CHECK(ga.state().throttleScale == 0.0);
+        CHECK(gaStarveS >= 1.4);
+        CHECK(gaStarveS <= 2.0);
+
+        // Positive +1.0 G return re-primes collector and restores throttle authority
+        for (int i = 0; i < 20; ++i) ga.step(1.0, 0.0, 0.1);
+        CHECK(!ga.state().starved);
+        CHECK(ga.state().throttleScale == 1.0);
+
+        // Tactical fighter collector cell: ~20 s at mil power (1.4 kg/s), ~8 s at max afterburner (3.5 kg/s)
+        NegativeGFuelFeed fighterMil, fighterAb;
+        fighterMil.configure(true, 28.0, 0.35, 14.0);
+        fighterAb.configure(true, 28.0, 0.35, 14.0);
+        double milStarveS = -1.0, abStarveS = -1.0;
+        for (int i = 0; i < 300; ++i) {
+            fighterMil.step(-0.8, 1.4, 0.1);
+            fighterAb.step(-0.8, 3.5, 0.1);
+            if (fighterMil.state().starved && milStarveS < 0.0) milStarveS = (i + 1) * 0.1;
+            if (fighterAb.state().starved && abStarveS < 0.0) abStarveS = (i + 1) * 0.1;
+        }
+        CHECK(milStarveS == Catch::Approx(20.0).margin(0.5));
+        CHECK(abStarveS == Catch::Approx(8.0).margin(0.5));
+
+        // Electric UAV disabled: never starves under negative G
+        NegativeGFuelFeed uav;
+        uav.configure(false, 1.0, 0.01, 1.0);
+        for (int i = 0; i < 200; ++i) uav.step(-1.5, 0.0, 0.1);
+        CHECK(!uav.state().starved);
+        CHECK(uav.state().throttleScale == 1.0);
+    }
+
+    // 5. Closure 5: Airborne L-band monopole blade-antenna elevation pattern & high-bank shadowing.
+    {
+        using namespace ms::comm_payload;
+        constexpr double kDeg = 3.14159265358979323846 / 180.0;
+        CHECK(bladeAntennaElevationGainDb(0.0) == 0.0);
+        CHECK(bladeAntennaElevationGainDb(45.0 * kDeg) == 0.0);
+        CHECK(bladeAntennaElevationGainDb(-45.0 * kDeg) == 0.0);
+        CHECK(bladeAntennaElevationGainDb(67.5 * kDeg) == Catch::Approx(-7.5).margin(1e-6));
+        CHECK(bladeAntennaElevationGainDb(90.0 * kDeg) == Catch::Approx(-15.0).margin(1e-6));
+        CHECK(bladeAntennaElevationGainDb(-90.0 * kDeg) == Catch::Approx(-15.0).margin(1e-6));
+
+        // Wings-level aircraft sees horizontal East peer at 0 dB; banked 90 deg right puts East peer straight along +Z_body (-15 dB!)
+        sim::VehicleState level{};
+        level.positionEcef[0] = 6378137.0;
+        // Identity body-to-ECEF: X=[1,0,0], Y=[0,1,0], Z=[0,0,1]
+        level.rotationBodyToEcef[0] = 1.0;
+        level.rotationBodyToEcef[4] = 1.0;
+        level.rotationBodyToEcef[8] = 1.0;
+        const double peerHoriz[3] = {6378137.0, 50000.0, 0.0}; // Along +Y (wing plane) -> 0 deg body el
+        const double peerZenith[3] = {6378137.0, 0.0, 50000.0}; // Along +Z (belly normal) -> 90 deg body el
+        CHECK(bladeAntennaGainTowardsDb(level, peerHoriz) == 0.0);
+        CHECK(bladeAntennaGainTowardsDb(level, peerZenith) == Catch::Approx(-15.0).margin(1e-6));
+
+        // Bank 90 deg around body X: new body Z_ecef = [0, 1, 0] (pointing straight at peerHoriz!)
+        sim::VehicleState banked90 = level;
+        banked90.rotationBodyToEcef[4] = 0.0;  banked90.rotationBodyToEcef[5] = 1.0;
+        banked90.rotationBodyToEcef[7] = -1.0; banked90.rotationBodyToEcef[8] = 0.0;
+        CHECK(bladeAntennaGainTowardsDb(banked90, peerHoriz) == Catch::Approx(-15.0).margin(1e-6));
+    }
+
+    // 6. Closure 6 + World End-to-End: Live World icing drag + negative-G fuel + pressurized cockpit + bit-exact workers=1 vs 4.
+    {
+        auto runScenario = [](unsigned workers, bool freezingClouds) {
+            auto opt = makeOpts("pass22-world", 22099);
+            opt.workers = workers;
+            session::World w(opt);
+            if (freezingClouds) {
+                sim::EnvironmentState env = w.environment();
+                env.temperatureSeaLevelK = 281.15; // T(2200 m) = 266.85 K (-6.3 C -> glaze icing!)
+                env.cloudCover = 0.90;
+                env.cloudBaseM = 1200.0;
+                env.precipitation = 0.35;
+                w.setEnvironment(env);
+            }
+            session::VehicleSpec c172;
+            c172.name = "ga-icing";
+            c172.type = "jsbsim:c172p";
+            c172.initial.latitudeDeg = 35.0;
+            c172.initial.longitudeDeg = -117.0;
+            c172.initial.altitudeMslM = 2200.0;
+            c172.initial.airspeedTrueMs = 58.0;
+            c172.initial.headingDeg = 0.0;
+            const auto gaId = w.createVehicle(c172);
+            REQUIRE(gaId != 0u);
+
+            session::VehicleSpec f16;
+            f16.name = "viper-loaded";
+            f16.type = "jsbsim:f16c";
+            f16.initial.latitudeDeg = 35.05;
+            f16.initial.longitudeDeg = -117.0;
+            f16.initial.altitudeMslM = 11000.0;
+            f16.initial.airspeedTrueMs = 260.0;
+            f16.initial.headingDeg = 0.0;
+            const auto f16Id = w.createVehicle(f16);
+            REQUIRE(f16Id != 0u);
+            (void)w.loadLoadout(f16Id, "air-to-air");
+
+            control::ActuatorCommand gaCmd{};
+            gaCmd.throttle = 0.85;
+            w.command(gaId, control::Command{gaCmd});
+
+            w.step(120); // 4.0 seconds of flight
+            struct Result {
+                double gaIceM = 0.0;
+                double gaTasMs = 0.0;
+                double f16Pos[3] = {};
+                double f16Vel[3] = {};
+                double f16Sao2 = 0.0;
+                double f16FuelFrac = 0.0;
+            } res;
+            res.gaIceM = w.airframeIcing(gaId).iceThicknessM;
+            res.gaTasMs = w.vehicleState(gaId)->airspeedTrueMs;
+            const auto* fst = w.vehicleState(f16Id);
+            for (int k = 0; k < 3; ++k) {
+                res.f16Pos[k] = fst->positionEcef[k];
+                res.f16Vel[k] = fst->velocityNedMs[k];
+            }
+            res.f16Sao2 = w.pilotPhysiology(f16Id).bloodO2Saturation;
+            res.f16FuelFrac = w.fuelFeedState(f16Id).collectorFraction;
+            return res;
+        };
+
+        const auto clearW1 = runScenario(1, false);
+        const auto clearW4 = runScenario(4, false);
+        const auto icedW1 = runScenario(1, true);
+
+        // Exact 0-ULP bit-exact determinism across workers=1 vs workers=4 with carried stores & Pass 22 closures
+        for (int k = 0; k < 3; ++k) {
+            CHECK(clearW1.f16Pos[k] == clearW4.f16Pos[k]);
+            CHECK(clearW1.f16Vel[k] == clearW4.f16Vel[k]);
+        }
+        // Clear air -> exact 0 ice, intact fighter stays normoxic & collector full
+        CHECK(clearW1.gaIceM == 0.0);
+        CHECK(clearW1.f16Sao2 > 0.97);
+        CHECK(clearW1.f16FuelFrac == 1.0);
+        // Freezing clouds -> C172 accumulates real structural ice
+        CHECK(icedW1.gaIceM > 1e-5);
     }
 }

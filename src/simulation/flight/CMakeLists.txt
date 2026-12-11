@@ -2,6 +2,8 @@
 # module that includes JSBSim headers (design rule 5.2), and only in .cpp files
 # plus JsbsimModel.h.
 add_library(fsim_sim STATIC
+    AirframeIcing.h
+    AirframeIcing.cpp
     Attitude.h
     ControlInputs.h
     EnvironmentState.h
@@ -12,6 +14,8 @@ add_library(fsim_sim STATIC
     JsbsimLog.cpp
     JsbsimModel.h
     JsbsimModel.cpp
+    NegativeGFuelFeed.h
+    NegativeGFuelFeed.cpp
     PassiveRolleronV1.cpp
     NativeStepObservationV1.h
     NativeThermalSourceV1.h

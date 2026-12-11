@@ -36,6 +36,12 @@ public:
     bool reset(const InitialConditions& ic) override;
     void step(const ControlInputs& inputs) override;
     void stepObservedV1(const ControlInputs& inputs, NativeStepObserverV1 observer) override;
+    /// Supply the just-read pre-step VehicleState so stepObservedV1 reuses it for
+    /// structuralIncoming_ instead of invoking a duplicate full state() extraction.
+    void primePreStepStateV1(const VehicleState& s) noexcept {
+        primedPreStepState_ = s;
+        preStepStatePrimed_ = true;
+    }
     void setEffectors(const EffectorInputs& effectors) override;
     void state(VehicleState& out) const override;
     struct NavigationReadV2 {
@@ -130,6 +136,8 @@ private:
     bool crashed_ = false;     ///< struck the terrain: frozen where it struck, on the surface (VehicleState::crashed)
     VehicleState crashState_;  ///< its state as it was stopped there
     VehicleState structuralIncoming_{};
+    VehicleState primedPreStepState_{};
+    bool preStepStatePrimed_ = false;
     TerrainContactSnapshotV1 structuralObserved_{};
     bool structuralObservedValid_ = false;
     double structuralIncomingMassKg_ = std::numeric_limits<double>::quiet_NaN();

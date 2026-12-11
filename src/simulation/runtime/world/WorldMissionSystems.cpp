@@ -129,7 +129,8 @@ ms::CommandResult World::submit(std::uint32_t id, const ms::AmtiCommand& command
 ms::CommandResult World::submit(std::uint32_t id, const ms::PayloadTask& command, const ms::CommandOptions& options) {
     Entry* e = entry(id);
     if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, 0, options.commandId};
-    if (command.kind == ms::TaskKind::Fire && (e->crewLost || (e->pilot.manned() && e->pilot.state().gloc))) {
+    if (command.kind == ms::TaskKind::Fire &&
+        (e->crewLost || (e->pilot.manned() && (e->pilot.state().gloc || e->pilot.state().hypoxicIncapacitation)))) {
         return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::Restricted, 0, options.commandId};
     }
     return e->ms.submit(command, options, simTime_);
@@ -281,7 +282,7 @@ ms::CommandResult World::submit(std::uint32_t id, const ms::StrikeCommand& comma
                 return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::NotAllowed, 0, options.commandId};
     Entry* e = entry(id);
     if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, 0, options.commandId};
-    if (e->crewLost || (e->pilot.manned() && e->pilot.state().gloc)) {
+    if (e->crewLost || (e->pilot.manned() && (e->pilot.state().gloc || e->pilot.state().hypoxicIncapacitation))) {
         return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::Restricted, 0, options.commandId};
     }
     std::vector<std::uint16_t> selected;
@@ -359,7 +360,7 @@ ms::Reason World::weaponLaunchEligibility(const Entry& launcher, std::uint16_t s
 ms::CommandResult World::submit(std::uint32_t id, const ms::JettisonCommand& command, const ms::CommandOptions& options) {
     Entry* e = entry(id);
     if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, 0, options.commandId};
-    if (e->crewLost || (e->pilot.manned() && e->pilot.state().gloc)) {
+    if (e->crewLost || (e->pilot.manned() && (e->pilot.state().gloc || e->pilot.state().hypoxicIncapacitation))) {
         return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::Restricted, 0, options.commandId};
     }
     return e->ms.submit(command, options, simTime_);
@@ -1351,6 +1352,33 @@ void World::sense() {
                 world.environment_.temperatureSeaLevelK,
                 world.environment_.pressureSeaLevelPa,
                 world.environment_.humidity);
+        }
+        double rainRateMmH() const override {
+            if (!std::isfinite(world.environment_.precipitation) || !(world.environment_.precipitation > 0.0)) return 0.0;
+            const double p = std::clamp(world.environment_.precipitation, 0.0, 1.0);
+            return 50.0 * std::pow(p, 1.6);
+        }
+        double rainTopM() const override {
+            const double cb = std::isfinite(world.environment_.cloudBaseM) ? std::max(0.0, world.environment_.cloudBaseM) : 2000.0;
+            return std::clamp(cb + 1500.0, 1000.0, 8000.0);
+        }
+        double freezingLevelM() const override {
+            const double tSl = std::isfinite(world.environment_.temperatureSeaLevelK) ? world.environment_.temperatureSeaLevelK : 288.15;
+            return std::clamp((tSl - 273.15) / 0.0065, 0.0, 8000.0);
+        }
+        void windNedMs(double out[3]) const override {
+            const double spd = (std::isfinite(world.environment_.windSpeedMs) && world.environment_.windSpeedMs > 0.0)
+                                   ? world.environment_.windSpeedMs : 0.0;
+            const double dirRad = units::degreesToRadians(
+                std::isfinite(world.environment_.windDirectionDeg) ? world.environment_.windDirectionDeg : 0.0);
+            // Meteorological FROM convention -> air parcel moves TO opposite direction
+            out[0] = -spd * std::cos(dirRad);
+            out[1] = -spd * std::sin(dirRad);
+            out[2] = 0.0;
+        }
+        double turbulence01() const override {
+            return std::isfinite(world.environment_.turbulence)
+                       ? std::clamp(world.environment_.turbulence, 0.0, 1.0) : 0.0;
         }
         const std::vector<ms::Emission>& emissions() const override { return world.emissions_; }
         const sim::EnvironmentState& environment() const override { return world.environment_; }

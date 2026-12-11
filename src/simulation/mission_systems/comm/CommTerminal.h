@@ -18,6 +18,15 @@ inline constexpr double kIffReplyHz = 1.090e9;
 /// at receiver given transmit ERP (dBW), path loss (dB), receiver gain (dBi), and sensitivity (dBm).
 double iffLinkMarginDb(double txErpDbw, double pathLossDb, double rxGainDbi, double rxSensitivityDbm) noexcept;
 
+/// RTCA DO-181F / MIL-STD-6016 airborne L-band / UHF monopole blade-antenna elevation pattern (dB):
+/// 0.0 dB across +-45 deg around the aircraft's horizon (X-Y wing plane), rolling off smoothly to
+/// -15.0 dB at +-90 deg body zenith/nadir (fuselage cone of silence / high-bank shadowing).
+double bladeAntennaElevationGainDb(double bodyElevationRad) noexcept;
+
+/// Evaluate airborne blade-antenna elevation gain (dB) from `self` toward `targetEcef` using live
+/// body attitude (returns 0.0 dB if attitude is unset or target is within +-45 deg of body X-Y plane).
+double bladeAntennaGainTowardsDb(const sim::VehicleState& self, const double targetEcef[3]) noexcept;
+
 /// Construct a communications terminal model from its payload card.
 std::unique_ptr<Model> makeCommTerminal(const Card& card, std::uint16_t count);
 

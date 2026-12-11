@@ -245,6 +245,17 @@ public:
     /// ITU-R P.453-14 surface radio refractivity N_s (N-units) driving Bean & Dutton / Blake tropospheric
     /// ray-bending elevation bias. Zero preserves synthetic unrefracted unit tests bit-for-bit.
     virtual double surfaceRefractivityN() const { return 0.0; }
+    /// Live precipitation rate (mm/h) driving Probert-Jones (1962) / Marshall-Palmer rain volume clutter.
+    /// Zero preserves clear-air radar regressions bit-for-bit.
+    virtual double rainRateMmH() const { return 0.0; }
+    /// Top altitude of precipitation column (m MSL).
+    virtual double rainTopM() const { return 3500.0; }
+    /// Atmospheric 0 C freezing-level altitude (m MSL) separating liquid water (|K_w|^2=0.93) and ice (|K_i|^2=0.197).
+    virtual double freezingLevelM() const { return 3500.0; }
+    /// Ambient wind velocity in local NED frame (m/s) advecting precipitation scatterers.
+    virtual void windNedMs(double out[3]) const { out[0] = out[1] = out[2] = 0.0; }
+    /// Normalized atmospheric turbulence intensity [0, 1] driving rain Doppler spectral broadening.
+    virtual double turbulence01() const { return 0.0; }
 };
 
 class Radar {
@@ -335,6 +346,15 @@ public:
     /// matching Nathanson (1999) / Barton sea-state tables (~+5 dB per Douglas sea state from calm
     /// -40 dB baseline at 0 m/s up to -20 dB storm seas at >= 22 m/s effective wind).
     static double seaGammaDb(double windSpeedMs, double windGustMs = 0.0) noexcept;
+    /// Probert-Jones (1962) Gaussian two-way beam resolution volume + Marshall-Palmer (1948) Z = 200 R^1.6
+    /// Rayleigh precipitation volume backscatter RCS (m^2) at slant range `rangeM` and beam altitude `altM`.
+    static double rainVolumeClutterRcsM2(double rainRateMmH, double frequencyHz, double rangeM,
+                                         double bwAzRad, double bwElRad, double rangeResM,
+                                         double altM, double freezingLevelM, double rainTopM) noexcept;
+    /// Fraction of Gaussian precipitation Doppler spectrum (mean `rainRateMs`, std `rainSpreadMs`)
+    /// falling inside a Doppler filter of width `dopplerResMs` centered at `targetRateMs`.
+    static double rainDopplerOverlapFactor(double targetRateMs, double rainMeanRateMs,
+                                           double rainSpreadMs, double dopplerResMs) noexcept;
     /// The ground modelled out to here at most (and its horizon): MPRF folds far clutter into near gates.
     static constexpr double kClutterRangeM = 400e3;
     /// The probability a dwell detects a target its whole dwell would see at `snrDb`: its PRF schedule's M of N, each
@@ -428,7 +448,8 @@ private:
         IffReply status = IffReply::Unknown;
         double timeS = -1e9;
     };
-    void interrogateIff(std::uint32_t targetId, double time, const sim::VehicleState& own, const Scene& scene);
+    void interrogateIff(std::uint32_t targetId, const sim::VehicleState& targetState,
+                        double time, const sim::VehicleState& own, const Scene& scene);
     std::unordered_map<std::uint32_t, IffRecord> iffReplies_;
     std::uint64_t iffInterrogations_ = 0;
     // Reusable per-dwell scratch buffers eliminating steady-state heap alloc/free churn across dwells.

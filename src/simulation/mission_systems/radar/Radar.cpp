@@ -2,6 +2,7 @@
 
 #include "fsim/VehicleState.h"
 #include "simulation/mission_systems/Cards.h"
+#include "simulation/mission_systems/comm/CommTerminal.h"
 #include "simulation/mission_systems/radar/Detection.h"
 #include "simulation/mission_systems/rf/Path.h"
 #include "foundation/core/Attitude.h"
@@ -239,7 +240,8 @@ void Radar::clearTracks() {
     tracker_.setCoast(coast);
 }
 
-void Radar::interrogateIff(std::uint32_t targetId, double time, const sim::VehicleState& own, const Scene& scene) {
+void Radar::interrogateIff(std::uint32_t targetId, const sim::VehicleState& targetState,
+                           double time, const sim::VehicleState& own, const Scene& scene) {
     if (!spec_.iffCapable || targetId == 0 || targetId >= kDecoyIds) return;
     constexpr double kIffInterrogateHz = 1030.0e6;
     constexpr double kIffReplyHz = 1090.0e6;
@@ -252,12 +254,13 @@ void Radar::interrogateIff(std::uint32_t targetId, double time, const sim::Vehic
         iffReplies_[targetId] = {IffReply::NoReply, time};
         return;
     }
+    const double tgtBladeDb = comm_payload::bladeAntennaGainTowardsDb(targetState, own.positionEcef);
     const double loss1030 = scene.pathLossDb(targetId, kIffInterrogateHz);
     const double loss1090 = scene.pathLossDb(targetId, kIffReplyHz);
     const double jam1030 = scene.iffJammingDegDb(targetId, kIffInterrogateHz, spec_.iffMode5, 0.0, own);
     const double jam1090 = scene.iffJammingDegDb(targetId, kIffReplyHz, spec_.iffMode5, spec_.iffRxGainDbi, own);
-    const double uplinkMarginDb = (spec_.iffErpDbw + 30.0) - loss1030 - (kTransponderMtlDbm + jam1030);
-    const double downlinkMarginDb = (kTransponderErpDbw + 30.0) - loss1090 + spec_.iffRxGainDbi - (kInterrogatorMtlDbm + jam1090);
+    const double uplinkMarginDb = (spec_.iffErpDbw + 30.0) - loss1030 + tgtBladeDb - (kTransponderMtlDbm + jam1030);
+    const double downlinkMarginDb = (kTransponderErpDbw + tgtBladeDb + 30.0) - loss1090 + spec_.iffRxGainDbi - (kInterrogatorMtlDbm + jam1090);
 
     IffReply reply = IffReply::NoReply;
     if (uplinkMarginDb >= 0.0 && downlinkMarginDb >= 0.0) {
@@ -588,6 +591,66 @@ double Radar::seaGammaDb(double windSpeedMs, double windGustMs) noexcept {
     return kGammaSeaDb + deltaDb;
 }
 
+double Radar::rainVolumeClutterRcsM2(double rainRateMmH, double frequencyHz, double rangeM,
+                                     double bwAzRad, double bwElRad, double rangeResM,
+                                     double altM, double freezingLevelM, double rainTopM) noexcept {
+    if (!std::isfinite(rainRateMmH) || !(rainRateMmH > 0.0) ||
+        !std::isfinite(frequencyHz) || !(frequencyHz > 0.0) ||
+        !std::isfinite(rangeM) || !(rangeM > 1.0) ||
+        !std::isfinite(bwAzRad) || !(bwAzRad > 0.0) ||
+        !std::isfinite(bwElRad) || !(bwElRad > 0.0) ||
+        !std::isfinite(rangeResM) || !(rangeResM > 0.0)) {
+        return 0.0;
+    }
+    const double topM = std::isfinite(rainTopM) ? std::max(0.0, rainTopM) : 3500.0;
+    const double beamHeightM = std::max(1.0, rangeM * bwElRad);
+    const double zBottom = (std::isfinite(altM) ? altM : 0.0) - 0.5 * beamHeightM;
+    const double fillFrac = std::clamp((topM - zBottom) / beamHeightM, 0.0, 1.0);
+    if (!(fillFrac > 0.0)) return 0.0;
+
+    // Probert-Jones (1962) Gaussian two-way radar resolution volume:
+    //   V = (pi / (8 ln 2)) * R^2 * theta_az * theta_el * dR
+    constexpr double kProbertJones = kPi / (8.0 * 0.6931471805599453);
+    const double volumeM3 = kProbertJones * rangeM * rangeM * bwAzRad * bwElRad * rangeResM * fillFrac;
+
+    // Marshall-Palmer (1948) Z-R relation: Z = 200 * R^1.6 mm^6/m^3 -> * 1e-18 m^3
+    const double rClamped = std::min(rainRateMmH, 200.0);
+    const double zM3 = 200.0 * std::pow(rClamped, 1.6) * 1.0e-18;
+
+    // Dielectric factor |K|^2: liquid water (0.93) below freezing level, glaciated ice (0.197) above +1 km
+    const double frzM = std::isfinite(freezingLevelM) ? freezingLevelM : 3500.0;
+    const double iceFrac = std::clamp(((std::isfinite(altM) ? altM : 0.0) - frzM) / 1000.0, 0.0, 1.0);
+    const double kSq = 0.93 * (1.0 - iceFrac) + 0.197 * iceFrac;
+
+    // Rayleigh volume reflectivity eta = (pi^5 |K|^2 / lambda^4) * Z with smooth Mie roll-off above ~30 GHz
+    constexpr double kPi5 = kPi * kPi * kPi * kPi * kPi;
+    const double lambda = kLight / frequencyHz;
+    const double lambda2 = lambda * lambda;
+    const double lambda4 = lambda2 * lambda2;
+    const double dropDiamM = 0.0012 * std::pow(rClamped, 0.21);
+    const double mieParam = (kPi * dropDiamM) / std::max(lambda, 1e-6);
+    const double mieParam2 = mieParam * mieParam;
+    const double mieFactor = 1.0 / (1.0 + mieParam2 * mieParam2);
+    const double etaPerM = (kPi5 * kSq / lambda4) * zM3 * mieFactor;
+    return etaPerM * volumeM3;
+}
+
+double Radar::rainDopplerOverlapFactor(double targetRateMs, double rainMeanRateMs,
+                                       double rainSpreadMs, double dopplerResMs) noexcept {
+    if (!std::isfinite(targetRateMs) || !std::isfinite(rainMeanRateMs) ||
+        !std::isfinite(rainSpreadMs) || !std::isfinite(dopplerResMs)) {
+        return 0.0;
+    }
+    const double sigma = std::max(0.5, rainSpreadMs);
+    const double dv = targetRateMs - rainMeanRateMs;
+    const double halfBin = 0.5 * std::max(0.25, dopplerResMs);
+    if (std::fabs(dv) > 6.5 * sigma + halfBin) return 0.0;
+    constexpr double kInvSqrt2 = 0.7071067811865475;
+    const double hi = (dv + halfBin) * (kInvSqrt2 / sigma);
+    const double lo = (dv - halfBin) * (kInvSqrt2 / sigma);
+    return std::clamp(0.5 * (std::erf(hi) - std::erf(lo)), 0.0, 1.0);
+}
+
 void Radar::dwell(double time, double az, double el, const sim::VehicleState& own, const Scene& scene) {
     if (search_.signalLevel) return dwellSignal(time, az, el, own, scene);
     constexpr std::size_t kMax = 512;
@@ -659,6 +722,32 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
     const double baseSnrDb = 10.0 * std::log10(spec_.averagePowerW) + 10.0 * std::log10(dwell) -
                              kKT0DbW - spec_.noiseFigureDb - spec_.systemLossDb +
                              spec_.classCalibrationDb + stareBoostDb - jamDegradationDb;
+    // Hoist dwell-invariant precipitation volume clutter parameters once per dwell (zero cost when clear).
+    const double rainRateMmH = scene.rainRateMmH();
+    const bool hasRainClutter = std::isfinite(rainRateMmH) && rainRateMmH > 0.0;
+    double rainTopM = 3500.0, rainFreezeM = 3500.0, rainTurb01 = 0.0, rainPeakGainDb = 0.0;
+    double rainWindEcef[3] = {0.0, 0.0, 0.0};
+    double rainDopplerResMs = 0.0;
+    if (hasRainClutter) {
+        rainTopM = scene.rainTopM();
+        rainFreezeM = scene.freezingLevelM();
+        rainTurb01 = std::clamp(scene.turbulence01(), 0.0, 1.0);
+        double wNed[3] = {0.0, 0.0, 0.0};
+        scene.windNedMs(wNed);
+        for (int i = 0; i < 3; ++i) {
+            rainWindEcef[i] = wNed[0] * north[i] + wNed[1] * east[i] + wNed[2] * down[i];
+        }
+        const int prfN = std::max(1, search_.mode == Mode::VelocitySearch ? spec_.highPrfs : spec_.mediumPrfs);
+        rainDopplerResMs = lambda / (2.0 * std::max(dwell / static_cast<double>(prfN), 1e-4));
+        if (spec_.aperture.electronic) {
+            rainPeakGainDb = spec_.azimuthFaces == 1
+                                 ? pattern_.gainDbi(beamBody, sy, sz)
+                                 : 10.0 * std::log10(multiFaceGain(pattern_, spec_.azimuthFaces, beamBody, beamBody));
+        } else {
+            const double onAxis[3] = {1.0, 0.0, 0.0};
+            rainPeakGainDb = pattern_.gainDbi(onAxis);
+        }
+    }
     for (std::size_t k = 0; k < n; ++k) {
         const sim::VehicleState& t = *states[k];
         const double rawDx = t.positionEcef[0] - own.positionEcef[0];
@@ -676,7 +765,7 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
         const double db[3] = {r[0] * d[0] + r[3] * d[1] + r[6] * d[2], r[1] * d[0] + r[4] * d[1] + r[7] * d[2], r[2] * d[0] + r[5] * d[1] + r[8] * d[2]};
         if (dot(db, beamBody) < cosMaxOff) continue;
         if (spec_.iffCapable && ids[k] < kDecoyIds) {
-            interrogateIff(ids[k], time, own, scene);
+            interrogateIff(ids[k], t, time, own, scene);
         }
         double gain;
         if (spec_.aperture.electronic) {
@@ -701,6 +790,36 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
         const double loss = scene.pathLossDb(ids[k], spec_.frequencyHz);
         double snr = baseSnrDb + 2.0 * gain + 10.0 * std::log10(invLambda2_4Pi * sigma) - 2.0 * loss;
         if (scene.hasGround() && inSidelobeBand && search_.mode != Mode::VelocitySearch) snr -= spec_.sidelobeClutterDb;
+        if (hasRainClutter) {
+            const double sigmaRain = rainVolumeClutterRcsM2(
+                rainRateMmH, spec_.frequencyHz, range, bwAz, bwEl,
+                spec_.rangeResolutionM, t.altitudeMslM, rainFreezeM, rainTopM);
+            if (sigmaRain > 0.0) {
+                // Gunn-Kinzer terminal drop fall speed (~4-9 m/s rain, ~1.5 m/s snow above freezing level)
+                const double fallMs = (t.altitudeMslM <= rainFreezeM)
+                                          ? std::min(9.0, 4.0 + 0.12 * rainRateMmH)
+                                          : 1.5;
+                const double vRainEcef[3] = {
+                    rainWindEcef[0] + fallMs * down[0],
+                    rainWindEcef[1] + fallMs * down[1],
+                    rainWindEcef[2] + fallMs * down[2]};
+                const double rainMeanRate = (vRainEcef[0] - vOwn[0]) * d[0] +
+                                            (vRainEcef[1] - vOwn[1]) * d[1] +
+                                            (vRainEcef[2] - vOwn[2]) * d[2];
+                // Nathanson (1999) Eq. 6.24 rain Doppler spread: turbulence + vertical wind shear across beam + fall dispersion
+                const double sigTurb = 1.0 + 3.0 * rainTurb01;
+                const double sigShear = std::min(6.0, 0.002 * range * bwEl);
+                const double sigRain = std::sqrt(sigTurb * sigTurb + sigShear * sigShear + 1.0);
+                const double overlap = rainDopplerOverlapFactor(rate, rainMeanRate, sigRain, rainDopplerResMs);
+                if (overlap > 1e-12) {
+                    const double cnrRainDb = baseSnrDb + 2.0 * rainPeakGainDb +
+                                             10.0 * std::log10(invLambda2_4Pi * sigmaRain * overlap) - 2.0 * loss;
+                    if (cnrRainDb > -30.0) {
+                        snr -= 10.0 * std::log10(1.0 + std::pow(10.0, std::min(cnrRainDb, 120.0) / 10.0));
+                    }
+                }
+            }
+        }
         const double s = std::pow(10.0, snr / 10.0);
         const double pd = dwellPd(snr, fluctuationOf(fluct), search_.mode, pfa);
         std::uniform_real_distribution<double> u(0.0, 1.0);
@@ -994,7 +1113,7 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
         const double db[3] = {r[0] * d[0] + r[3] * d[1] + r[6] * d[2], r[1] * d[0] + r[4] * d[1] + r[7] * d[2], r[2] * d[0] + r[5] * d[1] + r[8] * d[2]};
         if (dot(db, beamBody) < cosMaxOff) continue;
         if (spec_.iffCapable && ids[k] < kDecoyIds) {
-            interrogateIff(ids[k], time, own, scene);
+            interrogateIff(ids[k], t, time, own, scene);
         }
         double gain;
         if (spec_.aperture.electronic) {
@@ -1086,11 +1205,11 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
     // energy as target echoes (Richards / Skolnik SINR: S / (N0 + J0 + C) = (S/(N0+J0)) / (1 + C/(N0+J0))).
     const double scaleDb = 10.0 * std::log10(spec_.averagePowerW) + 10.0 * std::log10(dwellS_) - kKT0DbW - spec_.noiseFigureDb - spec_.systemLossDb +
                            spec_.classCalibrationDb + stareBoostDb - jamDegradationDb + lossDb(1); // (clutter: many scatterers, Rayleigh)
-    if (scene.hasGround()) {
+    if (scene.hasGround() || scene.rainRateMmH() > 0.0) {
         const auto t0 = std::chrono::steady_clock::now();
         clutterMap(own, r, vOwn, beamBody, scene, scaleDb, clutter_, set.mainBeamRateMs, set.altitudeM);
         signalStats_.clutterS += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        set.notchMs = spec_.notchMs;
+        set.notchMs = scene.hasGround() ? spec_.notchMs : 0.0;
     } else {
         clutter_.clear();
     }
@@ -1290,7 +1409,7 @@ void Radar::clutterMap(const sim::VehicleState& own, const double r[9], const do
     }
     bool scratchDirty = false;
     // the rings: a gate wide out to 40 gates past the altitude, then 1.5 % of their range (the ring's power falls as R^-4)
-    for (double r0 = h; r0 < rMax;) {
+    if (scene.hasGround()) for (double r0 = h; r0 < rMax;) {
         const double dr = r0 < h + 40.0 * gate ? gate : std::max(gate, 0.015 * r0);
         const double rc = std::min(r0 + 0.5 * dr, rMax);
         r0 += dr;
@@ -1473,6 +1592,89 @@ void Radar::clutterMap(const sim::VehicleState& own, const double r[9], const do
                 }
             }
             base += static_cast<std::size_t>(m);
+        }
+    }
+    // Signal-level precipitation volume clutter (Probert-Jones / Marshall-Palmer / Nathanson Doppler spread)
+    // folded into each interval's range-Doppler clutter map when rain is active (0-ULP no-op when clear).
+    const double rainRateMmH = scene.rainRateMmH();
+    if (std::isfinite(rainRateMmH) && rainRateMmH > 0.0) {
+        const double rainTopM = scene.rainTopM();
+        const double rainFreezeM = scene.freezingLevelM();
+        const double rainTurb01 = std::clamp(scene.turbulence01(), 0.0, 1.0);
+        double wNed[3] = {0.0, 0.0, 0.0};
+        scene.windNedMs(wNed);
+        const double wEcef[3] = {
+            wNed[0] * north[0] + wNed[1] * east[0] + wNed[2] * down[0],
+            wNed[0] * north[1] + wNed[1] * east[1] + wNed[2] * down[1],
+            wNed[0] * north[2] + wNed[1] * east[2] + wNed[2] * down[2]};
+        const double beamUp = -dot(beam, down);
+        const double g2Peak = gain2(beamBody);
+        const double rainMaxRangeM = std::min(search_.rangeScaleM, kClutterRangeM);
+        const double startR = std::max(gate, 500.0);
+        for (double r0 = startR; r0 < rainMaxRangeM;) {
+            const double dr = r0 < 40.0 * gate ? gate : std::max(gate, 0.025 * r0);
+            const double rc = std::min(r0 + 0.5 * dr, rainMaxRangeM);
+            r0 += dr;
+            const double altM = own.altitudeMslM + rc * beamUp + (rc * rc) / (2.0 * a);
+            if (altM < -200.0 || altM - 0.5 * rc * bwEl > rainTopM) continue;
+            const double sigmaRain = rainVolumeClutterRcsM2(
+                rainRateMmH, spec_.frequencyHz, rc, bwAz, bwEl, dr, altM, rainFreezeM, rainTopM);
+            if (!(sigmaRain > 0.0)) continue;
+            const double fspl4 = std::pow(4.0 * kPi * rc / lambda, 4);
+            const double pTotal = radarScale * g2Peak * 4.0 * kPi * sigmaRain / (lambda * lambda) / fspl4 / n;
+            if (pTotal < 1e-4) continue;
+            const double fallMs = (altM <= rainFreezeM) ? std::min(9.0, 4.0 + 0.12 * rainRateMmH) : 1.5;
+            const double vRainEcef[3] = {
+                wEcef[0] + fallMs * down[0], wEcef[1] + fallMs * down[1], wEcef[2] + fallMs * down[2]};
+            const double rainMeanRate = (vRainEcef[0] - vOwn[0]) * beam[0] +
+                                        (vRainEcef[1] - vOwn[1]) * beam[1] +
+                                        (vRainEcef[2] - vOwn[2]) * beam[2];
+            const double sigTurb = 1.0 + 3.0 * rainTurb01;
+            const double sigShear = std::min(6.0, 0.002 * rc * bwEl);
+            const double sigRain = std::sqrt(sigTurb * sigTurb + sigShear * sigShear + 1.0);
+            const int sub = std::max(1, static_cast<int>(std::lround(dr / gate)));
+            for (int i = 0; i < n; ++i) {
+                const signal::Interval& iv = waveform_.intervals[static_cast<std::size_t>(i)];
+                const int m = iv.pulses, g0 = iv.blankedGates, rows = iv.gates - g0;
+                const double dvFilter = lambda * iv.prfHz / (2.0 * std::max(1, m));
+                const double centerBin = (-2.0 / lambda / iv.prfHz * m) * rainMeanRate;
+                const double sigmaBins = std::max(0.25, sigRain / std::max(dvFilter, 1e-3));
+                const int halfSpan = std::min(m / 2, static_cast<int>(std::ceil(3.5 * sigmaBins)) + 1);
+                const int cIdx = static_cast<int>(std::lround(centerBin));
+                double wSum = 0.0;
+                double weights[65]{};
+                const int countBins = std::min(65, 2 * halfSpan + 1);
+                const int effHalf = countBins / 2;
+                for (int j = -effHalf; j <= effHalf; ++j) {
+                    const double z = (static_cast<double>(cIdx + j) - centerBin) / sigmaBins;
+                    const double w = std::exp(-0.5 * z * z);
+                    weights[j + effHalf] = w;
+                    wSum += w;
+                }
+                if (!(wSum > 0.0)) continue;
+                const double filterPower = static_cast<double>(m) * pTotal / wSum;
+                const double chips = iv.pulseS * kLight / 2.0 / gate;
+                const double period = iv.ambiguousRangeM / gate;
+                auto& map = out[static_cast<std::size_t>(i)];
+                for (int s = 0; s < sub; ++s) {
+                    const double range = rc - 0.5 * dr + (s + 0.5) * dr / sub;
+                    const double folded = std::fmod(range, iv.ambiguousRangeM);
+                    const double x = folded / gate;
+                    const int g = static_cast<int>(std::floor(x));
+                    const int gs[2] = {g - g0, g + 1 - g0};
+                    for (int t = 0; t < 2; ++t) {
+                        if (gs[t] < 0 || gs[t] >= rows) continue;
+                        const double response = signal::gateResponse(x, g + t, chips, period);
+                        if (!(response > 0.0)) continue;
+                        const double scale = response * response / sub;
+                        double* row = map.data() + static_cast<std::size_t>(gs[t]) * static_cast<std::size_t>(m);
+                        for (int j = -effHalf; j <= effHalf; ++j) {
+                            const int k = (((cIdx + j) % m) + m) % m;
+                            row[k] += scale * filterPower * weights[j + effHalf];
+                        }
+                    }
+                }
+            }
         }
     }
 }
