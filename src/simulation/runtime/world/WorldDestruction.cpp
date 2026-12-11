@@ -810,9 +810,9 @@ void World::evaluateUnsectionedDetonationTargets(const Detonation& d, const ms::
         const double reachM = std::max(kDamageReachM, sp.lengthM * 0.75 + 120.0);
         if (!std::isfinite(obbDistM) || obbDistM > reachM) continue;
 
-        // Full ICAO ISA troposphere + isothermal stratosphere anchored to live environment sea-level T/P
-        // (avoids freezing stratospheric blast ambient pressure at 11 km = 22.6 kPa during high-altitude hits).
-        const double alt = std::clamp(std::isfinite(s.altitudeMslM) ? s.altitudeMslM : 0.0, 0.0, 45000.0);
+        // Full 5-layer U.S. Standard Atmosphere 1976 / ICAO Doc 7488 anchored to live sea-level T/P
+        // (0-11 km -6.5 K/km, 11-20 km isothermal, 20-32 km +1.0 K/km, 32-47 km +2.8 K/km).
+        const double alt = std::clamp(std::isfinite(s.altitudeMslM) ? s.altitudeMslM : 0.0, 0.0, 47000.0);
         const double t0 = (std::isfinite(environment_.temperatureSeaLevelK) && environment_.temperatureSeaLevelK > 180.0 &&
                            environment_.temperatureSeaLevelK < 340.0)
                               ? environment_.temperatureSeaLevelK
@@ -821,16 +821,44 @@ void World::evaluateUnsectionedDetonationTargets(const Detonation& d, const ms::
                            environment_.pressureSeaLevelPa < 120000.0)
                               ? environment_.pressureSeaLevelPa
                               : 101325.0;
+        auto isa5At = [](double h, double tSlIn, double pSlIn, double& tOut, double& pOut) noexcept {
+            constexpr double kG = 9.80665;
+            constexpr double kR = 287.05287;
+            auto layer = [](double h0, double h1, double ti, double pi, double lapse, double& to, double& po) noexcept {
+                const double dh = std::max(0.0, h1 - h0);
+                if (std::abs(lapse) < 1e-9) {
+                    to = ti;
+                    po = pi * std::exp(-kG * dh / (kR * std::max(ti, 150.0)));
+                } else {
+                    to = std::max(150.0, ti + lapse * dh);
+                    po = pi * std::pow(to / std::max(ti, 150.0), -kG / (lapse * kR));
+                }
+            };
+            double tc = std::max(180.0, tSlIn);
+            double pc = pSlIn;
+            if (h <= 11000.0) {
+                layer(0.0, h, tc, pc, -0.0065, tc, pc);
+            } else {
+                layer(0.0, 11000.0, tc, pc, -0.0065, tc, pc);
+                if (h <= 20000.0) {
+                    layer(11000.0, h, tc, pc, 0.0, tc, pc);
+                } else {
+                    layer(11000.0, 20000.0, tc, pc, 0.0, tc, pc);
+                    const double t20 = std::max(180.0, 216.65 + (tSlIn - 288.15) * 0.25);
+                    if (h <= 32000.0) {
+                        layer(20000.0, h, t20, pc, +0.0010, tc, pc);
+                    } else {
+                        layer(20000.0, 32000.0, t20, pc, +0.0010, tc, pc);
+                        layer(32000.0, h, tc, pc, +0.0028, tc, pc);
+                    }
+                }
+            }
+            tOut = tc;
+            pOut = std::max(pc, 10.0);
+        };
         double ambientK = 288.15;
         double ambientPa = 101325.0;
-        if (alt <= 11000.0) {
-            ambientK = std::max(180.0, t0 - 0.0065 * alt);
-            ambientPa = p0 * std::pow(ambientK / t0, 5.2558797);
-        } else {
-            ambientK = std::max(180.0, t0 - 0.0065 * 11000.0);
-            const double pTrop = p0 * std::pow(ambientK / t0, 5.2558797);
-            ambientPa = std::max(100.0, pTrop * std::exp(-9.80665 * (alt - 11000.0) / (287.05287 * ambientK)));
-        }
+        isa5At(alt, t0, p0, ambientK, ambientPa);
         const double effRange = std::max(obbDistM, 0.5);
         const auto blast = ms::damage::blastAt(std::max(warhead.tntKg, 0.0), effRange, ambientPa, ambientK);
         const double presentedAreaM2 = sp.lengthM * sp.heightM * 0.75;
@@ -922,7 +950,7 @@ void World::evaluateUnsectionedDetonationTargets(const Detonation& d, const ms::
             ambientPa = matter->pressurePa;
             ambientK = matter->temperatureK;
         } else {
-            const double alt = std::clamp(std::isfinite(s.altitudeMslM) ? s.altitudeMslM : 0.0, 0.0, 45000.0);
+            const double alt = std::clamp(std::isfinite(s.altitudeMslM) ? s.altitudeMslM : 0.0, 0.0, 47000.0);
             const double t0 = (std::isfinite(environment_.temperatureSeaLevelK) && environment_.temperatureSeaLevelK > 180.0 &&
                                environment_.temperatureSeaLevelK < 340.0)
                                   ? environment_.temperatureSeaLevelK
@@ -931,14 +959,39 @@ void World::evaluateUnsectionedDetonationTargets(const Detonation& d, const ms::
                                environment_.pressureSeaLevelPa < 120000.0)
                                   ? environment_.pressureSeaLevelPa
                                   : 101325.0;
+            constexpr double kG = 9.80665;
+            constexpr double kR = 287.05287;
+            auto layer = [](double h0, double h1, double ti, double pi, double lapse, double& to, double& po) noexcept {
+                const double dh = std::max(0.0, h1 - h0);
+                if (std::abs(lapse) < 1e-9) {
+                    to = ti;
+                    po = pi * std::exp(-kG * dh / (kR * std::max(ti, 150.0)));
+                } else {
+                    to = std::max(150.0, ti + lapse * dh);
+                    po = pi * std::pow(to / std::max(ti, 150.0), -kG / (lapse * kR));
+                }
+            };
+            double tc = std::max(180.0, t0);
+            double pc = p0;
             if (alt <= 11000.0) {
-                ambientK = std::max(180.0, t0 - 0.0065 * alt);
-                ambientPa = p0 * std::pow(ambientK / t0, 5.2558797);
+                layer(0.0, alt, tc, pc, -0.0065, tc, pc);
             } else {
-                ambientK = std::max(180.0, t0 - 0.0065 * 11000.0);
-                const double pTrop = p0 * std::pow(ambientK / t0, 5.2558797);
-                ambientPa = std::max(100.0, pTrop * std::exp(-9.80665 * (alt - 11000.0) / (287.05287 * ambientK)));
+                layer(0.0, 11000.0, tc, pc, -0.0065, tc, pc);
+                if (alt <= 20000.0) {
+                    layer(11000.0, alt, tc, pc, 0.0, tc, pc);
+                } else {
+                    layer(11000.0, 20000.0, tc, pc, 0.0, tc, pc);
+                    const double t20 = std::max(180.0, 216.65 + (t0 - 288.15) * 0.25);
+                    if (alt <= 32000.0) {
+                        layer(20000.0, alt, t20, pc, +0.0010, tc, pc);
+                    } else {
+                        layer(20000.0, 32000.0, t20, pc, +0.0010, tc, pc);
+                        layer(32000.0, alt, tc, pc, +0.0028, tc, pc);
+                    }
+                }
             }
+            ambientK = tc;
+            ambientPa = std::max(pc, 10.0);
         }
 
         const double effRange = std::max(miss - 0.45 * scale.hitRadiusM, 0.25);

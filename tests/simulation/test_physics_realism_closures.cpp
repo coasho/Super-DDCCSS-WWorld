@@ -27,6 +27,7 @@
 #include "simulation/mission_systems/pnt/PntReceiver.h"
 #include "simulation/mission_systems/radar/Detection.h"
 #include "simulation/mission_systems/radar/Radar.h"
+#include "simulation/mission_systems/radar/Signal.h"
 #include "simulation/mission_systems/rcs/StoreRcs.h"
 #include "simulation/mission_systems/refuel/AerialRefuel.h"
 #include "simulation/mission_systems/rf/Antenna.h"
@@ -1009,8 +1010,13 @@ TEST_CASE("Astronomical solar glare blinds MWIR optical/IR sensors into the Sun 
 #endif
         const int doy = utc.tm_yday + 1;
         const double hrs = utc.tm_hour + utc.tm_min / 60.0 + (utc.tm_sec + (epoch - std::floor(epoch))) / 3600.0;
-        const double decl = 23.44 * kDeg * std::sin(2.0 * kPi * (284.0 + doy) / 365.0);
-        const double lon = (180.0 - 15.0 * hrs) * kDeg;
+        const double gamma = (2.0 * kPi / 365.0) * (static_cast<double>(doy - 1) + (hrs - 12.0) / 24.0);
+        const double decl = 0.006918 - 0.399912 * std::cos(gamma) + 0.070257 * std::sin(gamma)
+                            - 0.006758 * std::cos(2.0 * gamma) + 0.000907 * std::sin(2.0 * gamma)
+                            - 0.002697 * std::cos(3.0 * gamma) + 0.001480 * std::sin(3.0 * gamma);
+        const double eqTimeMin = 229.18 * (0.000075 + 0.001868 * std::cos(gamma) - 0.032077 * std::sin(gamma)
+                                           - 0.014615 * std::cos(2.0 * gamma) - 0.040849 * std::sin(2.0 * gamma));
+        const double lon = (180.0 - 15.0 * hrs - 0.25 * eqTimeMin) * kDeg;
         const double refDir[3] = {std::cos(decl) * std::cos(lon), std::cos(decl) * std::sin(lon), std::sin(decl)};
         REQUIRE(std::abs(fastDir[0] - refDir[0]) < 1e-12);
         REQUIRE(std::abs(fastDir[1] - refDir[1]) < 1e-12);
@@ -3386,13 +3392,18 @@ TEST_CASE("Pass 9: High-altitude parachute sqrt(rho_0/rho) equilibrium descent r
     };
 
     const double lowIsa = measureParachuteDescentMs(800.0, 288.15, 101325.0);
+    const double midIsa = measureParachuteDescentMs(4200.0, 288.15, 101325.0);
     const double highIsa = measureParachuteDescentMs(10000.0, 288.15, 101325.0);
     REQUIRE(lowIsa > 0.0);
+    REQUIRE(midIsa > 0.0);
     REQUIRE(highIsa > 0.0);
-    // Sea-level ~5.5 m/s -> 800 m ~5.72 m/s; 10,000 m ~9.47 m/s (sqrt(rho_0 / rho(h)))
+    // Below 15,000 ft (4,572 m MSL), ACES II Mode 1/2 deploys main recovery canopy:
+    //   800 m ~5.72 m/s; 4,200 m ~6.79 m/s (sqrt(rho_0 / rho(h))).
+    // Above 15,000 ft (10,000 m MSL), ACES II Mode 3 stays on hemisflo drogue free-fall (> 18 m/s) until < 15,000 ft!
     CHECK(lowIsa == Catch::Approx(5.72).margin(0.35));
-    CHECK(highIsa == Catch::Approx(9.47).margin(0.45));
-    CHECK(highIsa > lowIsa * 1.55);
+    CHECK(midIsa == Catch::Approx(6.79).margin(0.45));
+    CHECK(midIsa > lowIsa * 1.12);
+    CHECK(highIsa > 18.0);
 
     // Non-standard hot/low-pressure air at 3000 m yields thinner air and faster equilibrium descent than cold/high-pressure
     const double hotLow3k = measureParachuteDescentMs(3000.0, 318.15, 96000.0);
@@ -5864,4 +5875,419 @@ TEST_CASE("Pass 15: ComintReceiver zero-allocation scratch buffers preserve exac
     comint->step(5.5, own, sc, rng);
     CHECK(reportVal("comint_lband_contacts") == Catch::Approx(0.0));
     CHECK(reportVal("comint_link16_nets") == Catch::Approx(0.0));
+}
+
+// =============================================================================
+// Pass 16 Deep Simulation Realism & Hot-Path Performance Closures
+// =============================================================================
+
+TEST_CASE("Pass 16 Closure 1: ACES II Mode 1/2/3 ejection sequencing & actual rail thrust vector",
+          "[physics][pass16][ejection]") {
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+    const double latRad = 36.0 * kDeg;
+    const double lonRad = -120.0 * kDeg;
+    const double sl = std::sin(latRad), cl = std::cos(latRad), so = std::sin(lonRad), co = std::cos(lonRad);
+    const ms::damage::V3 north{-sl * co, -sl * so, cl};
+    const ms::damage::V3 east{-so, co, 0.0};
+    const ms::damage::V3 up{cl * co, cl * so, sl};
+    const ms::damage::V3 down = up * (-1.0);
+
+    auto makeRotation = [&](double bankDeg) {
+        const double b = bankDeg * kDeg;
+        const ms::damage::V3 bodyX = east;
+        const ms::damage::V3 bodyY = north * (-std::cos(b)) + down * std::sin(b);
+        const ms::damage::V3 bodyZ = north * (-std::sin(b)) + down * (-std::cos(b)) * (-1.0);
+        // Verify upright (bank=0): bodyX=East, bodyY=-North=South, bodyZ=Down -> right-handed (+X x +Y = +Z)
+        std::array<double, 9> R = {
+            bodyX.x, bodyY.x, bodyZ.x,
+            bodyX.y, bodyY.y, bodyZ.y,
+            bodyX.z, bodyY.z, bodyZ.z,
+        };
+        return R;
+    };
+
+    auto runEjection = [&](double altM, double speedMs, double bankDeg, double simDurationS,
+                           double& outChuteHalfW, double& outDescentMs, double& outSeatLatShiftM, bool& outSeatBurningAtEnd) {
+        session::DebrisField field;
+        Rng rng(16001);
+        sim::EnvironmentState env{};
+        session::PilotEjectionSpawn sp{};
+        sp.ownerVehicleId = 10u;
+        ms::rf::geodeticToEcef(latRad, lonRad, altM, sp.positionEcef);
+        sp.velocityEcef[0] = east.x * speedMs;
+        sp.velocityEcef[1] = east.y * speedMs;
+        sp.velocityEcef[2] = east.z * speedMs;
+        const auto R = makeRotation(bankDeg);
+        std::copy(R.begin(), R.end(), sp.rotationBodyToEcef);
+        field.spawnPilotEjection(sp, rng);
+
+        const double dt = 0.02;
+        const int steps = static_cast<int>(std::lround(simDurationS / dt));
+        for (int i = 0; i < steps; ++i) {
+            field.step(dt, nullptr, env, static_cast<double>(i) * dt);
+        }
+        std::vector<ipc::DebrisBodyWireV1> wire;
+        field.fillWire(wire);
+        outChuteHalfW = 0.0;
+        outDescentMs = 0.0;
+        outSeatLatShiftM = 0.0;
+        outSeatBurningAtEnd = false;
+        for (const auto& w : wire) {
+            const auto arch = static_cast<ipc::DebrisArchetypeV1>(w.archetype);
+            if (arch == ipc::DebrisArchetypeV1::EjectionParachute) {
+                outChuteHalfW = w.halfExtentsM[0];
+                outDescentMs = -(w.velocityEcef[0] * up.x + w.velocityEcef[1] * up.y + w.velocityEcef[2] * up.z);
+            } else if (arch == ipc::DebrisArchetypeV1::EjectionSeat) {
+                outSeatBurningAtEnd = (w.flags & ipc::kDebrisFlagBurning) != 0u;
+                const double dx = w.positionEcef[0] - sp.positionEcef[0];
+                const double dy = w.positionEcef[1] - sp.positionEcef[1];
+                const double dz = w.positionEcef[2] - sp.positionEcef[2];
+                outSeatLatShiftM = dx * north.x + dy * north.y + dz * north.z;
+            }
+        }
+    };
+
+    // 1. Mode 1 (< 250 KEAS, < 15,000 ft): main canopy opens rapidly after 0.32 s rocket burn -> fully inflated by t = 1.4 s
+    double m1HalfW = 0.0, m1Desc = 0.0, m1Lat = 0.0;
+    bool m1Burn = false;
+    runEjection(2000.0, 95.0, 0.0, 1.4, m1HalfW, m1Desc, m1Lat, m1Burn);
+    CHECK_FALSE(m1Burn); // 0.32 s rocket burn finished well before 1.4 s
+    CHECK(m1HalfW > 2.9); // Mode 1 immediate main canopy fully inflated
+
+    // 2. Mode 2 (>= 250 KEAS, < 15,000 ft): at t = 0.90 s still decelerating on hemisflo drogue (NOT prematurely inflated!),
+    //    then fully inflated & steady by t = 3.0 s.
+    double m2EarlyW = 0.0, m2EarlyDesc = 0.0, m2Lat = 0.0;
+    bool m2Burn = false;
+    runEjection(2000.0, 240.0, 0.0, 0.90, m2EarlyW, m2EarlyDesc, m2Lat, m2Burn);
+    CHECK(m2EarlyW < 1.0); // still on hemisflo drogue at 0.90 s
+    double m2LateW = 0.0, m2LateDesc = 0.0;
+    runEjection(2000.0, 240.0, 0.0, 3.0, m2LateW, m2LateDesc, m2Lat, m2Burn);
+    CHECK(m2LateW > 2.9);
+    CHECK(m2LateDesc >= 5.2);
+    CHECK(m2LateDesc <= 6.8);
+
+    // 3. Mode 3 (>= 4,572 m / 15,000 ft MSL): ejecting at 7,500 m stays on hemisflo drogue free-fall at t = 8 s (fast descent
+    //    > 25 m/s, canopy compact < 1.0 m), and automatically deploys main recovery canopy after crossing below 4,572 m!
+    double m3HighW = 0.0, m3HighDesc = 0.0, m3Lat = 0.0;
+    bool m3Burn = false;
+    runEjection(7500.0, 250.0, 0.0, 8.0, m3HighW, m3HighDesc, m3Lat, m3Burn);
+    CHECK(m3HighW < 1.0);    // still in Mode 3 drogue free-fall above 15,000 ft
+    CHECK(m3HighDesc > 20.0); // rapid stabilized descent out of hypoxic altitude
+    double m3LowW = 0.0, m3LowDesc = 0.0;
+    runEjection(5200.0, 200.0, 0.0, 28.0, m3LowW, m3LowDesc, m3Lat, m3Burn);
+    CHECK(m3LowW > 2.9);     // barostatic aneroid crossed below 4,572 m -> main canopy deployed!
+    CHECK(m3LowDesc >= 5.0);
+    CHECK(m3LowDesc <= 8.0);
+
+    // 4. Rocket fires along actual banked seat rail vector (banked 60 deg -> strong lateral component along North)
+    double b0W = 0.0, b0D = 0.0, latLevel = 0.0, latBanked = 0.0;
+    bool bBurn = false;
+    runEjection(2000.0, 120.0, 0.0, 0.35, b0W, b0D, latLevel, bBurn);
+    runEjection(2000.0, 120.0, 60.0, 0.35, b0W, b0D, latBanked, bBurn);
+    CHECK(std::abs(latBanked - latLevel) > 4.0);
+}
+
+TEST_CASE("Pass 16 Closure 2: Spencer (1971) / NOAA solar ephemeris & Equation of Time extremes",
+          "[physics][pass16][solar]") {
+    constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+    auto subsolarLatLonDeg = [&](double epochS, double& latDeg, double& lonDeg) {
+        double d[3] = {};
+        REQUIRE(ms::optical::sunDirectionEcef(epochS, d));
+        latDeg = std::asin(std::clamp(d[2], -1.0, 1.0)) * kRadToDeg;
+        lonDeg = std::atan2(d[1], d[0]) * kRadToDeg;
+    };
+
+    // 2025-11-03 12:00:00Z (doy 307): Equation of Time peak ~+16.3 min -> true Sun is ~4.1 deg WEST of Greenwich (-4.1 deg)
+    double novLat = 0.0, novLon = 0.0;
+    subsolarLatLonDeg(1762171200.0, novLat, novLon);
+    CHECK(novLon < -3.6);
+    CHECK(novLon > -4.5);
+
+    // 2025-02-11 12:00:00Z (doy 42): Equation of Time trough ~-14.2 min -> true Sun is ~3.55 deg EAST of Greenwich (+3.55 deg)
+    double febLat = 0.0, febLon = 0.0;
+    subsolarLatLonDeg(1739275200.0, febLat, febLon);
+    CHECK(febLon > 3.1);
+    CHECK(febLon < 4.0);
+
+    // 2025-06-21 12:00:00Z (Summer Solstice): solar declination ~+23.44 deg
+    double junLat = 0.0, junLon = 0.0;
+    subsolarLatLonDeg(1750507200.0, junLat, junLon);
+    CHECK(junLat == Catch::Approx(23.44).margin(0.25));
+
+    // 2025-12-21 12:00:00Z (Winter Solstice): solar declination ~-23.44 deg
+    double decLat = 0.0, decLon = 0.0;
+    subsolarLatLonDeg(1766318400.0, decLat, decLon);
+    CHECK(decLat == Catch::Approx(-23.44).margin(0.25));
+}
+
+TEST_CASE("Pass 16 Closure 3: Free-space radar sidelobe clutter guard & 4/3-Earth spherical multipath horizon",
+          "[physics][pass16][radar][multipath]") {
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+    const auto payloadsDir = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "payloads";
+    std::vector<std::string> cardErrs;
+    const auto n001 = ms::readCard(payloadsDir / "n001.json", cardErrs);
+    REQUIRE(n001 != nullptr);
+    const ms::radar::Spec spec = ms::radar::specOf(*n001);
+    REQUIRE(spec.ok);
+    REQUIRE(spec.sidelobeClutterDb > 3.0);
+
+    struct SimpleRadarScene final : public ms::radar::Scene {
+        bool groundFlag = true;
+        sim::VehicleState tgt{};
+        std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t cap) const override {
+            if (cap == 0) return 0;
+            ids[0] = 2u;
+            states[0] = &tgt;
+            return 1;
+        }
+        double sigma(std::uint32_t, double, double, double& fluct) const override {
+            fluct = 1.0;
+            return 5.0;
+        }
+        double pathLossDb(std::uint32_t, double) const override { return 0.0; }
+        bool hasGround() const noexcept override { return groundFlag; }
+        double surfaceHeightM(double, double) const noexcept override { return 0.0; }
+    };
+
+    // 1. Free-space (hasGround() == false) must NOT apply ground sidelobe clutter penalty to slow pursuit targets
+    session::World w(makeOpts("pass16-radar-clutter", 16003));
+    session::VehicleSpec ownSp;
+    ownSp.name = "own";
+    ownSp.type = "jsbsim:f16c";
+    ownSp.initial.latitudeDeg = 35.0;
+    ownSp.initial.longitudeDeg = -120.0;
+    ownSp.initial.altitudeMslM = 5000.0;
+    ownSp.initial.headingDeg = 90.0;
+    ownSp.initial.airspeedTrueMs = 250.0;
+    const auto ownId = w.createVehicle(ownSp);
+    REQUIRE(ownId != 0);
+    session::VehicleSpec tgtSp = ownSp;
+    tgtSp.name = "tgt";
+    tgtSp.initial.longitudeDeg = -120.0 + 20.0 / (111.195 * std::cos(35.0 * kDeg));
+    const auto tgtId = w.createVehicle(tgtSp);
+    REQUIRE(tgtId != 0);
+    const sim::VehicleState own = *w.vehicleState(ownId);
+    SimpleRadarScene scGround;
+    scGround.groundFlag = true;
+    scGround.tgt = *w.vehicleState(tgtId);
+    for (int i = 0; i < 3; ++i) scGround.tgt.velocityNedMs[i] = own.velocityNedMs[i]; // zero range rate -> in sidelobe band!
+    SimpleRadarScene scFree = scGround;
+    scFree.groundFlag = false;
+
+    auto measureMaxSnr = [&](ms::radar::Scene& sc) {
+        ms::radar::Radar r(spec, 16003);
+        ms::radar::Search s;
+        s.azimuthHalfWidthRad = 15.0 * kDeg;
+        s.bars = 1;
+        r.search(s, 0.0);
+        double bestSnr = -1e9;
+        for (double t = 0.05; t <= 15.0; t += 0.05) {
+            r.step(t, own, sc);
+            for (const auto& d : r.detections()) {
+                if (d.truth == 2u) bestSnr = std::max(bestSnr, d.snrDb);
+            }
+        }
+        return bestSnr;
+    };
+
+    const double snrGround = measureMaxSnr(scGround);
+    const double snrFree = measureMaxSnr(scFree);
+    REQUIRE(snrGround > -100.0);
+    REQUIRE(snrFree > -100.0);
+    CHECK(snrFree - snrGround == Catch::Approx(spec.sidelobeClutterDb).margin(0.3));
+}
+
+TEST_CASE("Pass 16 Closure 4: RTCA DO-228 dorsal GNSS antenna pattern, belly jammer shielding & inverted sky masking",
+          "[physics][pass16][pnt]") {
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+    // 1. Analytical RTCA DO-228 dorsal patch gain curve
+    CHECK(ms::pnt::dorsalGnssAntennaGainDbi(45.0 * kDeg) == Catch::Approx(0.0).margin(1e-6));
+    CHECK(ms::pnt::dorsalGnssAntennaGainDbi(0.0) == Catch::Approx(-4.0).margin(0.2));
+    CHECK(ms::pnt::dorsalGnssAntennaGainDbi(-30.0 * kDeg) == Catch::Approx(-15.0).margin(0.2));
+    CHECK(ms::pnt::dorsalGnssAntennaGainDbi(45.0 * kDeg) - ms::pnt::dorsalGnssAntennaGainDbi(-30.0 * kDeg) >= 14.0);
+
+    // 2. Analytical sky constellation shadowing under bank / inversion
+    CHECK(ms::pnt::dorsalGnssSkyLossDb(1.0) == Catch::Approx(0.0));   // wings level
+    CHECK(ms::pnt::dorsalGnssSkyLossDb(0.5) == Catch::Approx(0.0));   // 60 deg bank
+    CHECK(ms::pnt::dorsalGnssSkyLossDb(0.0) > 8.0);                   // 90 deg knife-edge
+    CHECK(ms::pnt::dorsalGnssSkyLossDb(-1.0) > 22.0);                 // inverted -> total zenith blockage
+
+    // 3. Live PntReceiver comparison: lower-altitude jammer (shielded by fuselage belly) vs overhead jammer (exposed to dorsal patch)
+    const auto payloadsDir = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "payloads";
+    std::vector<std::string> cardErrs;
+    const auto magr = ms::readCard(payloadsDir / "magr-2k.json", cardErrs);
+    REQUIRE(magr != nullptr);
+
+    const double lat = 35.0 * kDeg, lon = -120.0 * kDeg;
+    const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
+    const double east[3] = {-so, co, 0.0};
+    const double south[3] = {sl * co, sl * so, -cl};
+    const double down[3] = {-cl * co, -cl * so, -sl};
+
+    auto buildOwn = [&](bool inverted) {
+        sim::VehicleState s{};
+        s.latitudeRad = lat;
+        s.longitudeRad = lon;
+        s.altitudeMslM = 6000.0;
+        ms::rf::geodeticToEcef(lat, lon, s.altitudeMslM, s.positionEcef);
+        const double sgn = inverted ? -1.0 : 1.0;
+        for (int k = 0; k < 3; ++k) {
+            s.rotationBodyToEcef[3 * k + 0] = east[k];
+            s.rotationBodyToEcef[3 * k + 1] = south[k] * sgn;
+            s.rotationBodyToEcef[3 * k + 2] = down[k] * sgn;
+        }
+        return s;
+    };
+
+    struct PntScene final : public ms::Scene {
+        sim::EnvironmentState env{};
+        std::vector<ms::Emission> ems;
+        std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+        double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+        const sim::EnvironmentState& environment() const override { return env; }
+        const std::vector<ms::Emission>& emissions() const noexcept override { return ems; }
+        double pathLossDb(std::uint32_t, double) const noexcept override { return 100.0; }
+        std::uint32_t ownEntity() const noexcept override { return 1u; }
+    };
+
+    auto evalCn0 = [&](const sim::VehicleState& ownSt, double jammerAltM, bool addJammer, bool& lockedOut, bool& jammedOut) {
+        auto pnt = ms::pnt::makePntReceiver(*magr, 1);
+        PntScene sc;
+        sim::VehicleState jamSt = ownSt;
+        jamSt.altitudeMslM = jammerAltM;
+        ms::rf::geodeticToEcef(lat, lon + 0.05 * kDeg, jammerAltM, jamSt.positionEcef); // ~4.5 km East -> +/-53 deg elevation!
+        if (addJammer) {
+            ms::Emission e{};
+            e.entity = 2u;
+            e.state = &jamSt;
+            e.mode = ms::EmitterMode::Jammer;
+            e.deceptionMode = ms::EaDeceptionModeV1::Noise;
+            e.frequencyHz = 1.40e9;
+            e.bandwidthHz = 450.0e6;
+            e.powerW = 4500.0;
+            e.peakPowerW = 4500.0;
+            e.peakGainDbi = 14.0;
+            e.allRound = true;
+            sc.ems.push_back(e);
+        }
+        Rng rng(16004);
+        pnt->step(1.0, ownSt, sc, rng);
+        pnt->step(2.0, ownSt, sc, rng);
+        ms::PntSolution sol{};
+        REQUIRE(pnt->pntSolution(sol));
+        lockedOut = sol.gnssLocked;
+        jammedOut = sol.jammed;
+        std::vector<ms::PayloadValue> rep;
+        pnt->report(rep);
+        for (const auto& kv : rep) {
+            if (kv.name && std::string(kv.name) == "cn0") return kv.value;
+        }
+        return std::numeric_limits<double>::quiet_NaN();
+    };
+
+    bool lockBelow = false, jamBelow = false, lockAbove = false, jamAbove = false;
+    const sim::VehicleState levelOwn = buildOwn(false);
+    const double cn0Below = evalCn0(levelOwn, 100.0, true, lockBelow, jamBelow);     // ground jammer ~48 deg below belly
+    const double cn0Above = evalCn0(levelOwn, 12000.0, true, lockAbove, jamAbove);   // high-altitude jammer ~48 deg above dorsal
+    CHECK(cn0Below > cn0Above + 10.0); // Fuselage belly shields dorsal GNSS antenna by > 10 dB!
+
+    // Inverted flight with ZERO RF jammer loses GNSS constellation lock cleanly without false RF jamming flag
+    bool lockInv = true, jamInv = true;
+    const double cn0Inv = evalCn0(buildOwn(true), 6000.0, false, lockInv, jamInv);
+    CHECK(cn0Inv < 22.0);
+    CHECK_FALSE(lockInv);
+    CHECK_FALSE(jamInv);
+}
+
+TEST_CASE("Pass 16 Closure 5: Carrier MMG 2015 rudder-hull interaction & instantaneous-yaw WOD consistency",
+          "[physics][pass16][carrier]") {
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+    effects::CarrierFleet fleet;
+    CarrierSpec spec{};
+    spec.name = "CVN-78";
+    spec.latitudeRad = 36.0 * kDeg;
+    spec.longitudeRad = -123.0 * kDeg;
+    spec.headingRad = 0.0;
+    spec.speedMs = 14.0;
+    spec.seaState = 5;
+    spec.waveDirectionRad = 45.0 * kDeg; // quartering seas induce live wave-yaw oscillation
+    spec.seed = 16005;
+    const CarrierId cid = fleet.addCarrier(spec);
+    REQUIRE(cid != 0);
+
+    const double windFromDeg = 35.0;
+    const double windSpdMs = 12.0;
+    fleet.setEnvironment(windFromDeg, windSpdMs);
+    const double ambWindNed[3] = {
+        -windSpdMs * std::cos(windFromDeg * kDeg),
+        -windSpdMs * std::sin(windFromDeg * kDeg),
+        0.0,
+    };
+
+    // 1. Instantaneous-yaw WOD consistency in Sea State 5 quartering seas
+    for (int i = 0; i < 400; ++i) {
+        fleet.step(0.05);
+    }
+    CarrierState st{};
+    REQUIRE(fleet.carrierState(cid, st));
+    double wodNed[3] = {};
+    double headApi = 0.0, crossApi = 0.0;
+    REQUIRE(fleet.windOverDeck(cid, ambWindNed, wodNed, headApi, crossApi));
+    CHECK(st.windOverDeckHeadMs == Catch::Approx(headApi).margin(1e-9));
+    CHECK(st.windOverDeckCrossMs == Catch::Approx(crossApi).margin(1e-9));
+
+    // 2. MMG 2015 hard starboard turn: outward port heel (< 0), positive yaw rate, finite realistic tactical turning radius
+    REQUIRE(fleet.setCourseAndSpeed(cid, 90.0 * kDeg, 15.0));
+    double maxYawRate = 0.0;
+    double minTurnHeel = 0.0;
+    for (int i = 0; i < 1600; ++i) {
+        fleet.step(0.05);
+        CarrierState s{};
+        REQUIRE(fleet.carrierState(cid, s));
+        maxYawRate = std::max(maxYawRate, s.yawRateRadS);
+        minTurnHeel = std::min(minTurnHeel, s.turnHeelRad);
+    }
+    CHECK(maxYawRate > 0.012);
+    CHECK(maxYawRate < 0.040);
+    CHECK(minTurnHeel < -0.01); // outward port heel in starboard turn
+}
+
+TEST_CASE("Pass 16 Closure 6: Zero-allocation flat hash signal-level radar M-of-N deterministic parity",
+          "[physics][pass16][radar][signal]") {
+    const ms::radar::signal::Waveform wf = ms::radar::signal::mediumPrf(9.5e9, 0.05, 8, 3, 150.0, 0.05);
+    REQUIRE(wf.intervals.size() == 8u);
+    ms::radar::signal::Settings cfg;
+    cfg.rangeScaleM = 120000.0;
+    cfg.minRateMs = -900.0;
+    cfg.maxRateMs = 900.0;
+    cfg.coincidence = 1;
+    cfg.pfaInterval = 1e-5;
+    cfg.reportAmbiguities = false;
+
+    std::vector<ms::radar::signal::Echo> echoes;
+    ms::radar::signal::Echo e1;
+    e1.truth = 101u; e1.rangeM = 47250.0; e1.rangeRateMs = -312.0; e1.snr = 2500.0; e1.fluctuation = 0;
+    e1.monopulseAz = 0.02; e1.monopulseEl = -0.01;
+    ms::radar::signal::Echo e2;
+    e2.truth = 202u; e2.rangeM = 83600.0; e2.rangeRateMs = -148.0; e2.snr = 2000.0; e2.fluctuation = 0;
+    e2.monopulseAz = -0.03; e2.monopulseEl = 0.02;
+    echoes.push_back(e1);
+    echoes.push_back(e2);
+
+    ms::radar::signal::Stream s1(16006), s2(16006);
+    const auto h1 = ms::radar::signal::dwell(wf, echoes, cfg, s1);
+    const auto h2 = ms::radar::signal::dwell(wf, echoes, cfg, s2);
+    REQUIRE(h1.size() == h2.size());
+    REQUIRE(h1.size() >= 2u);
+    bool found101 = false, found202 = false;
+    for (std::size_t i = 0; i < h1.size(); ++i) {
+        CHECK(h1[i].truth == h2[i].truth);
+        CHECK(h1[i].rangeM == Catch::Approx(h2[i].rangeM).margin(1e-12));
+        CHECK(h1[i].rangeRateMs == Catch::Approx(h2[i].rangeRateMs).margin(1e-12));
+        CHECK(h1[i].snr == Catch::Approx(h2[i].snr).margin(1e-12));
+        if (h1[i].truth == 101u && std::abs(h1[i].rangeM - 47250.0) < 400.0 && std::abs(h1[i].rangeRateMs - (-312.0)) < 30.0) found101 = true;
+        if (h1[i].truth == 202u && std::abs(h1[i].rangeM - 83600.0) < 400.0 && std::abs(h1[i].rangeRateMs - (-148.0)) < 30.0) found202 = true;
+    }
+    CHECK(found101);
+    CHECK(found202);
 }

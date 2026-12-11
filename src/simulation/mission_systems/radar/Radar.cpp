@@ -699,7 +699,7 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
         if (search_.mode == Mode::VelocitySearch && (inSidelobeBand || rate > 0.0)) continue; // (high PRF: closing, clear of it)
         const double loss = scene.pathLossDb(ids[k], spec_.frequencyHz);
         double snr = baseSnrDb + 2.0 * gain + 10.0 * std::log10(invLambda2_4Pi * sigma) - 2.0 * loss;
-        if (inSidelobeBand && search_.mode != Mode::VelocitySearch) snr -= spec_.sidelobeClutterDb;
+        if (scene.hasGround() && inSidelobeBand && search_.mode != Mode::VelocitySearch) snr -= spec_.sidelobeClutterDb;
         const double s = std::pow(10.0, snr / 10.0);
         const double pd = dwellPd(snr, fluctuationOf(fluct), search_.mode, pfa);
         std::uniform_real_distribution<double> u(0.0, 1.0);
@@ -731,7 +731,7 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
             const bool inSidelobeBand = std::fabs(fe.rangeRateMs) < speed;
             if (search_.mode == Mode::VelocitySearch && (inSidelobeBand || fe.rangeRateMs > 0.0)) continue;
             double snr = fe.snrDb + stareBoostDb - jamDegradationDb;
-            if (inSidelobeBand && search_.mode != Mode::VelocitySearch) snr -= spec_.sidelobeClutterDb;
+            if (scene.hasGround() && inSidelobeBand && search_.mode != Mode::VelocitySearch) snr -= spec_.sidelobeClutterDb;
             const double s = std::pow(10.0, snr / 10.0);
             const double pd = dwellPd(snr, fluctuationOf(fe.fluctuation), search_.mode, pfa);
             std::uniform_real_distribution<double> u(0.0, 1.0);
@@ -789,24 +789,67 @@ void Radar::finish(double time, double az, double el, const sim::VehicleState& o
             bool multipath=false,valid=true;
             if(spec_.errors.reflectionCoefficient!=0 && det.truth && scene.hasGround())for(std::size_t i=0;i<count;++i)if(ids[i]==det.truth) {
                 const auto& target=*targets[i];const double ground=scene.surfaceHeightM(target.latitudeRad,target.longitudeRad);
-                if(!std::isfinite(ground))break;
-                // Ellipsoid height from ECEF and geodetic latitude, avoiding
-                // an MSL/ellipsoid subtraction in low-elevation multipath.
+                const double ownGround=scene.surfaceHeightM(own.latitudeRad,own.longitudeRad);
+                if(!std::isfinite(ground) || !std::isfinite(ownGround))break;
+                // Exact WGS-84 ellipsoid heights AGL for ownship and target (avoids flat-Earth zenith drift at range).
                 constexpr double a=6378137.,e2=6.69437999014e-3;
+                constexpr double kRe43=(4.0/3.0)*6371000.0; // Blake/Barton 4/3 effective Earth radius (m)
                 const double sl=std::sin(target.latitudeRad),cl=std::cos(target.latitudeRad);
                 const double tu[3]={cl*std::cos(target.longitudeRad),cl*std::sin(target.longitudeRad),sl};
-                const double n=a/std::sqrt(1-e2*sl*sl);
-                const double height=dot(target.positionEcef,tu)-n*(1-e2*sl*sl)-ground;
-                if(!(height>0))break;
-                std::array<double,3> direct{},image{},mixed{};double rd=0,ri=0;
-                double d[3],im[3];for(int k=0;k<3;++k){d[k]=target.positionEcef[k]-own.positionEcef[k];im[k]=d[k]-2*height*up[k];rd+=d[k]*d[k];ri+=im[k]*im[k];}
-                rd=std::sqrt(rd);ri=std::sqrt(ri);
-                if(!(rd>0&&ri>0))break;
-                for(std::size_t k=0;k<3;++k)for(std::size_t j=0;j<3;++j){direct[k]+=r[3*j+k]*d[j]/rd;image[k]+=r[3*j+k]*im[j]/ri;}
-                const double ownHeight=height-dot(d,up);
-                if(!(ownHeight>0))break;
-                const double difference=4*height*ownHeight/(ri+rd); // stable image/direct path difference
-                valid=MeasurementErrors::reflectedDirection(direct,image,difference,kLight/spec_.frequencyHz,spec_.errors.reflectionCoefficient,mixed);
+                const double nTgt=a/std::sqrt(1.0-e2*sl*sl);
+                const double h2=dot(target.positionEcef,tu)-nTgt*(1.0-e2*sl*sl)-ground;
+                const double so=std::sin(own.latitudeRad);
+                const double nOwn=a/std::sqrt(1.0-e2*so*so);
+                const double h1=dot(own.positionEcef,up)-nOwn*(1.0-e2*so*so)-ownGround;
+                if(!(h1>0.0 && h2>0.0))break;
+
+                double d[3],rd2=0.0;
+                for(int k=0;k<3;++k){d[k]=target.positionEcef[k]-own.positionEcef[k];rd2+=d[k]*d[k];}
+                const double rd=std::sqrt(rd2);
+                if(!(rd>1.0))break;
+                const double dUp=dot(d,up);
+                const double horiz[3]={d[0]-dUp*up[0],d[1]-dUp*up[1],d[2]-dUp*up[2]};
+                const double horizLen=std::sqrt(horiz[0]*horiz[0]+horiz[1]*horiz[1]+horiz[2]*horiz[2]);
+                if(!(horizLen>1.0))break;
+
+                // Great-circle ground distance G and 4/3-Earth radio-horizon specular occlusion test
+                const double gDist=std::sqrt(std::max(rd2-(h2-h1)*(h2-h1),1.0));
+                const double horizonDist=std::sqrt(2.0*kRe43*h1)+std::sqrt(2.0*kRe43*h2);
+                if(gDist>=horizonDist)break;
+
+                // Fishback / Blake (1986) exact spherical specular reflection ground distances (G1, G2)
+                const double p=std::sqrt(4.0/3.0*(kRe43*(h1+h2)+0.25*gDist*gDist));
+                const double sinArg=std::clamp((2.0*kRe43*gDist*(h2-h1))/std::max(p*p*p,1e-9),-1.0,1.0);
+                const double zeta=std::asin(sinArg);
+                const double g1=0.5*gDist-p*std::sin(zeta/3.0);
+                const double g2=gDist-g1;
+                if(!(g1>1e-3 && g2>1e-3))break;
+
+                // Curvature-reduced heights above the tangent plane at the specular reflection point
+                const double h1Eff=h1-(g1*g1)/(2.0*kRe43);
+                const double h2Eff=h2-(g2*g2)/(2.0*kRe43);
+                if(!(h1Eff>0.0 && h2Eff>0.0))break;
+
+                const double sinPsi=(h1Eff+h2Eff)/std::hypot(gDist,h1Eff+h2Eff);
+                if(!(sinPsi>1e-6))break;
+                // Blake / Barton spherical-Earth convex-surface divergence factor D in (0, 1]
+                const double divergenceD=1.0/std::sqrt(1.0+(2.0*g1*g2)/(kRe43*gDist*sinPsi));
+                const double effRefl=spec_.errors.reflectionCoefficient*divergenceD;
+                // Numerically stable spherical specular vs direct path-length difference
+                const double difference=(4.0*h1Eff*h2Eff)/(std::hypot(gDist,h1Eff+h2Eff)+std::hypot(gDist,h2Eff-h1Eff));
+
+                // Specular reflection point depression angle below ownship's local horizontal plane
+                const double thetaImg=std::atan2(h1+(g1*g1)/(2.0*kRe43),g1);
+                const double cImg=std::cos(thetaImg),sImg=std::sin(thetaImg);
+                const double imDirEcef[3]={cImg*horiz[0]/horizLen-sImg*up[0],
+                                           cImg*horiz[1]/horizLen-sImg*up[1],
+                                           cImg*horiz[2]/horizLen-sImg*up[2]};
+                std::array<double,3> direct{},image{},mixed{};
+                for(std::size_t k=0;k<3;++k)for(std::size_t j=0;j<3;++j){
+                    direct[k]+=r[3*j+k]*d[j]/rd;
+                    image[k]+=r[3*j+k]*imDirEcef[j];
+                }
+                valid=MeasurementErrors::reflectedDirection(direct,image,difference,kLight/spec_.frequencyHz,effRefl,mixed);
                 if(valid) {
                     det.azimuthRad+=std::remainder(std::atan2(mixed[1],mixed[0])-std::atan2(direct[1],direct[0]),2*kPi);
                     det.elevationRad+=std::atan2(-mixed[2],std::hypot(mixed[0],mixed[1]))-std::atan2(-direct[2],std::hypot(direct[0],direct[1]));

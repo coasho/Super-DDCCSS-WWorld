@@ -254,12 +254,24 @@ void CarrierFleet::stepEntryHydrodynamics(Entry& e, double dt, const EnvState& e
         const double maxDelta = kMaxRudderRateRadS * h;
         e.rudderAngleRad += std::clamp(cmdRudder - e.rudderAngleRad, -maxDelta, maxDelta);
 
-        // 3. Coupled Nomoto + Abkowitz hydrodynamic surge / sway / yaw ODEs
+        // 3. Coupled Yasukawa & Yoshimura (2015) MMG hydrodynamic surge / sway / yaw ODEs
         const double uEff = std::max(std::abs(e.surgeVelMs), 1.5);
-        // Rudder lift force scales with dynamic pressure over rudder area (~95 m^2 for CVN) + propwash
-        const double vFlowRudder = std::max(uEff, 4.5 * std::sqrt(std::max(e.shaftPowerFrac, 0.02)));
-        const double fRudderY = 0.5 * 1025.0 * 95.0 * 1.15 * vFlowRudder * vFlowRudder * std::sin(e.rudderAngleRad);
-        const double fRudderDrag = std::abs(fRudderY) * std::abs(std::sin(e.rudderAngleRad)) * 0.45;
+        // Rudder inflow speed (ambient + 208 MW quad-propeller slipstream) and stern sway/yaw flow straightening
+        const double vFlowRudder = std::sqrt(uEff * uEff + 135.0 * std::max(e.shaftPowerFrac, 0.02));
+        constexpr double kTR = 0.22;     // MMG steering resistance deduction factor
+        constexpr double kAH = 0.28;     // MMG rudder-to-hull lateral interaction factor
+        constexpr double kFAlpha = 2.64; // Fujii (MMG 2015 Eq. 11) lift-slope 6.13*Lambda/(Lambda+2.25) for twin rudders
+        const double xR = -0.48 * L;     // longitudinal rudder position aft of midship (m)
+        const double xH = -0.42 * L;     // longitudinal centre of induced hull lateral force (m)
+        const double betaR = std::atan2(e.swayVelMs + xR * e.yawRateRadS, vFlowRudder);
+        const double alphaR = e.rudderAngleRad + 0.45 * betaR; // flow-straightened effective rudder angle
+        const double fRudderNormal = 0.5 * 1025.0 * 95.0 * kFAlpha * vFlowRudder * vFlowRudder * std::sin(alphaR);
+        const double cosDelta = std::cos(e.rudderAngleRad);
+        const double sinDelta = std::sin(e.rudderAngleRad);
+        // MMG 2015 Eq. (5)-(7): X_R = -(1-t_R) F_N sin(delta), Y_R = -(1+a_H) F_N cos(delta), N_R = -(x_R + a_H x_H) F_N cos(delta)
+        const double fRudderDrag = (1.0 - kTR) * std::abs(fRudderNormal * sinDelta);
+        const double fRudderSwayY = -(1.0 + kAH) * fRudderNormal * cosDelta;
+        const double mYawRudder = -(xR + kAH * xH) * fRudderNormal * cosDelta; // positive rudder -> starboard (+yaw) turn
 
         // Hydrodynamic surge acceleration (including sway-yaw Coriolis +m*v*r)
         const double fHullX = -kHullDrag * e.surgeVelMs * std::abs(e.surgeVelMs);
@@ -268,13 +280,12 @@ void CarrierFleet::stepEntryHydrodynamics(Entry& e, double dt, const EnvState& e
         // Hydrodynamic lateral sway damping & yaw coupling (realistic drift angle ~6-9 deg in hard turn)
         const double yV = -0.5 * 1025.0 * (L * 11.5) * 0.32 * uEff; // linear lateral hull damping
         const double yVQuad = -0.5 * 1025.0 * (L * 11.5) * 0.85 * std::abs(e.swayVelMs);
-        const double fSwayY = (yV + yVQuad) * e.swayVelMs - mSurge * e.surgeVelMs * e.yawRateRadS - 0.35 * fRudderY + fAeroY;
+        const double fSwayY = (yV + yVQuad) * e.swayVelMs - mSurge * e.surgeVelMs * e.yawRateRadS + 0.30 * fRudderSwayY + fAeroY;
         const double vDot = fSwayY / mSway;
 
-        // Hydrodynamic yaw moment: rudder torque at stern (-0.46 L) minus hull yaw damping (tactical dia ~1,050 m)
-        const double nR = -0.5 * 1025.0 * (L * 11.5) * (0.28 * L * L) * uEff;
-        const double nV = -0.5 * 1025.0 * (L * 11.5) * (0.04 * L) * uEff;
-        const double mYawRudder = 0.46 * L * fRudderY; // positive rudder -> starboard (+yaw) turn
+        // Hydrodynamic yaw moment: MMG rudder + induced hull moment minus Clarke/MMG hull yaw damping (N'_r = -0.032 -> tactical dia ~1,050 m)
+        const double nR = -0.5 * 1025.0 * (L * 11.5) * (0.032 * L * L) * uEff;
+        const double nV = -0.5 * 1025.0 * (L * 11.5) * (0.015 * L) * uEff;
         const double rDot = (mYawRudder + nR * e.yawRateRadS + nV * e.swayVelMs) / iYaw;
 
         // 4. Outward turning heel + steady broadside wind heeling moment (2nd-order roll restoring oscillator)
@@ -470,8 +481,11 @@ void CarrierFleet::evaluateStateAt(Entry& e, double simTimeS, const EnvState& en
     const double wodN = ambN - st.velocityNedMs[0];
     const double wodE = ambE - st.velocityNedMs[1];
     // Axial headwind (+blowing from bow toward stern), crosswind (+from starboard toward port)
-    st.windOverDeckHeadMs = -(wodN * cH + wodE * sH);
-    st.windOverDeckCrossMs = -(-wodN * sH + wodE * cH);
+    // Projected onto instantaneous yawRad (including wave-yaw oscillation) to match CarrierFleet::windOverDeck().
+    const double cY = std::cos(st.yawRad);
+    const double sY = std::sin(st.yawRad);
+    st.windOverDeckHeadMs = -(wodN * cY + wodE * sY);
+    st.windOverDeckCrossMs = -(-wodN * sY + wodE * cY);
 }
 
 CarrierId CarrierFleet::addCarrier(const CarrierSpec& spec) {

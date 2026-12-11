@@ -637,12 +637,105 @@ static std::vector<Hit> dwellImpl(const Waveform& waveform, const std::vector<Ec
         if(stats){stats->cells+=cells;stats->peaks+=peaks.size();stats->hits+=hits.size();stats->processS+=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();}
         return hits;
     }
-    // the M of N: each detection unfolded to every range and range rate it may be, counted where intervals agree
+    // the M of N: each detection unfolded to every range and range rate it may be, counted where intervals agree.
+    // Contiguous open-addressed hash table eliminates per-node std::unordered_map heap churn in signal-level dwells
+    // while preserving bit-for-bit identical sorted candidates and deterministic output.
     struct Cell {
         std::uint32_t mask = 0;
         int best[32];
     };
-    std::unordered_map<std::int64_t, Cell> cellsAt;
+    struct FlatCellTable {
+        struct Slot { std::int64_t key = 0; Cell val{}; bool used = false; };
+        std::vector<Slot> slots;
+        std::size_t size = 0;
+        static std::size_t mixKey64(std::int64_t k) noexcept {
+            std::uint64_t x = static_cast<std::uint64_t>(k);
+            x ^= x >> 30u;
+            x *= 0xbf58476d1ce4e5b9ull;
+            x ^= x >> 27u;
+            x *= 0x94d049bb133111ebull;
+            x ^= x >> 31u;
+            return static_cast<std::size_t>(x);
+        }
+        explicit FlatCellTable(std::size_t cap = 256u) {
+            std::size_t p = 64u;
+            while (p < cap) p <<= 1u;
+            slots.resize(p);
+        }
+        void grow() {
+            std::vector<Slot> old = std::move(slots);
+            slots.assign(old.size() * 2u, Slot{});
+            const std::size_t mask = slots.size() - 1u;
+            for (const Slot& s : old) {
+                if (!s.used) continue;
+                std::size_t idx = mixKey64(s.key) & mask;
+                while (slots[idx].used) idx = (idx + 1u) & mask;
+                slots[idx] = s;
+            }
+        }
+        Cell& getOrInsert(std::int64_t k) {
+            if ((size + 1u) * 2u >= slots.size()) grow();
+            const std::size_t mask = slots.size() - 1u;
+            std::size_t idx = mixKey64(k) & mask;
+            while (slots[idx].used) {
+                if (slots[idx].key == k) return slots[idx].val;
+                idx = (idx + 1u) & mask;
+            }
+            slots[idx].key = k;
+            slots[idx].val = Cell{};
+            slots[idx].used = true;
+            ++size;
+            return slots[idx].val;
+        }
+        const Cell* find(std::int64_t k) const noexcept {
+            const std::size_t mask = slots.size() - 1u;
+            std::size_t idx = mixKey64(k) & mask;
+            while (slots[idx].used) {
+                if (slots[idx].key == k) return &slots[idx].val;
+                idx = (idx + 1u) & mask;
+            }
+            return nullptr;
+        }
+    };
+    struct FlatMaskTable {
+        struct Slot { std::int64_t key = 0; std::uint32_t maskVal = 0u; bool used = false; };
+        std::vector<Slot> slots;
+        std::size_t size = 0;
+        explicit FlatMaskTable(std::size_t cap = 256u) {
+            std::size_t p = 64u;
+            while (p < cap) p <<= 1u;
+            slots.resize(p);
+        }
+        void grow() {
+            std::vector<Slot> old = std::move(slots);
+            slots.assign(old.size() * 2u, Slot{});
+            const std::size_t mask = slots.size() - 1u;
+            for (const Slot& s : old) {
+                if (!s.used) continue;
+                std::size_t idx = FlatCellTable::mixKey64(s.key) & mask;
+                while (slots[idx].used) idx = (idx + 1u) & mask;
+                slots[idx] = s;
+            }
+        }
+        void orBits(std::int64_t k, std::uint32_t bits) {
+            if ((size + 1u) * 2u >= slots.size()) grow();
+            const std::size_t mask = slots.size() - 1u;
+            std::size_t idx = FlatCellTable::mixKey64(k) & mask;
+            while (slots[idx].used) {
+                if (slots[idx].key == k) {
+                    slots[idx].maskVal |= bits;
+                    return;
+                }
+                idx = (idx + 1u) & mask;
+            }
+            slots[idx].key = k;
+            slots[idx].maskVal = bits;
+            slots[idx].used = true;
+            ++size;
+        }
+    };
+
+    FlatCellTable cellsAt(std::max<std::size_t>(256u, peaks.size() * 8u));
     const double dv = waveform.rateResolutionMs, dr = waveform.gateM;
     auto key = [](std::int64_t rc, std::int64_t vc) { return (rc << 32) ^ (vc & 0xffffffffll); };
     for (std::size_t p = 0; p < peaks.size(); ++p) {
@@ -653,7 +746,7 @@ static std::vector<Hit> dwellImpl(const Waveform& waveform, const std::vector<Ec
             const double hi = std::floor((settings.maxRateMs - pk.rateMs) / iv.ambiguousRateMs);
             for (double l = lo; l <= hi; l += 1.0) {
                 const double v = pk.rateMs + l * iv.ambiguousRateMs;
-                Cell& c = cellsAt[key(std::llround(r / dr), std::llround(v / dv))];
+                Cell& c = cellsAt.getOrInsert(key(std::llround(r / dr), std::llround(v / dv)));
                 const std::uint32_t bit = 1u << pk.interval;
                 if (!(c.mask & bit) || peaks[static_cast<std::size_t>(c.best[pk.interval])].snr < pk.snr) c.best[pk.interval] = static_cast<int>(p);
                 c.mask |= bit;
@@ -672,18 +765,21 @@ static std::vector<Hit> dwellImpl(const Waveform& waveform, const std::vector<Ec
     // every cell within the tolerance of a detection may be where m of them agree (two, 2 tol apart, agree only at the
     // cell between them)
     // - each cell's intervals spread over the centres around it, and only a centre m of them reach looked at again
-    std::unordered_map<std::int64_t, std::uint32_t> reach;
-    reach.reserve(cellsAt.size() * static_cast<std::size_t>((2 * tol + 1) * (2 * tol + 1)));
-    for (const auto& kc : cellsAt) {
-        const std::int64_t rc = kc.first >> 32;
-        const std::int64_t vc = static_cast<std::int32_t>(kc.first & 0xffffffff);
+    const std::size_t spreadPerCell = static_cast<std::size_t>((2 * tol + 1) * (2 * tol + 1));
+    FlatMaskTable reach(std::max<std::size_t>(256u, cellsAt.size * spreadPerCell * 2u));
+    for (const auto& slot : cellsAt.slots) {
+        if (!slot.used) continue;
+        const std::int64_t rc = slot.key >> 32;
+        const std::int64_t vc = static_cast<std::int32_t>(slot.key & 0xffffffff);
         for (std::int64_t a = -tol; a <= tol; ++a)
-            for (std::int64_t b = -tol; b <= tol; ++b) reach[key(rc + a, vc + b)] |= kc.second.mask;
+            for (std::int64_t b = -tol; b <= tol; ++b) reach.orBits(key(rc + a, vc + b), slot.val.mask);
     }
     std::vector<std::int64_t> centres;
-    for (const auto& [k, mask] : reach)
-        if (__builtin_popcount(mask) >= waveform.m) centres.push_back(k);
+    centres.reserve(reach.size / 4u + 16u);
+    for (const auto& slot : reach.slots)
+        if (slot.used && __builtin_popcount(slot.maskVal) >= waveform.m) centres.push_back(slot.key);
     std::sort(centres.begin(), centres.end()); // (the same order every run)
+    candidates.reserve(centres.size());
     for (const std::int64_t k : centres) {
         const std::int64_t rc = k >> 32;
         const std::int64_t vc = static_cast<std::int32_t>(k & 0xffffffff);
@@ -691,11 +787,11 @@ static std::vector<Hit> dwellImpl(const Waveform& waveform, const std::vector<Ec
         for (int i = 0; i < n; ++i) cand.best[i] = -1;
         for (std::int64_t a = -tol; a <= tol; ++a)
             for (std::int64_t b = -tol; b <= tol; ++b) {
-                const auto it = cellsAt.find(key(rc + a, vc + b));
-                if (it == cellsAt.end()) continue;
+                const Cell* cellPtr = cellsAt.find(key(rc + a, vc + b));
+                if (!cellPtr) continue;
                 for (int i = 0; i < n; ++i)
-                    if (it->second.mask & (1u << i)) {
-                        const int p = it->second.best[i];
+                    if (cellPtr->mask & (1u << i)) {
+                        const int p = cellPtr->best[i];
                         if (cand.best[i] < 0 || peaks[static_cast<std::size_t>(cand.best[i])].snr < peaks[static_cast<std::size_t>(p)].snr) cand.best[i] = p;
                         cand.mask |= 1u << i;
                     }
@@ -733,7 +829,9 @@ static std::vector<Hit> dwellImpl(const Waveform& waveform, const std::vector<Ec
             if (c.best[i] >= 0) used[static_cast<std::size_t>(c.best[i])] = 1;
         Hit h;
         double weight = 0.0;
-        std::unordered_map<std::uint32_t, int> votes;
+        std::uint32_t voteIds[32] = {};
+        int voteCnt[32] = {};
+        int numVotes = 0;
         const double rc = static_cast<double>(c.rc) * dr, vc = static_cast<double>(c.vc) * dv;
         for (int i = 0; i < n; ++i) {
             if (c.best[i] < 0) continue;
@@ -747,7 +845,17 @@ static std::vector<Hit> dwellImpl(const Waveform& waveform, const std::vector<Ec
             weight += w;
             h.snr += pk.snr;
             ++h.intervals;
-            ++votes[pk.truth];
+            int foundIdx = -1;
+            for (int vi = 0; vi < numVotes; ++vi) {
+                if (voteIds[vi] == pk.truth) { foundIdx = vi; break; }
+            }
+            if (foundIdx >= 0) {
+                ++voteCnt[foundIdx];
+            } else if (numVotes < 32) {
+                voteIds[numVotes] = pk.truth;
+                voteCnt[numVotes] = 1;
+                ++numVotes;
+            }
         }
         h.rangeM /= weight, h.rangeRateMs /= weight, h.monopulseAz /= weight, h.monopulseEl /= weight;
         if(settings.reportAmbiguities) {
@@ -768,8 +876,12 @@ static std::vector<Hit> dwellImpl(const Waveform& waveform, const std::vector<Ec
             }
         }
         int most = 0;
-        for (const auto& [t, v] : votes)
-            if (v > most || (v == most && t < h.truth)) most = v, h.truth = t;
+        for (int vi = 0; vi < numVotes; ++vi) {
+            if (voteCnt[vi] > most || (voteCnt[vi] == most && voteIds[vi] < h.truth)) {
+                most = voteCnt[vi];
+                h.truth = voteIds[vi];
+            }
+        }
         hits.push_back(h);
     }
     if (stats) {

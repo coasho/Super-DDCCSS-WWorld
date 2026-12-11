@@ -13,8 +13,14 @@ constexpr double kDeg = kPi / 180.0;
 } // namespace
 
 vsg::dvec3 sunDirectionEcef(int dayOfYear, double utcHours) {
-    const double declination = 23.44 * kDeg * std::sin(2.0 * kPi * (284.0 + dayOfYear) / 365.0);
-    const double subsolarLon = (180.0 - 15.0 * utcHours) * kDeg; // sun over Greenwich at 12:00 UTC
+    // Spencer (1971) / NOAA solar declination & Equation of Time (matches OpticalSensor::sunDirectionEcef exactly).
+    const double gamma = (2.0 * kPi / 365.0) * (static_cast<double>(dayOfYear - 1) + (utcHours - 12.0) / 24.0);
+    const double declination = 0.006918 - 0.399912 * std::cos(gamma) + 0.070257 * std::sin(gamma)
+                               - 0.006758 * std::cos(2.0 * gamma) + 0.000907 * std::sin(2.0 * gamma)
+                               - 0.002697 * std::cos(3.0 * gamma) + 0.001480 * std::sin(3.0 * gamma);
+    const double eqTimeMin = 229.18 * (0.000075 + 0.001868 * std::cos(gamma) - 0.032077 * std::sin(gamma)
+                                       - 0.014615 * std::cos(2.0 * gamma) - 0.040849 * std::sin(2.0 * gamma));
+    const double subsolarLon = (180.0 - 15.0 * utcHours - 0.25 * eqTimeMin) * kDeg;
     return vsg::dvec3(std::cos(declination) * std::cos(subsolarLon), std::cos(declination) * std::sin(subsolarLon),
                       std::sin(declination));
 }

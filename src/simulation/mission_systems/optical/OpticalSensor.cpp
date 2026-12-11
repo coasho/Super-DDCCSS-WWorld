@@ -937,8 +937,14 @@ bool sunDirectionEcef(double utcEpochSeconds, double outDir[3]) noexcept {
                               : static_cast<int>(doyMar - 305);
     const double fracSec = utcEpochSeconds - secFloor;
     const double utcHours = (static_cast<double>(secOfDay) + fracSec) / 3600.0;
-    const double decl = 23.44 * kDeg * std::sin(2.0 * kPi * (284.0 + static_cast<double>(dayOfYear)) / 365.0);
-    const double subsolarLon = (180.0 - 15.0 * utcHours) * kDeg;
+    // Spencer (1971) / NOAA Global Monitoring Laboratory solar ephemeris with Equation of Time (+/-16.4 min = +/-4.1 deg).
+    const double gamma = (2.0 * kPi / 365.0) * (static_cast<double>(dayOfYear - 1) + (utcHours - 12.0) / 24.0);
+    const double decl = 0.006918 - 0.399912 * std::cos(gamma) + 0.070257 * std::sin(gamma)
+                        - 0.006758 * std::cos(2.0 * gamma) + 0.000907 * std::sin(2.0 * gamma)
+                        - 0.002697 * std::cos(3.0 * gamma) + 0.001480 * std::sin(3.0 * gamma);
+    const double eqTimeMin = 229.18 * (0.000075 + 0.001868 * std::cos(gamma) - 0.032077 * std::sin(gamma)
+                                       - 0.014615 * std::cos(2.0 * gamma) - 0.040849 * std::sin(2.0 * gamma));
+    const double subsolarLon = (180.0 - 15.0 * utcHours - 0.25 * eqTimeMin) * kDeg;
     outDir[0] = std::cos(decl) * std::cos(subsolarLon);
     outDir[1] = std::cos(decl) * std::sin(subsolarLon);
     outDir[2] = std::sin(decl);

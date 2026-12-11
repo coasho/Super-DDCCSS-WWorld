@@ -1372,6 +1372,61 @@ void DebrisField::spawnPilotEjection(const PilotEjectionSpawn& in, Rng& rng) {
     const V3 ejectUp = (dot(upBody, zenith) > -0.15) ? normalized(upBody * 0.80 + zenith * 0.20)
                                                      : normalized(upBody * 0.35 + zenith * 0.85);
 
+    // Full 5-layer U.S. Standard Atmosphere 1976 / ICAO Doc 7488 density/pressure/temperature helper
+    // (0-11 km troposphere -6.5 K/km, 11-20 km lower stratosphere isothermal, 20-32 km +1.0 K/km, 32-47 km +2.8 K/km).
+    auto isa5Layer = [](double altIn, double tSlIn, double pSlIn,
+                        double& rhoOut, double& pressRatioOut, double& ambKOut) noexcept {
+        constexpr double kR = 287.05287;
+        const double h = std::isfinite(altIn) ? std::clamp(altIn, -500.0, 47000.0) : 0.0;
+        const double dtOff = tSlIn - 288.15;
+        auto evalLayer = [&](double h0, double h1, double t0, double p0, double lapse, double& tEnd, double& pEnd) noexcept {
+            const double dh = std::max(0.0, h1 - h0);
+            if (std::abs(lapse) < 1e-9) {
+                tEnd = t0;
+                pEnd = p0 * std::exp(-kG * dh / (kR * std::max(t0, 150.0)));
+            } else {
+                tEnd = std::max(150.0, t0 + lapse * dh);
+                pEnd = p0 * std::pow(tEnd / std::max(t0, 150.0), -kG / (lapse * kR));
+            }
+        };
+        double tCur = std::max(180.0, tSlIn);
+        double pCur = pSlIn;
+        if (h <= 11000.0) {
+            evalLayer(0.0, h, tCur, pCur, -0.0065, tCur, pCur);
+        } else {
+            evalLayer(0.0, 11000.0, tCur, pCur, -0.0065, tCur, pCur);
+            if (h <= 20000.0) {
+                evalLayer(11000.0, h, tCur, pCur, 0.0, tCur, pCur);
+            } else {
+                evalLayer(11000.0, 20000.0, tCur, pCur, 0.0, tCur, pCur);
+                // Stratospheric inversion layers (20-32 km: +1.0 K/km; 32-47 km: +2.8 K/km)
+                const double t20 = std::max(180.0, 216.65 + dtOff * 0.25);
+                if (h <= 32000.0) {
+                    evalLayer(20000.0, h, t20, pCur, +0.0010, tCur, pCur);
+                } else {
+                    evalLayer(20000.0, 32000.0, t20, pCur, +0.0010, tCur, pCur);
+                    evalLayer(32000.0, h, tCur, pCur, +0.0028, tCur, pCur);
+                }
+            }
+        }
+        ambKOut = tCur;
+        pCur = std::max(pCur, 10.0);
+        pressRatioOut = pCur / 101325.0;
+        rhoOut = std::max(1e-4, pCur / (kR * std::max(tCur, 150.0)));
+    };
+
+    double initRho = 1.225, initPr = 1.0, initAmb = 288.15;
+    isa5Layer(altM, 288.15, 101325.0, initRho, initPr, initAmb);
+    const double initTas = length(parentVel);
+    const double initEas = initTas * std::sqrt(initRho / 1.225);
+    // MIL-S-9479 / ACES II (USAF T.O. 11A-1-63) mode selection:
+    //   Mode 1: EAS < 250 KEAS (128.6 m/s) AND alt < 15,000 ft (4,572 m MSL) -> immediate main recovery canopy
+    //   Mode 2: EAS >= 250 KEAS AND alt < 15,000 ft -> hemisflo drogue deceleration before main canopy
+    //   Mode 3: alt >= 15,000 ft (4,572 m MSL) -> drogue-stabilized free-fall until barostatic aneroid < 15,000 ft
+    constexpr double kMode2EasMs = 128.611; // 250 KEAS
+    constexpr double kMode3AltM = 4572.0;   // 15,000 ft MSL barostatic aneroid
+    const std::uint8_t acMode = (altM >= kMode3AltM) ? 3u : ((initEas >= kMode2EasMs) ? 2u : 1u);
+
     // 1. Jettisoned cockpit canopy (EjectionCanopy): blasts up and aft, tumbling clear.
     {
         auto& can = allocate(ipc::DebrisArchetypeV1::EjectionCanopy);
@@ -1393,13 +1448,15 @@ void DebrisField::spawnPilotEjection(const PilotEjectionSpawn& in, Rng& rng) {
         can.maxAgeS = 38.0;
     }
 
-    // 2. Rocket-propelled ejection seat (EjectionSeat): 0.65 s solid-rocket boost + white smoke trail.
+    // 2. Rocket-propelled ejection seat (EjectionSeat): CKU-5/A catapult + 0.32 s STAPAC sustaining rocket along ejectUp.
     {
         auto& seat = allocate(ipc::DebrisArchetypeV1::EjectionSeat);
         seat.ownerVehicleId = in.ownerVehicleId;
         seat.partTag = ipc::DebrisPartTagV1::Generic;
         store(seat.positionEcef, cockpitPos + ejectUp * 0.25);
         store(seat.velocityEcef, parentVel + ejectUp * 16.0);
+        store(seat.ejectThrustDirEcef, ejectUp);
+        seat.ejectionMode = acMode;
         mat3ToQuat(in.rotationBodyToEcef, seat.quatBodyToEcef);
         seat.omegaBodyRadS[0] = 0.3 * (rng.uniform() - 0.5);
         seat.omegaBodyRadS[1] = 1.4;
@@ -1410,30 +1467,33 @@ void DebrisField::spawnPilotEjection(const PilotEjectionSpawn& in, Rng& rng) {
         seat.halfExtentsM[1] = 0.34;
         seat.halfExtentsM[2] = 0.62;
         seat.burning = true;
-        seat.fuelRemainingKg = 2.6;
-        seat.burnRateKgS = 4.0; // 0.65 s rocket burn
+        seat.fuelRemainingKg = 1.45;
+        seat.burnRateKgS = 4.5; // ~0.32 s CKU-5/A + STAPAC rocket burn (~14.5 g, ~45 m/s delta-V)
         seat.temperatureK = 2250.0;
         seat.smokeIntensity = 0.95;
         seat.maxAgeS = 48.0;
     }
 
-    // 3. Pilot + drogue -> full inflated main parachute (EjectionParachute): steady ~5.5 m/s descent.
+    // 3. Pilot + ACES II Mode 1/2/3 recovery sequence (EjectionParachute).
     {
         auto& chute = allocate(ipc::DebrisArchetypeV1::EjectionParachute);
         chute.ownerVehicleId = in.ownerVehicleId;
         chute.partTag = ipc::DebrisPartTagV1::Generic;
         store(chute.positionEcef, cockpitPos + ejectUp * 0.45);
-        store(chute.velocityEcef, parentVel + ejectUp * 17.0);
+        store(chute.velocityEcef, parentVel + ejectUp * 16.5);
+        store(chute.ejectThrustDirEcef, ejectUp);
+        chute.ejectionMode = acMode;
+        chute.mainDeployAgeS = -1.0;
         surfaceFrameQuat(fwdBody, zenith, chute.quatBodyToEcef);
         chute.massKg = 92.0;
-        chute.areaM2 = 28.0; // inflated parachute canopy area
+        chute.areaM2 = 28.0; // inflated main recovery canopy area
         chute.halfExtentsM[0] = 0.45;
         chute.halfExtentsM[1] = 0.45;
         chute.halfExtentsM[2] = 0.85;
         chute.burning = false;
         chute.temperatureK = 305.0;
         chute.smokeIntensity = 0.0;
-        chute.maxAgeS = 180.0;
+        chute.maxAgeS = (acMode == 3u) ? 420.0 : 180.0;
     }
 }
 
@@ -1875,32 +1935,52 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
     const double windNorth = -windSpd * std::cos(windDirRad);
     const double windEast = -windSpd * std::sin(windDirRad);
 
-    // Non-standard ICAO ISA atmosphere (troposphere + isothermal stratosphere) anchored to live env sea-level T/P.
+    // Full 5-layer U.S. Standard Atmosphere 1976 / ICAO Doc 7488 anchored to live env sea-level T/P:
+    //   0-11 km troposphere (-6.5 K/km), 11-20 km lower stratosphere (isothermal),
+    //   20-32 km mid-stratosphere (+1.0 K/km), 32-47 km upper stratosphere (+2.8 K/km).
     const double tSl = (std::isfinite(env.temperatureSeaLevelK) && env.temperatureSeaLevelK > 180.0 && env.temperatureSeaLevelK < 340.0)
                            ? env.temperatureSeaLevelK
                            : 288.15;
     const double pSl = (std::isfinite(env.pressureSeaLevelPa) && env.pressureSeaLevelPa > 50000.0 && env.pressureSeaLevelPa < 120000.0)
                            ? env.pressureSeaLevelPa
                            : 101325.0;
-    const bool stdAtmo = (tSl == 288.15 && pSl == 101325.0);
-    auto atmoAt = [tSl, pSl, stdAtmo](double altM, double& rhoOut, double& pressRatioOut, double& ambKOut) noexcept {
-        const double hClamped = std::isfinite(altM) ? std::clamp(altM, -500.0, 45000.0) : 0.0;
+    const double dtSlOff = tSl - 288.15;
+    auto atmoAt = [tSl, pSl, dtSlOff](double altM, double& rhoOut, double& pressRatioOut, double& ambKOut) noexcept {
         constexpr double kR = 287.05287;
-        constexpr double kL = 0.0065;
-        constexpr double kExp = kG / (kL * kR);
-        if (hClamped < 11000.0) {
-            ambKOut = std::max(180.0, tSl - kL * hClamped);
-            const double p = pSl * std::pow(ambKOut / tSl, kExp);
-            pressRatioOut = p / 101325.0;
-            rhoOut = stdAtmo ? ms::damage::standardDensity(hClamped) : (p / (kR * ambKOut));
+        const double hClamped = std::isfinite(altM) ? std::clamp(altM, -500.0, 47000.0) : 0.0;
+        auto evalLayer = [](double h0, double h1, double t0, double p0, double lapse, double& tEnd, double& pEnd) noexcept {
+            const double dh = std::max(0.0, h1 - h0);
+            if (std::abs(lapse) < 1e-9) {
+                tEnd = t0;
+                pEnd = p0 * std::exp(-kG * dh / (kR * std::max(t0, 150.0)));
+            } else {
+                tEnd = std::max(150.0, t0 + lapse * dh);
+                pEnd = p0 * std::pow(tEnd / std::max(t0, 150.0), -kG / (lapse * kR));
+            }
+        };
+        double tCur = std::max(180.0, tSl);
+        double pCur = pSl;
+        if (hClamped <= 11000.0) {
+            evalLayer(0.0, hClamped, tCur, pCur, -0.0065, tCur, pCur);
         } else {
-            const double tTrop = std::max(180.0, tSl - kL * 11000.0);
-            ambKOut = tTrop;
-            const double pTrop = pSl * std::pow(tTrop / tSl, kExp);
-            const double p = pTrop * std::exp(-kG * (hClamped - 11000.0) / (kR * tTrop));
-            pressRatioOut = p / 101325.0;
-            rhoOut = stdAtmo ? ms::damage::standardDensity(hClamped) : std::max(1e-4, p / (kR * tTrop));
+            evalLayer(0.0, 11000.0, tCur, pCur, -0.0065, tCur, pCur);
+            if (hClamped <= 20000.0) {
+                evalLayer(11000.0, hClamped, tCur, pCur, 0.0, tCur, pCur);
+            } else {
+                evalLayer(11000.0, 20000.0, tCur, pCur, 0.0, tCur, pCur);
+                const double t20 = std::max(180.0, 216.65 + dtSlOff * 0.25);
+                if (hClamped <= 32000.0) {
+                    evalLayer(20000.0, hClamped, t20, pCur, +0.0010, tCur, pCur);
+                } else {
+                    evalLayer(20000.0, 32000.0, t20, pCur, +0.0010, tCur, pCur);
+                    evalLayer(32000.0, hClamped, tCur, pCur, +0.0028, tCur, pCur);
+                }
+            }
         }
+        ambKOut = tCur;
+        pCur = std::max(pCur, 10.0);
+        pressRatioOut = pCur / 101325.0;
+        rhoOut = std::max(1e-4, pCur / (kR * std::max(tCur, 150.0)));
     };
 
     // 1. Apply aerodynamic drag, pitch-tumbling torques & water-surface drag to Jolt rigid bodies BEFORE Jolt step.
@@ -2053,55 +2133,79 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
             const double gh = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
 
             if (isEjectionArchetype(b.archetype)) {
+                constexpr double kRocketBurnS = 0.32;
+                constexpr double kMode2EasMs = 128.611; // 250 KEAS (MIL-S-9479 / ACES II)
+                constexpr double kMode3AltM = 4572.0;   // 15,000 ft MSL barostatic aneroid
+                const V3 thrustRaw = v3(b.ejectThrustDirEcef);
+                const V3 thrustDir = (length(thrustRaw) > 0.5) ? normalized(thrustRaw) : up;
+
                 if (b.archetype == ipc::DebrisArchetypeV1::EjectionParachute) {
-                    // Pilot + drogue -> inflated main parachute (~5.5 m/s steady descent + gentle pendulum sway).
+                    // Authentic MIL-S-9479 / ACES II Mode 1/2/3 recovery sequencing:
+                    //   Rocket boost (0..0.32 s along eject rail) -> Mode 1 immediate main canopy,
+                    //   Mode 2 hemisflo drogue deceleration -> main canopy,
+                    //   Mode 3 high-altitude drogue stabilization until barostatic aneroid < 4,572 m MSL -> main canopy.
                     if (b.grounded) {
                         pos += up * (gh + 1.05 - h);
                         store(b.positionEcef, pos);
                         store(b.velocityEcef, {0.0, 0.0, 0.0});
                         continue;
                     }
+                    double pRho = 1.225, pPr = 1.0, pAmb = 288.15;
+                    atmoAt(h, pRho, pPr, pAmb);
                     const double vVert = dot(vel, up);
                     V3 vHoriz = vel - up * vVert;
-                    if (b.ageS < 0.65) {
-                        // Catapult / rocket seat climb phase: pilot stays strapped in seat and clears the fireball cleanly.
-                        V3 acc = up * (135.0 - kG);
-                        const V3 vRelH = vHoriz - windEcef;
-                        const double spdH = length(vRelH);
-                        if (spdH > 1.0) acc += vRelH * (-0.012 * spdH);
+                    const V3 vRel = vel - windEcef;
+                    const double spdRel = length(vRel);
+                    const double eas = spdRel * std::sqrt(pRho / 1.225);
+
+                    if (b.ageS < kRocketBurnS) {
+                        // Catapult / STAPAC rocket boost along actual seat rail vector (~14.5 g).
+                        V3 acc = thrustDir * 145.0 - up * kG;
+                        if (spdRel > 1.0) acc += vRel * (-0.5 * pRho * 0.90 * spdRel / std::max(b.massKg, 20.0));
                         vel += acc * dt;
                         b.halfExtentsM[0] = 0.45;
                         b.halfExtentsM[1] = 0.45;
                         b.halfExtentsM[2] = 0.85;
-                    } else if (b.ageS < 1.50) {
-                        // Drogue deceleration & main canopy inflation (terminal rate scales as sqrt(rho_0 / rho(h))).
-                        const double f = std::clamp((b.ageS - 0.65) / 0.85, 0.0, 1.0);
-                        vHoriz = windEcef + (vHoriz - windEcef) * std::exp(-2.8 * dt);
-                        double pRho = 1.225, pPr = 1.0, pAmb = 288.15;
-                        atmoAt(h, pRho, pPr, pAmb);
-                        const double targetVert = std::clamp(-5.5 * std::sqrt(1.225 / std::max(pRho, 0.08)), -18.0, -4.5);
-                        const double newVert = vVert + (targetVert - vVert) * std::min(1.0, (1.5 + 3.0 * f) * dt);
-                        vel = vHoriz + up * newVert;
-                        b.halfExtentsM[0] = 0.45 + 2.65 * f;
-                        b.halfExtentsM[1] = 0.45 + 2.65 * f;
-                        b.halfExtentsM[2] = 0.85 + 3.35 * f;
                     } else {
-                        // Full inflated main parachute: aerodynamic equilibrium v_t(h) = 5.5 * sqrt(rho_0 / rho(h))
-                        // (matches ACES II / Martin-Baker sea-level equivalent rate of descent + altitude thinning).
-                        vHoriz = windEcef + (vHoriz - windEcef) * std::exp(-2.4 * dt);
-                        double pRho = 1.225, pPr = 1.0, pAmb = 288.15;
-                        atmoAt(h, pRho, pPr, pAmb);
-                        const double targetVert = std::clamp(-5.5 * std::sqrt(1.225 / std::max(pRho, 0.08)), -18.0, -4.5);
-                        const double newVert = vVert + (targetVert - vVert) * std::min(1.0, 4.5 * dt);
-                        vel = vHoriz + up * newVert;
-                        b.halfExtentsM[0] = 3.10;
-                        b.halfExtentsM[1] = 3.10;
-                        b.halfExtentsM[2] = 4.20;
+                        // Evaluate ACES II Mode 1/2/3 main recovery canopy deployment trigger
+                        if (b.mainDeployAgeS < 0.0) {
+                            const bool triggerMain =
+                                (b.ejectionMode <= 1u) ||
+                                (b.ejectionMode == 2u && b.ageS >= 1.10 && (eas < kMode2EasMs || b.ageS >= 1.45)) ||
+                                (b.ejectionMode >= 3u && h < kMode3AltM && b.ageS >= 1.10);
+                            if (triggerMain) {
+                                b.mainDeployAgeS = 0.0;
+                            }
+                        }
+
+                        if (b.mainDeployAgeS < 0.0) {
+                            // Mode 2 / Mode 3 hemisflo drogue stabilization & deceleration (C_D*S = 1.45 m^2 -> ~34-55 m/s EAS free-fall)
+                            constexpr double kDrogueCdsM2 = 1.45;
+                            V3 acc = up * (-kG);
+                            if (spdRel > 0.5) {
+                                acc += vRel * (-0.5 * pRho * kDrogueCdsM2 * spdRel / std::max(b.massKg, 20.0));
+                            }
+                            vel += acc * dt;
+                            b.halfExtentsM[0] = 0.75;
+                            b.halfExtentsM[1] = 0.75;
+                            b.halfExtentsM[2] = 1.35;
+                        } else {
+                            // Main recovery canopy inflation (0.85 s) -> steady altitude-scaled equilibrium descent
+                            b.mainDeployAgeS += dt;
+                            const double f = std::clamp(b.mainDeployAgeS / 0.85, 0.0, 1.0);
+                            vHoriz = windEcef + (vHoriz - windEcef) * std::exp(-(2.4 + 0.6 * f) * dt);
+                            const double targetVert = std::clamp(-5.5 * std::sqrt(1.225 / std::max(pRho, 0.08)), -18.0, -4.5);
+                            const double rateGain = (f < 1.0) ? (2.0 + 3.2 * f) : 4.5;
+                            const double newVert = vVert + (targetVert - vVert) * std::min(1.0, rateGain * dt);
+                            vel = vHoriz + up * newVert;
+                            b.halfExtentsM[0] = 0.75 + 2.35 * f;
+                            b.halfExtentsM[1] = 0.75 + 2.35 * f;
+                            b.halfExtentsM[2] = 1.35 + 2.85 * f;
+                        }
                     }
                     pos += vel * dt;
-                    // Upright canopy orientation aligned with zenith + gentle sinusoidal pendulum sway.
                     const double swayPhase = 1.65 * b.ageS + static_cast<double>(b.id) * 0.7;
-                    const double swayAmp = (b.ageS >= 1.50) ? (0.12 * std::exp(-0.025 * (b.ageS - 1.50))) : 0.04;
+                    const double swayAmp = (b.mainDeployAgeS >= 0.85) ? (0.12 * std::exp(-0.025 * (b.mainDeployAgeS - 0.85))) : 0.04;
                     const V3 swayUp = normalized(up + east * (swayAmp * std::sin(swayPhase)) +
                                                  north * (0.55 * swayAmp * std::cos(swayPhase * 0.83)));
                     const V3 fwdRef = length(vHoriz) > 0.5 ? normalized(vHoriz) : north;
@@ -2119,7 +2223,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
                     continue;
                 }
                 if (b.archetype == ipc::DebrisArchetypeV1::EjectionSeat) {
-                    // Rocket ejection seat: 0.65 s rocket burn + white smoke trail, then ballistic descent to terrain.
+                    // Rocket ejection seat: 0.32 s CKU-5/A + STAPAC rocket burn along actual seat rail vector, then ballistic descent.
                     if (b.grounded) {
                         pos += up * (gh + 0.45 - h);
                         b.burning = false;
@@ -2129,8 +2233,8 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
                         continue;
                     }
                     V3 acc = up * (-kG);
-                    if (b.ageS < 0.65 && b.burning) {
-                        acc += up * 120.0;
+                    if (b.ageS < kRocketBurnS && b.burning) {
+                        acc += thrustDir * 140.0;
                         b.smokeIntensity = 0.95;
                         b.temperatureK = 2250.0;
                     } else {

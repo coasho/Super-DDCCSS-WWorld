@@ -45,6 +45,10 @@ struct DebrisBody {
     double secondaryDamageEnergyJ = 0.0; ///< HC-55 cumulative secondary blast/fragment energy absorbed (J)
     std::uint32_t secondaryHits = 0;     ///< HC-55 cumulative secondary warhead fragment strikes
     std::uint32_t joltBodyId = 0xFFFFFFFFu;
+    /// Internal ACES II / MIL-S-9479 ejection seat rail/STAPAC thrust unit vector in ECEF and mode state (non-wire).
+    double ejectThrustDirEcef[3] = {0.0, 0.0, 0.0};
+    double mainDeployAgeS = -1.0;        ///< >= 0 once main recovery parachute deployment begins
+    std::uint8_t ejectionMode = 0;       ///< 1: <250 KEAS & <15k ft; 2: >=250 KEAS & <15k ft; 3: >=15k ft MSL
     bool burning = false;
     bool grounded = false;
     bool inWater = false;

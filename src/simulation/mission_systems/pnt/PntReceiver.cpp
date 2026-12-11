@@ -61,7 +61,32 @@ public:
             return;
         }
 
-        // Military SAASM GPS (magr-2k): evaluate live RF jammer density across L1 and L2
+        // Military SAASM GPS (magr-2k): evaluate live RF jammer density across L1 and L2 using
+        // RTCA DO-228 dorsal patch antenna elevation roll-off + airframe belly shielding, plus
+        // dorsal sky-view shadowing under steep bank / inverted flight.
+        const double antUp[3] = {
+            -own.rotationBodyToEcef[2],
+            -own.rotationBodyToEcef[5],
+            -own.rotationBodyToEcef[8],
+        };
+        const double antLen = std::sqrt(antUp[0] * antUp[0] + antUp[1] * antUp[1] + antUp[2] * antUp[2]);
+        const double cl = std::cos(own.latitudeRad), sl = std::sin(own.latitudeRad);
+        const double earthUp[3] = {cl * std::cos(own.longitudeRad), cl * std::sin(own.longitudeRad), sl};
+        const bool isDefaultUnsetAttitude =
+            (own.eulerRad[0] == 0.0 && own.eulerRad[1] == 0.0 && own.eulerRad[2] == 0.0 &&
+             own.rotationBodyToEcef[0] == 1.0 && own.rotationBodyToEcef[4] == 1.0 &&
+             own.rotationBodyToEcef[8] == 1.0 && own.rotationBodyToEcef[1] == 0.0 &&
+             own.rotationBodyToEcef[2] == 0.0 && own.rotationBodyToEcef[5] == 0.0);
+        double aUp[3] = {earthUp[0], earthUp[1], earthUp[2]};
+        if (antLen > 1e-6 && !isDefaultUnsetAttitude) {
+            aUp[0] = antUp[0] / antLen;
+            aUp[1] = antUp[1] / antLen;
+            aUp[2] = antUp[2] / antLen;
+        }
+        const double cosZenith = std::clamp(aUp[0] * earthUp[0] + aUp[1] * earthUp[1] + aUp[2] * earthUp[2], -1.0, 1.0);
+        const double skyLossDb = dorsalGnssSkyLossDb(cosZenith);
+        const double effCarrierDbw = carrierDbw_ - skyLossDb;
+
         double j0L1 = 0.0;
         double j0L2 = 0.0;
         for (const Emission& e : scene.emissions()) {
@@ -72,7 +97,12 @@ public:
             const double ov2 = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, kGpsL2Hz, kGpsBwHz);
             if (ov1 <= 0.0 && ov2 <= 0.0) continue;
             const double txGain = e.gainTowardsDbi(own.positionEcef);
-            const double rxGain = 0.0; // Hemispherical zenith GPS antenna gain
+            const double dx = e.state->positionEcef[0] - own.positionEcef[0];
+            const double dy = e.state->positionEcef[1] - own.positionEcef[1];
+            const double dz = e.state->positionEcef[2] - own.positionEcef[2];
+            const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const double sinEl = (dist > 1e-3) ? std::clamp((dx * aUp[0] + dy * aUp[1] + dz * aUp[2]) / dist, -1.0, 1.0) : 0.0;
+            const double rxGain = dorsalGnssAntennaGainDbi(std::asin(sinEl));
             if (ov1 > 0.0) {
                 const double loss1 = scene.pathLossDb(e.entity, kGpsL1Hz);
                 j0L1 += ea::receivedJammerDensityWHz(e.powerW, txGain, rxGain, loss1, e.bandwidthHz, ov1);
@@ -84,13 +114,14 @@ public:
         }
         // Dual-frequency SAASM tracks the cleaner of L1 or L2
         const double bestJ0 = std::min(j0L1, j0L2);
-        cn0DbHz_ = effectiveGnssCn0DbHz(carrierDbw_, noiseFigureDb_, bestJ0, antiJamDb_);
-        const double carrierW = std::pow(10.0, carrierDbw_ / 10.0);
+        cn0DbHz_ = effectiveGnssCn0DbHz(effCarrierDbw, noiseFigureDb_, bestJ0, antiJamDb_);
+        const double carrierW = std::pow(10.0, effCarrierDbw / 10.0);
         jToSDb_ = (bestJ0 > 0.0) ? (10.0 * std::log10(bestJ0 * kGpsBwHz / std::max(carrierW, 1e-30)))
                                  : -std::numeric_limits<double>::infinity();
 
         if (cn0DbHz_ < lockThresholdDbHz_) {
-            jammed_ = true;
+            const double noJamCn0 = effectiveGnssCn0DbHz(effCarrierDbw, noiseFigureDb_, 0.0, antiJamDb_);
+            jammed_ = (bestJ0 > 0.0 && noJamCn0 >= lockThresholdDbHz_);
             gnssLocked_ = false;
             deniedS_ += dt;
             // Free-inertial coasting under GNSS denial follows Groves' 84.4-min Schuler horizontal
@@ -199,6 +230,45 @@ double insHorizontalErrorM(double elapsedS, double driftRateMs, double initialEr
     const double t = std::max(0.0, elapsedS);
     const double schuler = 0.35 * driftRateMs * (kSchulerPeriodS / (2.0 * kPi)) * std::fabs(std::sin(2.0 * kPi * t / kSchulerPeriodS));
     return std::max(0.0, initialErrorM) + driftRateMs * t + schuler;
+}
+
+double dorsalGnssAntennaGainDbi(double elevationAboveWingRad) noexcept {
+    // RTCA DO-228 / Kaplan & Hegarty airborne dorsal hemispherical patch antenna pattern:
+    //   el >= +20 deg : 0.0 dBi (zenith hemisphere)
+    //   +5 .. +20 deg : -2.5 .. 0.0 dBi
+    //    0 .. +5  deg : -4.0 .. -2.5 dBi (horizon roll-off)
+    //  -20 ..  0  deg : -15.0 .. -4.0 dBi (wing/fuselage edge diffraction)
+    //   el <= -20 deg : -15.0 dBi (metallic fuselage belly shielding)
+    const double elDeg = elevationAboveWingRad * (180.0 / kPi);
+    if (elDeg >= 20.0) return 0.0;
+    if (elDeg >= 5.0) {
+        const double t = (elDeg - 5.0) / 15.0;
+        return -2.5 + 2.5 * t * t * (3.0 - 2.0 * t);
+    }
+    if (elDeg >= 0.0) {
+        const double t = elDeg / 5.0;
+        return -4.0 + 1.5 * t;
+    }
+    if (elDeg >= -20.0) {
+        const double t = (elDeg + 20.0) / 20.0;
+        return -15.0 + 11.0 * t * t * (3.0 - 2.0 * t);
+    }
+    return -15.0;
+}
+
+double dorsalGnssSkyLossDb(double cosAntennaToEarthZenith) noexcept {
+    // Upper-hemisphere constellation visibility for a dorsal patch antenna:
+    //   bank <= 60 deg (cos >= 0.50) : full constellation (0 dB loss)
+    //   60 .. 95 deg (0.50 -> -0.087): progressive satellite masking & PDOP degradation (0 -> 14 dB)
+    //   inverted (cos < -0.087)      : fuselage blocks upper sky hemisphere (14 -> 26 dB -> INS coasting)
+    const double c = std::clamp(cosAntennaToEarthZenith, -1.0, 1.0);
+    if (c >= 0.50) return 0.0;
+    if (c >= -0.087) {
+        const double u = (0.50 - c) / 0.587;
+        return 14.0 * u * u;
+    }
+    const double u = std::clamp((-0.087 - c) / 0.413, 0.0, 1.0);
+    return 14.0 + 12.0 * u * (2.0 - u);
 }
 
 std::unique_ptr<Model> makePntReceiver(const Card& card, std::uint16_t count) {

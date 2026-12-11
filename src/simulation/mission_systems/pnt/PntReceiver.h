@@ -21,6 +21,15 @@ double effectiveGnssCn0DbHz(double carrierPowerDbw, double noiseFigureDb,
 /// combining Schuler oscillation and navigation-grade drift rate `driftRateMs`.
 double insHorizontalErrorM(double elapsedS, double driftRateMs, double initialErrorM = 15.0) noexcept;
 
+/// RTCA DO-228 airborne dorsal hemispherical GNSS patch antenna gain (dBi) vs elevation angle
+/// above the aircraft dorsal wing plane (rad): zenith 0 dBi, horizon -4 dBi, belly-shielded -15 dBi.
+double dorsalGnssAntennaGainDbi(double elevationAboveWingRad) noexcept;
+
+/// Airborne dorsal GNSS constellation sky-shadowing attenuation (dB) as a function of
+/// cos(angle between dorsal antenna zenith and local Earth zenith): 0 dB <= 60 deg bank,
+/// severe loss (>20 dB) when inverted (dorsal patch faces Earth).
+double dorsalGnssSkyLossDb(double cosAntennaToEarthZenith) noexcept;
+
 /// Construct a PNT model (`an-asn-109`, `magr-2k`).
 std::unique_ptr<Model> makePntReceiver(const Card& card, std::uint16_t count);
 
