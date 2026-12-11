@@ -2414,16 +2414,28 @@ const VehicleVisuals::Model& VehicleVisuals::modelFor(const std::string& key) {
             m.shape = measure(m.normal, m.rig, s);
             m.shape.valid = true;
             if (!m.rig.joints.empty()) LOG_INFO("world") << "vehicle model: " << key << ": " << m.rig.joints.size() << " moving part(s)";
-            if (compiler_ && !compiler_(m.normal)) LOG_WARN("world") << "could not compile vehicle model " << key;
-            m.tacviewGeometry = stripTacviewGeometry(m.normal);
-            m.tacviewRig = Rig::find(m.tacviewGeometry);
-            if (m.tacviewGeometry && compiler_ && !compiler_(m.tacviewGeometry))
-                LOG_WARN("world") << "could not compile Tacview geometry of " << key;
-            if (segRoot_) {
-                m.geometry = stripState(m.normal);
-                m.geometryRig = Rig::find(m.geometry);
-                if (m.geometry && compiler_ && !compiler_(m.geometry))
-                    LOG_WARN("world") << "could not compile the segmentation copy of " << key;
+            if (compiler_ && !compiler_(m.normal)) {
+                LOG_WARN("world") << "could not compile vehicle model " << key << "; falling back to default";
+                m.normal.reset();
+                m.highlighted.reset();
+            }
+            if (m.normal) {
+                m.tacviewGeometry = stripTacviewGeometry(m.normal);
+                m.tacviewRig = Rig::find(m.tacviewGeometry);
+                if (m.tacviewGeometry && compiler_ && !compiler_(m.tacviewGeometry)) {
+                    LOG_WARN("world") << "could not compile Tacview geometry of " << key;
+                    m.tacviewGeometry.reset();
+                    m.tacviewRig = Rig{};
+                }
+                if (segRoot_) {
+                    m.geometry = stripState(m.normal);
+                    m.geometryRig = Rig::find(m.geometry);
+                    if (m.geometry && compiler_ && !compiler_(m.geometry)) {
+                        LOG_WARN("world") << "could not compile the segmentation copy of " << key;
+                        m.geometry.reset();
+                        m.geometryRig = Rig{};
+                    }
+                }
             }
         }
         it = library_.emplace(key, std::move(m)).first;
@@ -2566,6 +2578,13 @@ void VehicleVisuals::applyPlasticMeshDeformation(std::size_t index) {
     for (std::size_t j = 0; j < pose.flameSwitches.size(); ++j)
         if (pose.flameSwitches[j]) swSlots[pose.flameSwitches[j].get()].push_back(j);
 
+    // Defer pose transform/switch mutations until Vulkan compilation succeeds, and collect ONLY
+    // the newly created VertexIndexDraw nodes into `newDraws` so VSG's CompileManager does not
+    // re-reserve already-compiled PBR textures/descriptor sets/pipelines against the VRAM budget.
+    std::vector<std::pair<std::size_t, vsg::ref_ptr<vsg::MatrixTransform>>> pendingXf;
+    std::vector<std::pair<std::size_t, vsg::ref_ptr<vsg::Switch>>> pendingSw;
+    auto newDraws = vsg::Group::create();
+
     auto cloneDeformedDraw = [&](const vsg::VertexIndexDraw& orig, const vsg::dmat4& curMat) -> vsg::ref_ptr<vsg::Node> {
         if (orig.arrays.empty() || !orig.arrays[0] || !orig.arrays[0]->data || !orig.indices || !orig.indices->data)
             return vsg::ref_ptr<vsg::Node>(const_cast<vsg::VertexIndexDraw*>(&orig));
@@ -2579,7 +2598,11 @@ void VehicleVisuals::applyPlasticMeshDeformation(std::size_t index) {
             const auto& v = srcPos->at(vi);
             const vsg::dvec3 wp = deformPoint(curMat * vsg::dvec3(v.x, v.y, v.z));
             const vsg::dvec3 lp = invMat * wp;
-            newPos->set(vi, vsg::vec3(static_cast<float>(lp.x), static_cast<float>(lp.y), static_cast<float>(lp.z)));
+            if (std::isfinite(lp.x) && std::isfinite(lp.y) && std::isfinite(lp.z)) {
+                newPos->set(vi, vsg::vec3(static_cast<float>(lp.x), static_cast<float>(lp.y), static_cast<float>(lp.z)));
+            } else {
+                newPos->set(vi, v);
+            }
         }
 
         vsg::DataList dataList;
@@ -2630,6 +2653,7 @@ void VehicleVisuals::applyPlasticMeshDeformation(std::size_t index) {
         draw->firstIndex = orig.firstIndex;
         draw->vertexOffset = orig.vertexOffset;
         draw->firstInstance = orig.firstInstance;
+        newDraws->addChild(draw);
         return draw;
     };
 
@@ -2657,7 +2681,7 @@ void VehicleVisuals::applyPlasticMeshDeformation(std::size_t index) {
             const vsg::dmat4 nextMat = curMat * mt->matrix;
             for (const auto& ch : mt->children) copy->addChild(cloneTree(ch, nextMat, skipDeform || isRigidOrSpinning));
             if (const auto it = xfSlots.find(mt.get()); it != xfSlots.end()) {
-                for (const std::size_t j : it->second) pose.transforms[j] = copy;
+                for (const std::size_t j : it->second) pendingXf.emplace_back(j, copy);
             }
             return copy;
         }
@@ -2681,7 +2705,7 @@ void VehicleVisuals::applyPlasticMeshDeformation(std::size_t index) {
                 copy->addChild(ch.mask, childNode);
             }
             if (isFlameSw) {
-                for (const std::size_t j : swIt->second) pose.flameSwitches[j] = copy;
+                for (const std::size_t j : swIt->second) pendingSw.emplace_back(j, copy);
             }
             return copy;
         }
@@ -2707,7 +2731,18 @@ void VehicleVisuals::applyPlasticMeshDeformation(std::size_t index) {
 
     auto deformed = cloneTree(srcRoot, vsg::dmat4(), false);
     if (!deformed) return;
-    if (compiler_ && !compiler_(deformed)) LOG_WARN("world") << "could not compile deformed airframe for slot " << index;
+    if (compiler_ && !newDraws->children.empty() && !compiler_(newDraws)) {
+        // NEVER attach uncompiled VertexIndexDraw nodes to the live Vulkan scene graph
+        // (VertexIndexDraw::record dereferences indices->buffer unconditionally). Keep the
+        // pre-compiled pristine airframe intact and record appliedDeform to avoid retry storms.
+        LOG_WARN("world") << "could not compile deformed airframe for slot " << index
+                          << " (" << newDraws->children.size() << " mesh(es)); keeping intact airframe";
+        deform_[index].meshDeformed = false;
+        deform_[index].appliedDeform = saved.overallDamage;
+        return;
+    }
+    for (auto& [j, tf] : pendingXf) pose.transforms[j] = std::move(tf);
+    for (auto& [j, sw] : pendingSw) pose.flameSwitches[j] = std::move(sw);
     pose.normal = deformed;
     auto& hChildren = highlight_[index]->children;
     const bool sharedHighlight = (hChildren.size() >= 2 && hChildren[1].node == hChildren[0].node);
@@ -2885,12 +2920,13 @@ void VehicleVisuals::assign(std::size_t index, const Model& m) {
             vsg::ref_ptr<vsg::vec4Array> ubo;
             auto wheelSg = tireShaders_->createWheelInstance(m.wheelMeshes[j], ubo);
             if (!wheelSg) continue;
+            if (compiler_ && !compiler_(wheelSg)) {
+                LOG_WARN("world") << "could not compile detailed tire shader instance; keeping stock wheel";
+                continue;
+            }
             pose.transforms[j]->children = {wheelSg};
             pose.wheelUbos[j] = std::move(ubo);
             pose.wheelProfiles[j] = m.wheelProfiles[j];
-            if (compiler_ && !compiler_(wheelSg)) {
-                LOG_WARN("world") << "could not compile detailed tire shader instance";
-            }
         }
     }
     if (exhaust_ && exhaust_->valid()) {
@@ -3699,6 +3735,11 @@ void VehicleVisuals::buildSlotTacviewNode(std::size_t index, const Model& m) {
             pose.tacviewUboScale = scale;
         } else {
             pose.tacviewState = tacviewShaders_->createEntityInstance(slotGeom, pose.tacviewUbo, force, isSel);
+            if (pose.tacviewState && compiler_ && !compiler_(pose.tacviewState)) {
+                LOG_WARN("world") << "could not compile Tacview 3-D entity state for slot " << index;
+                pose.tacviewState.reset();
+                pose.tacviewUbo.reset();
+            }
             pose.tacviewUboValid = (pose.tacviewUbo != nullptr);
             pose.tacviewUboForce = force;
             pose.tacviewUboSelected = isSel;
@@ -3706,9 +3747,6 @@ void VehicleVisuals::buildSlotTacviewNode(std::size_t index, const Model& m) {
             if (index < slotTacviewState_.size()) {
                 slotTacviewState_[index] = pose.tacviewState;
                 slotTacviewUbo_[index] = pose.tacviewUbo;
-            }
-            if (pose.tacviewState && compiler_ && !compiler_(pose.tacviewState)) {
-                LOG_WARN("world") << "could not compile Tacview 3-D entity state for slot " << index;
             }
         }
     }

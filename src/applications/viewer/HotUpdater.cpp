@@ -785,6 +785,48 @@ void HotUpdater::loadLocalVersionLocked() {
         }
         std::filesystem::remove(justUpdated, ec);
     }
+
+    // One-time cleanup on standalone installs for retired naval surface-warfare assets/scenarios
+    // left orphaned by pre-pruning hot-updates (never runs inside a git repo checkout).
+    if (snap_.isStandaloneInstall) {
+        static constexpr const char* kRetiredDirs[] = {
+            "scenarios/naval_ashm_strike",
+            "share/flightsim/aircraft/agm84",
+            "share/flightsim/aircraft/yj12",
+            "share/flightsim/aircraft/sm6",
+            "share/flightsim/surface/ddg_055",
+            "share/flightsim/surface/ddg_burke",
+        };
+        static constexpr const char* kRetiredFiles[] = {
+            "share/flightsim/payloads/an-spy-1d.json",
+            "share/flightsim/payloads/mk41-vls.json",
+            "share/flightsim/payloads/type-346a.json",
+            "share/flightsim/payloads/type055-vls.json",
+            "share/flightsim/stores/tactical/agm-84.json",
+            "share/flightsim/stores/tactical/yj-12.json",
+            "share/flightsim/stores/tactical/sm-6.json",
+        };
+        std::size_t removed = 0;
+        for (const char* rel : kRetiredDirs) {
+            const auto p = cfg_.installRoot / rel;
+            if (std::filesystem::exists(p, ec)) {
+                std::filesystem::remove_all(p, ec);
+                if (!ec) ++removed;
+                ec.clear();
+            }
+        }
+        for (const char* rel : kRetiredFiles) {
+            const auto p = cfg_.installRoot / rel;
+            if (std::filesystem::is_regular_file(p, ec)) {
+                std::filesystem::remove(p, ec);
+                if (!ec) ++removed;
+                ec.clear();
+            }
+        }
+        if (removed > 0) {
+            LOG_INFO("updater") << "cleaned " << removed << " retired naval asset/scenario path(s) from standalone install";
+        }
+    }
 }
 
 void HotUpdater::checkForUpdatesAsync(bool isAuto) {
@@ -1457,6 +1499,18 @@ bool HotUpdater::launchApplyScript(std::uint32_t currentPid, bool relaunchViewer
           << "if (Test-Path -LiteralPath $BackupRoot) { Remove-Item -LiteralPath $BackupRoot -Recurse -Force -ErrorAction SilentlyContinue }\n"
           << "New-Item -ItemType Directory -Path $BackupRoot -Force | Out-Null\n"
           << "$backedUp = New-Object System.Collections.Generic.List[string]\n"
+          << "$oldTracked = @()\n"
+          << "$newTracked = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)\n"
+          << "$oldIdxPath = Join-Path $InstallRoot 'config\\file-index.json'\n"
+          << "$newIdxPath = Join-Path $StageRoot 'config\\file-index.json'\n"
+          << "if ((Test-Path -LiteralPath $oldIdxPath) -and (Test-Path -LiteralPath $newIdxPath)) {\n"
+          << "  try {\n"
+          << "    $oldDoc = Get-Content -LiteralPath $oldIdxPath -Raw -Encoding UTF8 | ConvertFrom-Json\n"
+          << "    $newDoc = Get-Content -LiteralPath $newIdxPath -Raw -Encoding UTF8 | ConvertFrom-Json\n"
+          << "    if ($newDoc -and $newDoc.files) { foreach ($p in $newDoc.files.PSObject.Properties) { [void]$newTracked.Add($p.Name.Replace('/', '\\')) } }\n"
+          << "    if ($oldDoc -and $oldDoc.files) { foreach ($p in $oldDoc.files.PSObject.Properties) { $oldTracked += $p.Name.Replace('/', '\\') } }\n"
+          << "  } catch { $oldTracked = @() }\n"
+          << "}\n"
           << "try {\n"
           << "  $files = Get-ChildItem -LiteralPath $StageRoot -Recurse -File\n"
           << "  $prefixLen = $StageRoot.TrimEnd('\\').Length + 1\n"
@@ -1484,13 +1538,56 @@ bool HotUpdater::launchApplyScript(std::uint32_t currentPid, bool relaunchViewer
           << "    }\n"
           << "    if (-not $copied) { throw ('Failed to overwrite locked file: ' + $relNorm) }\n"
           << "  }\n"
+          << "  # Prune obsolete official release-tracked files removed in the new release (never touches user scenarios/runs/caches)\n"
+          << "  $prunedCount = 0\n"
+          << "  $protectedRoots = @('bin','config','logs','maps','python','runtime','scenarios','share','tools','.update')\n"
+          << "  $pruneEmptyParents = {\n"
+          << "    param([string]$dirPath)\n"
+          << "    $cur = $dirPath\n"
+          << "    while ($cur -and $cur.StartsWith($InstallRoot, [System.StringComparison]::OrdinalIgnoreCase) -and $cur.Length -gt $InstallRoot.Length) {\n"
+          << "      $relDir = $cur.Substring($InstallRoot.TrimEnd('\\').Length + 1)\n"
+          << "      if ($protectedRoots -contains $relDir.ToLowerInvariant()) { break }\n"
+          << "      if ((Get-ChildItem -LiteralPath $cur -Force -ErrorAction SilentlyContinue | Measure-Object).Count -gt 0) { break }\n"
+          << "      Remove-Item -LiteralPath $cur -Force -ErrorAction SilentlyContinue\n"
+          << "      $cur = Split-Path -Parent $cur\n"
+          << "    }\n"
+          << "  }\n"
+          << "  if ($oldTracked.Count -gt 0 -and $newTracked.Count -gt 0) {\n"
+          << "    foreach ($oldRel in $oldTracked) {\n"
+          << "      if ($newTracked.Contains($oldRel)) { continue }\n"
+          << "      if ($oldRel -like 'maps\\*' -or $oldRel -like 'logs\\*' -or $oldRel -like '.update\\*' -or $oldRel -ieq 'config\\viewer.json') { continue }\n"
+          << "      if ($oldRel -match '^scenarios\\\\[^\\\\]+\\\\runs\\\\') { continue }\n"
+          << "      $oldDst = Join-Path $InstallRoot $oldRel\n"
+          << "      if (Test-Path -LiteralPath $oldDst -PathType Leaf) {\n"
+          << "        $bak = Join-Path $BackupRoot $oldRel\n"
+          << "        $bakDir = Split-Path -Parent $bak\n"
+          << "        if ($bakDir) { New-Item -ItemType Directory -Path $bakDir -Force | Out-Null }\n"
+          << "        Copy-Item -LiteralPath $oldDst -Destination $bak -Force -ErrorAction SilentlyContinue\n"
+          << "        $backedUp.Add($oldRel)\n"
+          << "        Remove-Item -LiteralPath $oldDst -Force -ErrorAction SilentlyContinue\n"
+          << "        & $pruneEmptyParents (Split-Path -Parent $oldDst)\n"
+          << "        $prunedCount++\n"
+          << "      }\n"
+          << "    }\n"
+          << "  }\n"
+          << "  # Explicitly clean retired naval surface-warfare scenario/assets orphaned on earlier 1.2.x installs\n"
+          << "  $retiredDirs = @('scenarios\\naval_ashm_strike','share\\flightsim\\aircraft\\agm84','share\\flightsim\\aircraft\\yj12','share\\flightsim\\aircraft\\sm6','share\\flightsim\\surface\\ddg_055','share\\flightsim\\surface\\ddg_burke')\n"
+          << "  foreach ($rDir in $retiredDirs) {\n"
+          << "    $fullDir = Join-Path $InstallRoot $rDir\n"
+          << "    if (Test-Path -LiteralPath $fullDir) { Remove-Item -LiteralPath $fullDir -Recurse -Force -ErrorAction SilentlyContinue; $prunedCount++ }\n"
+          << "  }\n"
+          << "  $retiredFiles = @('share\\flightsim\\payloads\\an-spy-1d.json','share\\flightsim\\payloads\\mk41-vls.json','share\\flightsim\\payloads\\type-346a.json','share\\flightsim\\payloads\\type055-vls.json','share\\flightsim\\stores\\tactical\\agm-84.json','share\\flightsim\\stores\\tactical\\yj-12.json','share\\flightsim\\stores\\tactical\\sm-6.json')\n"
+          << "  foreach ($rFile in $retiredFiles) {\n"
+          << "    $fullFile = Join-Path $InstallRoot $rFile\n"
+          << "    if (Test-Path -LiteralPath $fullFile) { Remove-Item -LiteralPath $fullFile -Force -ErrorAction SilentlyContinue; $prunedCount++ }\n"
+          << "  }\n"
           << "  $flag = @{ fromVersion = $FromVer; toVersion = $ToVer; toReleaseId = $ToRelId; updatedAtUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } | ConvertTo-Json\n"
           << "  [System.IO.File]::WriteAllText((Join-Path $InstallRoot '.update\\just_updated.json'), $flag, (New-Object System.Text.UTF8Encoding($false)))\n"
           << "  $legacyCmd = Join-Path $InstallRoot 'run-viewer.cmd'\n"
           << "  if ((Test-Path -LiteralPath (Join-Path $InstallRoot 'Super-DDCCSS-WWorld.exe')) -and (Test-Path -LiteralPath $legacyCmd)) { Remove-Item -LiteralPath $legacyCmd -Force -ErrorAction SilentlyContinue }\n"
           << "  Remove-Item -LiteralPath (Join-Path $InstallRoot '.update\\staging') -Recurse -Force -ErrorAction SilentlyContinue\n"
           << "  Remove-Item -LiteralPath $BackupRoot -Recurse -Force -ErrorAction SilentlyContinue\n"
-          << "  Write-Log ('SUCCESS: applied ' + $files.Count + ' files')\n"
+          << "  Write-Log ('SUCCESS: applied ' + $files.Count + ' files, pruned ' + $prunedCount + ' obsolete item(s)')\n"
           << "} catch {\n"
           << "  Write-Log ('ERROR: ' + $_.Exception.Message + ' - rolling back ' + $backedUp.Count + ' files')\n"
           << "  foreach ($relNorm in $backedUp) {\n"

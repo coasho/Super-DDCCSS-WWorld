@@ -1708,6 +1708,15 @@ int main(int argc, char** argv) {
         dCfg.uploadToken = opt.diagUploadToken;
         dCfg.autoUpload = opt.diagAutoUpload;
         diagUploader.initialize(dCfg);
+        // Seed version/release metadata immediately so startup auto_crash uploads carry exact build info.
+        const auto initUpd = hotUpdater.snapshot();
+        app::DiagnosticRuntimeContext initDiag{};
+        initDiag.version = initUpd.localVersion.empty() ? std::string(FSIM_VERSION_STRING) : initUpd.localVersion;
+        initDiag.releaseId = initUpd.localReleaseId;
+        initDiag.buildNumber = initUpd.localBuildNumber;
+        initDiag.gitCommit = initUpd.localGitCommit;
+        initDiag.isStandaloneInstall = initUpd.isStandaloneInstall;
+        diagUploader.updateContext(initDiag);
     }
     if (interactiveProductMode) {
         if (opt.updateAutoCheck) {

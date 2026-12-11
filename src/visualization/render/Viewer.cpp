@@ -1371,8 +1371,13 @@ vsg::ref_ptr<vsg::Node> Viewer::depthPrepass(vsg::ref_ptr<vsg::ProjectionMatrix>
 bool Viewer::compile(vsg::ref_ptr<vsg::Object> object) {
     if (!viewer_ || !viewer_->compileManager || !object) return false;
     auto result = viewer_->compileManager->compile(object);
-    if (result) vsg::updateViewer(*viewer_, result);
-    return static_cast<bool>(result);
+    if (result) {
+        vsg::updateViewer(*viewer_, result);
+        return true;
+    }
+    LOG_WARN("render") << "vsg::CompileManager::compile failed: result=" << result.result
+                       << (result.message.empty() ? "" : (" (" + result.message + ")"));
+    return false;
 }
 
 void Viewer::addEventHandler(vsg::ref_ptr<vsg::Visitor> handler) {
