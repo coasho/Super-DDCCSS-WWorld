@@ -730,7 +730,7 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
             if (mainBeamClutter && std::fabs(fe.rangeRateMs - clutterRate) < spec_.notchMs) continue;
             const bool inSidelobeBand = std::fabs(fe.rangeRateMs) < speed;
             if (search_.mode == Mode::VelocitySearch && (inSidelobeBand || fe.rangeRateMs > 0.0)) continue;
-            double snr = fe.snrDb - jamDegradationDb;
+            double snr = fe.snrDb + stareBoostDb - jamDegradationDb;
             if (inSidelobeBand && search_.mode != Mode::VelocitySearch) snr -= spec_.sidelobeClutterDb;
             const double s = std::pow(10.0, snr / 10.0);
             const double pd = dwellPd(snr, fluctuationOf(fe.fluctuation), search_.mode, pfa);
@@ -931,7 +931,7 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
             signal::Echo e;
             e.rangeM = fe.rangeM;
             e.rangeRateMs = fe.rangeRateMs;
-            e.snr = std::pow(10.0, (fe.snrDb - jamDegradationDb) / 10.0);
+            e.snr = std::pow(10.0, (fe.snrDb + stareBoostDb - jamDegradationDb) / 10.0);
             const Fluctuation f = fluctuationOf(fe.fluctuation);
             e.fluctuation = f == Fluctuation::Steady ? 0 : f == Fluctuation::Rayleigh ? 1 : 2;
             double dAz = fe.azimuthRad - az;
@@ -973,9 +973,10 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
         return l;
     };
     for (signal::Echo& e : echoes) e.snr *= std::pow(10.0, lossDb(e.fluctuation) / 10.0);
-    // the ground's clutter, through the same radar equation and the same calibration
+    // Ground clutter normalized to the same effective noise floor (N0 + J0) and sector-stare dwell
+    // energy as target echoes (Richards / Skolnik SINR: S / (N0 + J0 + C) = (S/(N0+J0)) / (1 + C/(N0+J0))).
     const double scaleDb = 10.0 * std::log10(spec_.averagePowerW) + 10.0 * std::log10(dwellS_) - kKT0DbW - spec_.noiseFigureDb - spec_.systemLossDb +
-                           spec_.classCalibrationDb + lossDb(1); // (clutter: many scatterers, Rayleigh)
+                           spec_.classCalibrationDb + stareBoostDb - jamDegradationDb + lossDb(1); // (clutter: many scatterers, Rayleigh)
     if (scene.hasGround()) {
         const auto t0 = std::chrono::steady_clock::now();
         clutterMap(own, r, vOwn, beamBody, scene, scaleDb, clutter_, set.mainBeamRateMs, set.altitudeM);
@@ -1101,28 +1102,81 @@ void Radar::clutterMap(const sim::VehicleState& own, const double r[9], const do
     const double beamDep = std::asin(std::clamp(dot(beam, down), -1.0, 1.0));
     mainBeamRateMs = beamDep > -bwEl ? -dot(vOwn, beam) : std::numeric_limits<double>::quiet_NaN();
     const double sy = beamBody[1], sz = beamBody[2];
+    // Hoist mechanical antenna face axes once per dwell (previously rebuilt for every azimuth patch).
+    double mechY[3] = {-beamBody[1], beamBody[0], 0.0};
+    {
+        const double yl = std::hypot(mechY[0], mechY[1]);
+        if (yl < 1e-9) mechY[0] = 0.0, mechY[1] = 1.0, mechY[2] = 0.0;
+        else mechY[0] /= yl, mechY[1] /= yl;
+    }
+    const double mechZ[3] = {beamBody[1] * mechY[2] - beamBody[2] * mechY[1],
+                             beamBody[2] * mechY[0] - beamBody[0] * mechY[2],
+                             beamBody[0] * mechY[1] - beamBody[1] * mechY[0]};
     auto gain2 = [&](const double db[3]) { // the two-way gain (linear) towards a body direction, the beam as it points now
         double g;
         if (spec_.aperture.electronic) {
             g = spec_.azimuthFaces==1?pattern_.gain(db, sy, sz):multiFaceGain(pattern_,spec_.azimuthFaces,db,beamBody);
         } else {
-            double y[3] = {-beamBody[1], beamBody[0], 0.0};
-            const double yl = std::hypot(y[0], y[1]);
-            if (yl < 1e-9) y[0] = 0.0, y[1] = 1.0, y[2] = 0.0;
-            else y[0] /= yl, y[1] /= yl;
-            const double z[3] = {beamBody[1] * y[2] - beamBody[2] * y[1], beamBody[2] * y[0] - beamBody[0] * y[2], beamBody[0] * y[1] - beamBody[1] * y[0]};
-            const double face[3] = {dot(db, beamBody), dot(db, y), dot(db, z)};
+            const double face[3] = {dot(db, beamBody), dot(db, mechY), dot(db, mechZ)};
             g = pattern_.gain(face);
         }
         return g * g;
     };
+    // Hoist dwell-invariant NED->body basis vectors and ownship NED velocity projections:
+    // eliminates repeated 3x3 matrix-vector products and ECEF dot products across ~10^4 clutter patches/dwell.
+    const double nBody[3] = {r[0] * north[0] + r[3] * north[1] + r[6] * north[2],
+                             r[1] * north[0] + r[4] * north[1] + r[7] * north[2],
+                             r[2] * north[0] + r[5] * north[1] + r[8] * north[2]};
+    const double eBody[3] = {r[0] * east[0] + r[3] * east[1] + r[6] * east[2],
+                             r[1] * east[0] + r[4] * east[1] + r[7] * east[2],
+                             r[2] * east[0] + r[5] * east[1] + r[8] * east[2]};
+    const double dBody[3] = {r[0] * down[0] + r[3] * down[1] + r[6] * down[2],
+                             r[1] * down[0] + r[4] * down[1] + r[7] * down[2],
+                             r[2] * down[0] + r[5] * down[1] + r[8] * down[2]};
+    const double vNorth = dot(vOwn, north), vEast = dot(vOwn, east), vDown = dot(vOwn, down);
     const double radarScale = std::pow(10.0, scaleDb / 10.0);
     const double freqDb = 5.0 * std::log10(spec_.frequencyHz / 10e9);
     const double gammaLand = std::pow(10.0, (kGammaLandDb + freqDb) / 10.0);
     const double gammaSea = std::pow(10.0, (seaGammaDb(scene.surfaceWindMs()) + freqDb) / 10.0);
     const bool seaBelow = std::isfinite(below) && below <= 0.0;
     const double gate = waveform_.gateM;
+    // Hoist dwell-invariant ring scratch sizing and 48-sector coarse unit-circle trig table.
+    struct CoarseRingTrig {
+        double edgeCos[49]{}, edgeSin[49]{};
+        double midCos[48]{}, midSin[48]{};
+        CoarseRingTrig() {
+            for (int j = 0; j <= 48; ++j) {
+                const double phi = j * 2.0 * kPi / 48.0;
+                edgeCos[j] = std::cos(phi);
+                edgeSin[j] = std::sin(phi);
+            }
+            for (int j = 0; j < 48; ++j) {
+                const double mid = (j + 0.5) * 2.0 * kPi / 48.0;
+                midCos[j] = std::cos(mid);
+                midSin[j] = std::sin(mid);
+            }
+        }
+    };
+    static const CoarseRingTrig kCoarseTrig;
+    std::size_t width = 0;
+    for (const auto& iv : waveform_.intervals) width += static_cast<std::size_t>(iv.pulses);
+    const double speed = std::sqrt(dot(vOwn, vOwn));
     thread_local std::vector<double> profile; // a ring's power over each interval's filters, before its gates
+    thread_local std::vector<int> lo, hi, reach; // (each interval's filters the ring touched; its unfolded half-width)
+    thread_local std::vector<std::vector<double>> diff, ends;
+    lo.resize(static_cast<std::size_t>(n));
+    hi.resize(static_cast<std::size_t>(n));
+    reach.resize(static_cast<std::size_t>(n));
+    diff.resize(static_cast<std::size_t>(n));
+    ends.resize(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        const signal::Interval& iv = waveform_.intervals[static_cast<std::size_t>(i)];
+        reach[static_cast<std::size_t>(i)] = static_cast<int>(std::ceil(2.0 * speed / lambda / iv.prfHz * iv.pulses)) + 2;
+        const std::size_t size = static_cast<std::size_t>(2 * reach[static_cast<std::size_t>(i)] + 3);
+        diff[static_cast<std::size_t>(i)].assign(size, 0.0);
+        ends[static_cast<std::size_t>(i)].assign(size, 0.0);
+    }
+    bool scratchDirty = false;
     // the rings: a gate wide out to 40 gates past the altitude, then 1.5 % of their range (the ring's power falls as R^-4)
     for (double r0 = h; r0 < rMax;) {
         const double dr = r0 < h + 40.0 * gate ? gate : std::max(gate, 0.015 * r0);
@@ -1141,7 +1195,8 @@ void Radar::clutterMap(const sim::VehicleState& own, const double r[9], const do
         double gamma = seaBelow ? gammaSea : gammaLand;
         if (footprint) { // the ground the main beam meets: land or sea, there
             double u[3], p[3];
-            for (int i = 0; i < 3; ++i) u[i] = cosEps * (std::cos(beamAz) * north[i] + std::sin(beamAz) * east[i]) + sinEps * down[i];
+            const double cBA = std::cos(beamAz), sBA = std::sin(beamAz);
+            for (int i = 0; i < 3; ++i) u[i] = cosEps * (cBA * north[i] + sBA * east[i]) + sinEps * down[i];
             for (int i = 0; i < 3; ++i) p[i] = own.positionEcef[i] + rc * u[i];
             double lat, lon, hh;
             geodetic(p, lat, lon, hh);
@@ -1155,32 +1210,26 @@ void Radar::clutterMap(const sim::VehicleState& own, const double r[9], const do
         // the ring's patches, each its power into each interval's filters (its gates come after): spread evenly over
         // the Doppler from one edge of the patch to the other (a patch is many scatterers, not a line) - its unfolded
         // filters a difference array (the filters it covers whole) and its two ends, folded into the PRF's once a ring
-        std::size_t width = 0;
-        for (const auto& iv : waveform_.intervals) width += static_cast<std::size_t>(iv.pulses);
-        profile.assign(width, 0.0);
-        thread_local std::vector<int> lo, hi, reach; // (each interval's filters the ring touched; its unfolded half-width)
-        thread_local std::vector<std::vector<double>> diff, ends;
-        lo.assign(static_cast<std::size_t>(n), 1 << 30), hi.assign(static_cast<std::size_t>(n), -1);
-        reach.resize(static_cast<std::size_t>(n));
-        diff.resize(static_cast<std::size_t>(n)), ends.resize(static_cast<std::size_t>(n));
-        const double speed = std::sqrt(dot(vOwn, vOwn));
-        for (int i = 0; i < n; ++i) {
-            const signal::Interval& iv = waveform_.intervals[static_cast<std::size_t>(i)];
-            reach[static_cast<std::size_t>(i)] = static_cast<int>(std::ceil(2.0 * speed / lambda / iv.prfHz * iv.pulses)) + 2;
-            const std::size_t size = static_cast<std::size_t>(2 * reach[static_cast<std::size_t>(i)] + 3);
-            diff[static_cast<std::size_t>(i)].assign(size, 0.0), ends[static_cast<std::size_t>(i)].assign(size, 0.0);
+        if (scratchDirty) {
+            for (int i = 0; i < n; ++i) {
+                std::fill(diff[static_cast<std::size_t>(i)].begin(), diff[static_cast<std::size_t>(i)].end(), 0.0);
+                std::fill(ends[static_cast<std::size_t>(i)].begin(), ends[static_cast<std::size_t>(i)].end(), 0.0);
+            }
+            scratchDirty = false;
         }
-        auto rateAt = [&](double phi) {
-            double ue[3];
-            for (int i = 0; i < 3; ++i) ue[i] = cosEps * (std::cos(phi) * north[i] + std::sin(phi) * east[i]) + sinEps * down[i];
-            return -dot(vOwn, ue);
+        const double rateDown = sinEps * vDown;
+        auto rateFromCosSin = [&](double cPhi, double sPhi) noexcept {
+            return -(cosEps * (cPhi * vNorth + sPhi * vEast) + rateDown);
+        };
+        auto rateAt = [&](double phi) noexcept {
+            return rateFromCosSin(std::cos(phi), std::sin(phi));
         };
         bool any = false;
-        auto patch = [&](double phi0, double phi1, double rate0, double rate1) {
-            const double phi = 0.5 * (phi0 + phi1), dphi = phi1 - phi0;
-            double u[3];
-            for (int i = 0; i < 3; ++i) u[i] = cosEps * (std::cos(phi) * north[i] + std::sin(phi) * east[i]) + sinEps * down[i];
-            const double db[3] = {r[0] * u[0] + r[3] * u[1] + r[6] * u[2], r[1] * u[0] + r[4] * u[1] + r[7] * u[2], r[2] * u[0] + r[5] * u[1] + r[8] * u[2]};
+        auto patchCosSin = [&](double cMid, double sMid, double dphi, double rate0, double rate1) {
+            const double db[3] = {
+                cosEps * (cMid * nBody[0] + sMid * eBody[0]) + sinEps * dBody[0],
+                cosEps * (cMid * nBody[1] + sMid * eBody[1]) + sinEps * dBody[1],
+                cosEps * (cMid * nBody[2] + sMid * eBody[2]) + sinEps * dBody[2]};
             const double p = ringFactor * dphi * gain2(db); // (each interval 1/n of the dwell's energy)
             if (p < 1e-3) return; // (30 dB below the noise a pulse, and spread: nothing a cell would show)
             any = true;
@@ -1213,6 +1262,10 @@ void Radar::clutterMap(const sim::VehicleState& own, const double r[9], const do
                 }
             }
         };
+        auto patch = [&](double phi0, double phi1, double rate0, double rate1) {
+            const double phi = 0.5 * (phi0 + phi1);
+            patchCosSin(std::cos(phi), std::sin(phi), phi1 - phi0, rate0, rate1);
+        };
         if (fineHalf > 0.0) {
             // a quarter beamwidth apart within 1.5 beamwidths of the beam's azimuth (its main lobe), half a beamwidth out
             // to 3 (its near side lobes)
@@ -1243,14 +1296,19 @@ void Radar::clutterMap(const sim::VehicleState& own, const double r[9], const do
                 }
             }
         } else {
-            double phi0 = 0.0, rate0 = rateAt(0.0);
+            constexpr double kCoarseStep = 2.0 * kPi / 48.0;
+            double rate0 = rateFromCosSin(kCoarseTrig.edgeCos[0], kCoarseTrig.edgeSin[0]);
             for (int j = 0; j < 48; ++j) {
-                const double phi1 = (j + 1) * 2.0 * kPi / 48.0, rate1 = rateAt(phi1);
-                patch(phi0, phi1, rate0, rate1);
-                phi0 = phi1, rate0 = rate1;
+                const double rate1 = rateFromCosSin(kCoarseTrig.edgeCos[j + 1], kCoarseTrig.edgeSin[j + 1]);
+                patchCosSin(kCoarseTrig.midCos[j], kCoarseTrig.midSin[j], kCoarseStep, rate0, rate1);
+                rate0 = rate1;
             }
         }
         if (!any) continue; // (the ring is below the noise everywhere)
+        scratchDirty = true;
+        profile.assign(width, 0.0);
+        lo.assign(static_cast<std::size_t>(n), 1 << 30);
+        hi.assign(static_cast<std::size_t>(n), -1);
         // each interval's unfolded filters summed and folded into its PRF's
         {
             std::size_t base = 0;

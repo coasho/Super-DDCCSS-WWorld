@@ -154,8 +154,9 @@ public:
 
         const auto& env = scene.environment();
         const double precip = std::clamp(std::isfinite(env.precipitation) ? env.precipitation : 0.0, 0.0, 1.0);
-        // Map normalized environment precipitation (0..1) to baseline rain rate (mm/h)
-        lastRainRateMmH_ = 50.0 * precip * precip;
+        // Map normalized environment precipitation (0..1) to baseline rain rate (mm/h),
+        // matching World.cpp, SarRadar.cpp, and GroundMapRadar.cpp (50 * precip^1.6).
+        lastRainRateMmH_ = (precip > 0.0) ? (50.0 * std::pow(precip, 1.6)) : 0.0;
         lastMaxDbz_ = -std::numeric_limits<double>::infinity();
         lastAttenDb_ = 0.0;
         if (!(lastRainRateMmH_ > 0.05)) return;
@@ -183,10 +184,52 @@ public:
         const double cellDepthM = rangeScaleM_ / static_cast<double>(cellCount);
 
         // 2-D azimuth x slant-range sector scan (always centered on azCentreRad_, up to 7 azimuth rays)
+        // with ARINC 708 gyro pitch/roll horizon stabilization (clamped at +/-30 deg gimbal travel).
         const int azRayCount = (azHalfRad_ > 8.0 * kDeg) ? 7 : ((azHalfRad_ > 2.0 * kDeg) ? 3 : 1);
         const double azStep = (azRayCount > 1) ? (2.0 * azHalfRad_ / static_cast<double>(azRayCount - 1)) : 0.0;
         const double cosEl = std::cos(elCentreRad_);
         const double sinEl = std::sin(elCentreRad_);
+
+        const double slOwn = std::sin(own.latitudeRad), clOwn = std::cos(own.latitudeRad);
+        const double soOwn = std::sin(own.longitudeRad), coOwn = std::cos(own.longitudeRad);
+        const double ownUp[3] = {clOwn * coOwn, clOwn * soOwn, slOwn};
+        const double ownDown[3] = {-ownUp[0], -ownUp[1], -ownUp[2]};
+        const double bX0[3] = {1.0, 0.0, 0.0}, bY0[3] = {0.0, 1.0, 0.0}, bZ0[3] = {0.0, 0.0, 1.0};
+        double bodyX[3], bodyY[3], bodyZ[3];
+        geom::toEcef(own, bX0, bodyX);
+        geom::toEcef(own, bY0, bodyY);
+        geom::toEcef(own, bZ0, bodyZ);
+        const double xUp = geom::dot3(bodyX, ownUp);
+        const double yUp = geom::dot3(bodyY, ownUp);
+        const double zUp = geom::dot3(bodyZ, ownUp);
+        const double pitchRad = std::asin(std::clamp(xUp, -1.0, 1.0));
+        const double rollRad = std::atan2(-yUp, -zUp);
+        // ARINC 708 / Honeywell RDR-4B (DAA-4B) antenna stabilization gimbal travel limits:
+        // +/-15 deg pitch (radome nose vertical stop), +/-30 deg roll.
+        constexpr double kMaxPitchStabRad = 15.0 * kDeg;
+        constexpr double kMaxRollStabRad = 30.0 * kDeg;
+        const double resPitch = pitchRad - std::clamp(pitchRad, -kMaxPitchStabRad, kMaxPitchStabRad);
+        const double resRoll = rollRad - std::clamp(rollRad, -kMaxRollStabRad, kMaxRollStabRad);
+
+        double fwdHoriz[3] = {bodyX[0] - xUp * ownUp[0], bodyX[1] - xUp * ownUp[1], bodyX[2] - xUp * ownUp[2]};
+        const double fwdLen = geom::norm3(fwdHoriz);
+        if (fwdLen > 1e-6) {
+            fwdHoriz[0] /= fwdLen; fwdHoriz[1] /= fwdLen; fwdHoriz[2] /= fwdLen;
+        } else {
+            fwdHoriz[0] = -slOwn * coOwn; fwdHoriz[1] = -slOwn * soOwn; fwdHoriz[2] = clOwn;
+        }
+        const double rightHoriz[3] = {
+            fwdHoriz[1] * ownUp[2] - fwdHoriz[2] * ownUp[1],
+            fwdHoriz[2] * ownUp[0] - fwdHoriz[0] * ownUp[2],
+            fwdHoriz[0] * ownUp[1] - fwdHoriz[1] * ownUp[0]};
+        const double cp = std::cos(resPitch), sp = std::sin(resPitch);
+        const double cr = std::cos(resRoll), sr = std::sin(resRoll);
+        double stabX[3], stabY[3], stabZ[3];
+        for (int c = 0; c < 3; ++c) {
+            stabX[c] = cp * fwdHoriz[c] - sp * ownDown[c];
+            stabY[c] = sr * sp * fwdHoriz[c] + cr * rightHoriz[c] + sr * cp * ownDown[c];
+            stabZ[c] = cr * sp * fwdHoriz[c] - sr * rightHoriz[c] + cr * cp * ownDown[c];
+        }
 
         for (int ia = 0; ia < azRayCount; ++ia) {
             const double rayAz = (azRayCount > 1)
@@ -196,8 +239,10 @@ public:
                 cosEl * std::cos(rayAz),
                 cosEl * std::sin(rayAz),
                 -sinEl};
-            double rayEcef[3];
-            geom::toEcef(own, rayBody, rayEcef);
+            const double rayEcef[3] = {
+                rayBody[0] * stabX[0] + rayBody[1] * stabY[0] + rayBody[2] * stabZ[0],
+                rayBody[0] * stabX[1] + rayBody[1] * stabY[1] + rayBody[2] * stabZ[1],
+                rayBody[0] * stabX[2] + rayBody[1] * stabY[2] + rayBody[2] * stabZ[2]};
 
             // Independent per-ray two-way ITU-R P.838-3 rain attenuation integral (storm-core shadowing)
             double cumTwoWayAttenDb = 0.0;

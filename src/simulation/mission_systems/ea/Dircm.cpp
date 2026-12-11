@@ -141,7 +141,10 @@ public:
                                            (vTgt[1] - vOwn[1]) * los[1] +
                                            (vTgt[2] - vOwn[2]) * los[2]);
                 const bool burning = scene.weaponBurning(id);
-                if (!burning && closingMs < 35.0) continue;
+                // Match MAWS/EO-DAS missile-threat kinematics (OpticalSensor.cpp): ignore burning missiles
+                // actively receding away from ownship (closingMs < -25 m/s) as well as non-burning non-closing
+                // coasting weapons so turrets are never wasted on departing or third-party outbound shots.
+                if (burning ? (closingMs < -25.0) : (closingMs < 35.0)) continue;
                 if (scene.masked(id, range)) continue;
                 // Opaque cloud deck / heavy rain blocks MWIR fine-track camera acquisition and laser handover
                 const double weatherTau = optical::weatherOpticalTransmittance(

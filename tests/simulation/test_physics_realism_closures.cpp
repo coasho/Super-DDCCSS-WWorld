@@ -23,6 +23,7 @@
 #include "simulation/mission_systems/pnt/PntReceiver.h"
 #include "simulation/mission_systems/radar/Detection.h"
 #include "simulation/mission_systems/radar/Radar.h"
+#include "simulation/mission_systems/rcs/StoreRcs.h"
 #include "simulation/mission_systems/refuel/AerialRefuel.h"
 #include "simulation/mission_systems/rf/Antenna.h"
 #include "simulation/mission_systems/rf/Ntia.h"
@@ -3865,7 +3866,7 @@ TEST_CASE("Pass 11: WeatherRadar scans full 320 km range scale, applies 0 C dry-
     // Warm tropical day (30 C sea level -> 0 C freezing level at ~4,615 m) with moderate stratiform rain (~8 mm/h)
     scene.env.temperatureSeaLevelK = 303.15;
     scene.env.cloudBaseM = 1500.0;
-    scene.env.precipitation = 0.40; // 50 * 0.16 = 8.0 mm/h
+    scene.env.precipitation = 0.32; // Unified 50 * 0.32^1.6 = 8.07 mm/h stratiform rain
 
     auto makeOwn = [](double altM) {
         sim::VehicleState own{};
@@ -4453,4 +4454,562 @@ TEST_CASE("Pass 12: Lock-free cached World::radarCrossSection matches pre-sense 
     CHECK(lp1 == Catch::Approx(lp4).margin(1e-12));
     CHECK(lpost1 == Catch::Approx(lpost4).margin(1e-12));
     CHECK(s1 == Catch::Approx(s4).margin(1e-12));
+}
+
+TEST_CASE("Pass 13: Signal-level radar clutter normalizes to N0+J0 and sector-stare energy, and DRFM echoes receive stare boost",
+          "[physics][pass13][radar][clutter]") {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+
+    ms::radar::Spec spec{};
+    spec.ok = true;
+    spec.frequencyHz = 9.5e9;
+    spec.averagePowerW = 1200.0;
+    spec.noiseFigureDb = 4.0;
+    spec.systemLossDb = 6.0;
+    spec.dwellS = 0.02;
+    spec.aperture.electronic = true;
+    spec.aperture.peakGainDbi = 34.0;
+    spec.aperture.widthM = 0.7;
+    spec.aperture.heightM = 0.7;
+    spec.azimuthLimitDeg = 60.0;
+    spec.elevationLimitDeg = 60.0;
+    spec.rangeResolutionM = 150.0;
+    spec.instrumentedRangeM = 150e3;
+    spec.mediumPrfs = 4;
+    spec.mediumM = 2;
+    spec.sectorStareBoostDb = 6.0;
+
+    sim::VehicleState own{};
+    own.latitudeRad = 35.0 * kDeg;
+    own.longitudeRad = -117.0 * kDeg;
+    own.altitudeMslM = 5000.0;
+    own.altitudeAglM = 5000.0;
+    const double sl = std::sin(own.latitudeRad), cl = std::cos(own.latitudeRad);
+    const double so = std::sin(own.longitudeRad), co = std::cos(own.longitudeRad);
+    constexpr double kA = 6378137.0, kE2 = 0.00669437999014;
+    const double N = kA / std::sqrt(1.0 - kE2 * sl * sl);
+    own.positionEcef[0] = (N + own.altitudeMslM) * cl * co;
+    own.positionEcef[1] = (N + own.altitudeMslM) * cl * so;
+    own.positionEcef[2] = (N * (1.0 - kE2) + own.altitudeMslM) * sl;
+    // Level eastbound: body +X = East, +Y = South, +Z = Down
+    const double east[3] = {-so, co, 0.0};
+    const double south[3] = {sl * co, sl * so, -cl};
+    const double down[3] = {-cl * co, -cl * so, -sl};
+    for (int r = 0; r < 3; ++r) {
+        own.rotationBodyToEcef[3 * r + 0] = east[r];
+        own.rotationBodyToEcef[3 * r + 1] = south[r];
+        own.rotationBodyToEcef[3 * r + 2] = down[r];
+    }
+    // Build matching attitudeEcefToBody quaternion (body = q * ecef * q^-1, R_bodyToEcef = m)
+    {
+        const double* m = own.rotationBodyToEcef;
+        const double tr = m[0] + m[4] + m[8];
+        double qw = 1.0, qx = 0.0, qy = 0.0, qz = 0.0;
+        if (tr > 0.0) {
+            const double s = 2.0 * std::sqrt(tr + 1.0);
+            qw = 0.25 * s; qx = (m[5] - m[7]) / s; qy = (m[6] - m[2]) / s; qz = (m[1] - m[3]) / s;
+        } else if (m[0] > m[4] && m[0] > m[8]) {
+            const double s = 2.0 * std::sqrt(1.0 + m[0] - m[4] - m[8]);
+            qw = (m[5] - m[7]) / s; qx = 0.25 * s; qy = (m[1] + m[3]) / s; qz = (m[6] + m[2]) / s;
+        } else if (m[4] > m[8]) {
+            const double s = 2.0 * std::sqrt(1.0 + m[4] - m[0] - m[8]);
+            qw = (m[6] - m[2]) / s; qx = (m[1] + m[3]) / s; qy = 0.25 * s; qz = (m[5] + m[7]) / s;
+        } else {
+            const double s = 2.0 * std::sqrt(1.0 + m[8] - m[0] - m[4]);
+            qw = (m[1] - m[3]) / s; qx = (m[6] + m[2]) / s; qy = (m[5] + m[7]) / s; qz = 0.25 * s;
+        }
+        own.attitudeEcefToBody[0] = qw;
+        own.attitudeEcefToBody[1] = qx;
+        own.attitudeEcefToBody[2] = qy;
+        own.attitudeEcefToBody[3] = qz;
+    }
+    own.velocityBodyMs[0] = 220.0;
+    own.velocityNedMs[1] = 220.0;
+
+    struct ClutterScene final : ms::radar::Scene {
+        double jamRatio = 0.0; // J0 / N0
+        bool injectDrfm = false;
+        std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+        double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+        double pathLossDb(std::uint32_t, double) const override { return 120.0; }
+        double surfaceHeightM(double, double) const override { return 100.0; } // land clutter
+        bool hasGround() const override { return true; }
+        double jammingDensityWHz(double, double, double, double, const ms::rf::Pattern&,
+                                 unsigned, bool, const sim::VehicleState&) const override {
+            const double n0 = std::pow(10.0, (-203.9772348283416 + 4.0) / 10.0);
+            return jamRatio * n0;
+        }
+        void deceptionEchoes(double, double, double, double, double, double, double,
+                             double beamAz, double beamEl, const ms::rf::Pattern&, unsigned, bool,
+                             const sim::VehicleState&, const double[9], const double[3],
+                             std::vector<ms::radar::FalseEcho>& out) const override {
+            if (!injectDrfm) return;
+            ms::radar::FalseEcho fe{};
+            fe.id = 900001u;
+            fe.rangeM = 45000.0;
+            fe.azimuthRad = beamAz;
+            fe.elevationRad = beamEl;
+            fe.rangeRateMs = -320.0;
+            fe.snrDb = 18.0;
+            fe.fluctuation = 1.0;
+            out.push_back(fe);
+        }
+    };
+
+    auto sumClutter = [&](double jamRatio, bool stare) {
+        ms::radar::Spec s = spec;
+        if (stare) {
+            s.rotationRpm = 6.0; // MESA/AEW&C electronic sector stare requires rotodome/360-deg surveillance radar
+            s.azimuthFaces = 4;
+        }
+        ms::radar::Radar rdr(s, 13001);
+        ms::radar::Search srch{};
+        srch.mode = stare ? ms::radar::Mode::Surveillance : ms::radar::Mode::RangeWhileSearch;
+        srch.azimuthCentreRad = 0.0;
+        srch.azimuthHalfWidthRad = 30.0 * kDeg;
+        srch.elevationCentreRad = -10.0 * kDeg; // look-down into ground clutter
+        srch.bars = 1;
+        srch.rangeScaleM = 120e3;
+        srch.signalLevel = true;
+        srch.sectorStare = stare;
+        rdr.search(srch, 0.0);
+        ClutterScene sc;
+        sc.jamRatio = jamRatio;
+        rdr.step(0.05, own, sc);
+        REQUIRE(rdr.dwells() >= 1u);
+        double sum = 0.0;
+        for (const auto& iv : rdr.clutter()) {
+            for (double v : iv) sum += v;
+        }
+        return sum;
+    };
+
+    const double clutClean = sumClutter(0.0, false);
+    const double clutJam20Db = sumClutter(99.0, false); // 1 + J0/N0 = 100.0 (+20 dB)
+    REQUIRE(clutClean > 100.0);
+    // Under +20 dB noise jamming, clutter normalized to N0 + J0 drops by ~100x (minor 1e-3 patch threshold floor).
+    const double jamScale = clutClean / std::max(clutJam20Db, 1e-12);
+    CHECK(jamScale > 95.0);
+    CHECK(jamScale < 115.0);
+
+    // Under +6 dB AEW&C electronic sector stare, clutter scales up by ~10^0.6 = 3.981x just like target energy.
+    auto sumAewClutter = [&](bool stare) {
+        ms::radar::Spec aew = spec;
+        aew.rotationRpm = 6.0;
+        aew.azimuthFaces = 4;
+        ms::radar::Radar rdr(aew, 13001);
+        ms::radar::Search srch{};
+        srch.mode = ms::radar::Mode::Surveillance;
+        srch.azimuthCentreRad = 0.0;
+        srch.azimuthHalfWidthRad = 180.0 * kDeg;
+        srch.elevationCentreRad = -10.0 * kDeg;
+        srch.bars = 1;
+        srch.rangeScaleM = 120e3;
+        srch.signalLevel = true;
+        srch.sectorStare = stare;
+        rdr.search(srch, 0.0);
+        ClutterScene sc;
+        rdr.step(0.25, own, sc);
+        REQUIRE(rdr.dwells() >= 1u);
+        double sum = 0.0;
+        for (const auto& iv : rdr.clutter()) {
+            for (double v : iv) sum += v;
+        }
+        return sum;
+    };
+    const double aewClean = sumAewClutter(false);
+    const double aewStare = sumAewClutter(true);
+    REQUIRE(aewClean > 100.0);
+    CHECK(aewStare / aewClean == Catch::Approx(std::pow(10.0, 0.6)).epsilon(0.03));
+
+    // Detection-level DRFM deception echo must also receive +stareBoostDb inside the active stare sector.
+    auto drfmSnr = [&](bool stare) {
+        ms::radar::Spec aew = spec;
+        aew.rotationRpm = 6.0;
+        aew.azimuthFaces = 4;
+        ms::radar::Radar rdr(aew, 13002);
+        ms::radar::Search srch{};
+        srch.mode = ms::radar::Mode::Surveillance;
+        srch.azimuthCentreRad = 0.0;
+        srch.azimuthHalfWidthRad = 180.0 * kDeg;
+        srch.elevationCentreRad = 0.0;
+        srch.bars = 1;
+        srch.rangeScaleM = 120e3;
+        srch.signalLevel = false;
+        srch.sectorStare = stare;
+        rdr.search(srch, 0.0);
+        ClutterScene sc;
+        sc.injectDrfm = true;
+        rdr.step(0.25, own, sc);
+        for (const auto& d : rdr.detections()) {
+            if (d.truth == 900001u) return d.snrDb;
+        }
+        return std::numeric_limits<double>::quiet_NaN();
+    };
+    const double drfmBase = drfmSnr(false);
+    const double drfmStare = drfmSnr(true);
+    REQUIRE(std::isfinite(drfmBase));
+    REQUIRE(std::isfinite(drfmStare));
+    CHECK(drfmStare - drfmBase == Catch::Approx(6.0).margin(1e-6));
+}
+
+TEST_CASE("Pass 13: SarRadar models mainlobe vs sidelobe jammer coupling and true velocity ground-track squint under crosswind crab",
+          "[physics][pass13][sar]") {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+    constexpr double kA = 6378137.0, kE2 = 0.00669437999014;
+
+    ms::Card sarCard;
+    sarCard.id = "pass13-sar";
+    sarCard.family = ms::Family::Sar;
+    auto setP = [](ms::Card& c, const char* k, double v, const char* u) {
+        c.parameters[k] = ms::Parameter{v, u, 0.0, ms::Basis::Assumed, "", ""};
+    };
+    setP(sarCard, "frequency_hz", 9.6e9, "Hz");
+    setP(sarCard, "bandwidth_hz", 300.0e6, "Hz");
+    setP(sarCard, "power_w", 1200.0, "W");
+    setP(sarCard, "peak_gain_dbi", 36.0, "dBi");
+    setP(sarCard, "noise_figure_db", 4.0, "dB");
+    setP(sarCard, "system_loss_db", 5.0, "dB");
+    setP(sarCard, "range_min_m", 5000.0, "m");
+    setP(sarCard, "range_max_m", 150000.0, "m");
+
+    auto makeOwnCrabbed = [&](double crabDegNorthOfEast) {
+        sim::VehicleState own{};
+        own.latitudeRad = 35.0 * kDeg;
+        own.longitudeRad = -117.0 * kDeg;
+        own.altitudeMslM = 12000.0;
+        const double sl = std::sin(own.latitudeRad), cl = std::cos(own.latitudeRad);
+        const double so = std::sin(own.longitudeRad), co = std::cos(own.longitudeRad);
+        const double N = kA / std::sqrt(1.0 - kE2 * sl * sl);
+        own.positionEcef[0] = (N + own.altitudeMslM) * cl * co;
+        own.positionEcef[1] = (N + own.altitudeMslM) * cl * so;
+        own.positionEcef[2] = (N * (1.0 - kE2) + own.altitudeMslM) * sl;
+        // True ground-track velocity is PURE EAST (200 m/s), while aircraft nose is crabbed by `crabDegNorthOfEast`.
+        own.velocityNedMs[0] = 0.0;
+        own.velocityNedMs[1] = 200.0;
+        own.velocityNedMs[2] = 0.0;
+        const double c = std::cos(crabDegNorthOfEast * kDeg);
+        const double s = std::sin(crabDegNorthOfEast * kDeg);
+        const double north[3] = {-sl * co, -sl * so, cl};
+        const double east[3] = {-so, co, 0.0};
+        const double down[3] = {-cl * co, -cl * so, -sl};
+        // Body +X = c*East + s*North, Body +Y = c*(-North) + s*East, Body +Z = Down
+        for (int r = 0; r < 3; ++r) {
+            own.rotationBodyToEcef[3 * r + 0] = c * east[r] + s * north[r];
+            own.rotationBodyToEcef[3 * r + 1] = -c * north[r] + s * east[r];
+            own.rotationBodyToEcef[3 * r + 2] = down[r];
+        }
+        // Consistent body velocity (v_body = R^T * v_ecef, with v_ecef = 200 * East)
+        own.velocityBodyMs[0] = 200.0 * c;
+        own.velocityBodyMs[1] = 200.0 * s;
+        own.velocityBodyMs[2] = 0.0;
+        return own;
+    };
+
+    auto geodToEcef = [](double latRad, double lonRad, double hM, double out[3]) {
+        const double sl = std::sin(latRad), cl = std::cos(latRad);
+        const double N = kA / std::sqrt(1.0 - kE2 * sl * sl);
+        out[0] = (N + hM) * cl * std::cos(lonRad);
+        out[1] = (N + hM) * cl * std::sin(lonRad);
+        out[2] = (N * (1.0 - kE2) + hM) * sl;
+    };
+
+    struct SarScene final : ms::Scene {
+        std::vector<ms::Emission> ems;
+        sim::EnvironmentState env{};
+        std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+        double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+        double pathLossDb(std::uint32_t, double) const override { return 120.0; }
+        double surfaceHeightM(double, double) const override { return 0.0; }
+        const std::vector<ms::Emission>& emissions() const override { return ems; }
+        const sim::EnvironmentState& environment() const override { return env; }
+    };
+
+    // 1. Velocity-vector horizontal squint under 25 deg crosswind crab:
+    //    Target dead-ahead along velocity track (45 km East) MUST fail with OutOfReach even though body nose az is +25 deg!
+    const sim::VehicleState crabOwn = makeOwnCrabbed(25.0);
+    {
+        auto sar = ms::sar::makeSarRadar(sarCard, 1);
+        ms::PayloadTask aheadTask{};
+        aheadTask.kind = ms::TaskKind::Image;
+        aheadTask.latitudeRad = 35.0 * kDeg;
+        aheadTask.longitudeRad = (-117.0 + (45000.0 / (6371000.0 * std::cos(35.0 * kDeg))) / kDeg) * kDeg;
+        aheadTask.resolutionM = 1.0;
+        REQUIRE(sar->begin(aheadTask, 0.0) == ms::Reason::None);
+        SarScene sc;
+        fsim::Rng rng(13010);
+        sar->step(0.1, crabOwn, sc, rng);
+        CHECK(sar->finished() == ms::Reason::OutOfReach);
+    }
+
+    //    Target broadside to velocity track (45 km South) while crabbed 25 deg must keep exact broadside integration time!
+    const double southLatRad = (35.0 - 45000.0 / 6371000.0 / kDeg) * kDeg;
+    const double southLonRad = -117.0 * kDeg;
+    double intTimeLevel = 0.0, intTimeCrab = 0.0;
+    {
+        auto evalInt = [&](const sim::VehicleState& own) {
+            auto sar = ms::sar::makeSarRadar(sarCard, 1);
+            ms::PayloadTask spot{};
+            spot.kind = ms::TaskKind::Image;
+            spot.latitudeRad = southLatRad;
+            spot.longitudeRad = southLonRad;
+            spot.resolutionM = 1.0;
+            REQUIRE(sar->begin(spot, 0.0) == ms::Reason::None);
+            SarScene sc;
+            fsim::Rng rng(13011);
+            sar->step(0.1, own, sc, rng);
+            std::vector<ms::PayloadValue> rep;
+            sar->report(rep);
+            for (const auto& kv : rep) {
+                if (kv.name && std::string(kv.name) == "integration_time") return kv.value;
+            }
+            return std::numeric_limits<double>::quiet_NaN();
+        };
+        intTimeLevel = evalInt(makeOwnCrabbed(0.0));
+        intTimeCrab = evalInt(crabOwn);
+        REQUIRE(std::isfinite(intTimeLevel));
+        REQUIRE(std::isfinite(intTimeCrab));
+        CHECK(intTimeCrab == Catch::Approx(intTimeLevel).epsilon(1e-3));
+    }
+
+    // 2. Mainlobe (+36 dBi) vs sidelobe (-8 dBi) noise jammer coupling against spotlight SAR:
+    //    Identical jammer power/path loss inside spotlight patch must degrade NESZ by ~44 dB more than 30 deg off-beam!
+    const sim::VehicleState levelOwn = makeOwnCrabbed(0.0);
+    auto evalSarJam = [&](double jamLatRad, double jamLonRad) {
+        auto sar = ms::sar::makeSarRadar(sarCard, 1);
+        ms::PayloadTask spot{};
+        spot.kind = ms::TaskKind::Image;
+        spot.latitudeRad = southLatRad;
+        spot.longitudeRad = southLonRad;
+        spot.resolutionM = 1.0;
+        REQUIRE(sar->begin(spot, 0.0) == ms::Reason::None);
+
+        sim::VehicleState jamSt{};
+        jamSt.latitudeRad = jamLatRad;
+        jamSt.longitudeRad = jamLonRad;
+        jamSt.altitudeMslM = 0.0;
+        geodToEcef(jamLatRad, jamLonRad, 0.0, jamSt.positionEcef);
+
+        ms::Emission em{};
+        em.entity = 77u;
+        em.state = &jamSt;
+        em.mode = ms::EmitterMode::Jammer;
+        em.deceptionMode = ms::EaDeceptionModeV1::Noise;
+        em.frequencyHz = 9.6e9;
+        em.bandwidthHz = 300.0e6;
+        em.powerW = 500.0;
+        em.peakGainDbi = 10.0;
+        em.allRound = true;
+
+        SarScene sc;
+        sc.ems.push_back(em);
+        fsim::Rng rng(13012);
+        sar->step(0.1, levelOwn, sc, rng);
+        std::vector<ms::PayloadValue> rep;
+        sar->report(rep);
+        for (const auto& kv : rep) {
+            if (kv.name && std::string(kv.name) == "jam_degradation") return kv.value;
+        }
+        return std::numeric_limits<double>::quiet_NaN();
+    };
+    const double jamMainlobeDb = evalSarJam(southLatRad, southLonRad);
+    // Place identical jammer 35 deg east of spotlight target (well outside +/-3 deg SAR mainbeam)
+    const double offLonRad = (-117.0 + (32000.0 / (6371000.0 * std::cos(35.0 * kDeg))) / kDeg) * kDeg;
+    const double jamSidelobeDb = evalSarJam(southLatRad, offLonRad);
+    REQUIRE(std::isfinite(jamMainlobeDb));
+    REQUIRE(std::isfinite(jamSidelobeDb));
+    CHECK(jamMainlobeDb > jamSidelobeDb + 35.0);
+    CHECK(jamMainlobeDb - jamSidelobeDb < 46.0);
+}
+
+TEST_CASE("Pass 13: WeatherRadar ARINC 708 pitch/roll horizon stabilization and unified rain-rate scaling",
+          "[physics][pass13][weather]") {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+
+    ms::Card card;
+    card.id = "pass13-wx";
+    card.family = ms::Family::WeatherRadar;
+    card.parameters["frequency_hz"] = ms::Parameter{9.375e9, "Hz", 0.0, ms::Basis::Assumed, "", ""};
+    card.parameters["mds_dbz_10km"] = ms::Parameter{5.0, "dBZ", 0.0, ms::Basis::Assumed, "", ""};
+    card.parameters["range_max_m"] = ms::Parameter{160000.0, "m", 0.0, ms::Basis::Assumed, "", ""};
+
+    struct WxScene final : ms::Scene {
+        sim::EnvironmentState env{};
+        std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+        double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+        double pathLossDb(std::uint32_t, double) const override { return 100.0; }
+        double surfaceHeightM(double, double) const override { return 0.0; }
+        const std::vector<ms::Emission>& emissions() const override {
+            static const std::vector<ms::Emission> empty;
+            return empty;
+        }
+        const sim::EnvironmentState& environment() const override { return env; }
+    };
+    WxScene sc;
+    sc.env.cloudBaseM = 1500.0;
+    sc.env.precipitation = 0.50; // Unified World/SAR/GroundMap rate: 50 * 0.5^1.6 = 16.4938 mm/h
+
+    auto makeBanked = [](double bankDeg) {
+        sim::VehicleState own{};
+        own.latitudeRad = 0.0;
+        own.longitudeRad = 0.0;
+        own.altitudeMslM = 1800.0;
+        own.altitudeAglM = 1800.0;
+        own.positionEcef[0] = 6378137.0 + 1800.0;
+        own.positionEcef[1] = 0.0;
+        own.positionEcef[2] = 0.0;
+        // At (lat=0, lon=0): North = +Z, East = +Y, Down = -X.
+        // Right-wing-down roll by bankDeg rotates Body +Y toward Down (-X) and Body +Z toward West (-Y).
+        const double cr = std::cos(bankDeg * kDeg);
+        const double sr = std::sin(bankDeg * kDeg);
+        // Columns [BodyX=North, BodyY=cr*East+sr*Down, BodyZ=-sr*East+cr*Down]
+        own.rotationBodyToEcef[0] = 0.0;  own.rotationBodyToEcef[1] = -sr; own.rotationBodyToEcef[2] = -cr;
+        own.rotationBodyToEcef[3] = 0.0;  own.rotationBodyToEcef[4] =  cr; own.rotationBodyToEcef[5] = -sr;
+        own.rotationBodyToEcef[6] = 1.0;  own.rotationBodyToEcef[7] = 0.0; own.rotationBodyToEcef[8] = 0.0;
+        return own;
+    };
+
+    auto runScan = [&](double bankDeg, int& leftHits, int& rightHits, double& outRainRate) {
+        auto wx = ms::weather::makeWeatherRadar(card, 1);
+        REQUIRE(wx != nullptr);
+        ms::PayloadTask t{};
+        t.kind = ms::TaskKind::Search;
+        t.azimuthCentreRad = 0.0;
+        t.elevationCentreRad = 0.0;
+        t.azimuthHalfWidthRad = 45.0 * kDeg;
+        t.rangeScaleM = 80000.0;
+        REQUIRE(wx->begin(t, 0.0) == ms::Reason::None);
+        fsim::Rng rng(13020);
+        wx->step(1.0, makeBanked(bankDeg), sc, rng);
+        std::vector<ms::Contact> cts;
+        wx->contacts(cts);
+        leftHits = rightHits = 0;
+        for (const auto& c : cts) {
+            if (c.azimuthRad < -15.0 * kDeg) ++leftHits;
+            if (c.azimuthRad > 15.0 * kDeg) ++rightHits;
+        }
+        std::vector<ms::PayloadValue> rep;
+        wx->report(rep);
+        outRainRate = 0.0;
+        for (const auto& kv : rep) {
+            if (kv.name && std::string(kv.name) == "rain_rate") outRainRate = kv.value;
+        }
+    };
+
+    int l0 = 0, r0 = 0, l25 = 0, r25 = 0, l60 = 0, r60 = 0;
+    double rain0 = 0.0, rain25 = 0.0, rain60 = 0.0;
+    runScan(0.0, l0, r0, rain0);
+    runScan(25.0, l25, r25, rain25);
+    runScan(60.0, l60, r60, rain60);
+
+    // 1. Unified 50 * p^1.6 rainfall rate matches World.cpp / SarRadar / GroundMapRadar.
+    CHECK(rain0 == Catch::Approx(50.0 * std::pow(0.50, 1.6)).epsilon(1e-6));
+    // 2. Within +/-30 deg ARINC 708 gimbal stabilization limits, 25 deg bank produces identical left & right scans!
+    REQUIRE(l0 > 0);
+    REQUIRE(r0 > 0);
+    CHECK(l25 == l0);
+    CHECK(r25 == r0);
+    // 3. Past +/-30 deg mechanical stop (60 deg right bank -> 30 deg residual tilt), right-wing ray dips into ground!
+    CHECK(r60 < r0);
+}
+
+TEST_CASE("Pass 13: External StoreRcs bridges VHF/UHF Rayleigh roll-off to high-frequency Physical Optics",
+          "[physics][pass13][rcs]") {
+    ms::StoreCard compact{};
+    compact.id = "pass13-compact-pod";
+    compact.storeClass = "pod";
+    compact.parameters["length_m"] = ms::Parameter{1.0, "m", 0.0, ms::Basis::Assumed, "", ""};
+    compact.parameters["diameter_m"] = ms::Parameter{0.15, "m", 0.0, ms::Basis::Assumed, "", ""};
+
+    ms::StoreCard aim120{};
+    aim120.id = "pass13-aim120";
+    aim120.storeClass = "aam";
+    aim120.parameters["length_m"] = ms::Parameter{3.66, "m", 0.0, ms::Basis::Assumed, "", ""};
+    aim120.parameters["diameter_m"] = ms::Parameter{0.178, "m", 0.0, ms::Basis::Assumed, "", ""};
+
+    const double nose[3] = {1.0, 0.0, 0.0};
+    const double side[3] = {0.0, 1.0, 0.0};
+
+    // High-frequency X-band (10 GHz, ka >> 1): retains full calibrated Physical Optics return.
+    const double podSideX = ms::rcs::externalStoreSigmaM2(compact, side, 10.0e9);
+    const double podNoseX = ms::rcs::externalStoreSigmaM2(compact, nose, 10.0e9);
+    const double aamNoseX = ms::rcs::externalStoreSigmaM2(aim120, nose, 10.0e9);
+    CHECK(podSideX > 0.30);
+    CHECK(podNoseX > 0.02);
+    CHECK(aamNoseX > 0.015);
+
+    // Low-frequency VHF (100 MHz, lambda = 3.0 m): compact pod (L = 0.33 lambda, ka = 0.157) drops steeply in Rayleigh regime!
+    const double podSideVhf = ms::rcs::externalStoreSigmaM2(compact, side, 100.0e6);
+    const double podNoseVhf = ms::rcs::externalStoreSigmaM2(compact, nose, 100.0e6);
+    const double aamNoseVhf = ms::rcs::externalStoreSigmaM2(aim120, nose, 100.0e6);
+    CHECK(podSideVhf < podSideX * 0.10);  // > 10 dB Rayleigh drop below X-band PO
+    CHECK(podNoseVhf < podNoseX * 0.03);  // > 15 dB Rayleigh cavity/corner drop
+    CHECK(aamNoseVhf < aamNoseX * 0.05);  // > 13 dB Rayleigh nose-on drop for thin missile at VHF
+}
+
+TEST_CASE("Pass 13: DIRCM ignores receding burning missiles and engages genuine inbound threats",
+          "[physics][pass13][dircm]") {
+    const std::filesystem::path payloadDir = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "payloads";
+    std::vector<std::string> cardErrs;
+    const auto dircmCard = ms::readCard(payloadDir / "an-aaq-24.json", cardErrs);
+    REQUIRE(dircmCard != nullptr);
+    auto dircm = ms::ea::makeDircm(*dircmCard, 1);
+    REQUIRE(dircm != nullptr);
+
+    sim::VehicleState own{};
+    own.altitudeMslM = 5000.0;
+    own.positionEcef[0] = 6378137.0 + 5000.0;
+    own.rotationBodyToEcef[0] = own.rotationBodyToEcef[4] = own.rotationBodyToEcef[8] = 1.0;
+
+    // Closer missile (id=61, 1.5 km) is BURNING but actively flying AWAY (+500 m/s along +X -> closingMs = -500).
+    sim::VehicleState receding = own;
+    receding.positionEcef[0] += 1500.0;
+    receding.velocityBodyMs[0] = 500.0;
+
+    // Farther missile (id=62, 4.0 km) is BURNING and closing (-450 m/s along +X -> closingMs = +450).
+    sim::VehicleState inbound = own;
+    inbound.positionEcef[0] += 4000.0;
+    inbound.velocityBodyMs[0] = -450.0;
+
+    struct DualMissileScene final : ms::Scene {
+        const sim::VehicleState* a = nullptr;
+        const sim::VehicleState* b = nullptr;
+        bool includeInbound = false;
+        sim::EnvironmentState env{};
+        std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+            std::size_t n = 0;
+            if (a && n < max) { ids[n] = 61u; states[n] = a; ++n; }
+            if (includeInbound && b && n < max) { ids[n] = 62u; states[n] = b; ++n; }
+            return n;
+        }
+        double sigma(std::uint32_t, double, double, double&) const override { return 0.1; }
+        double pathLossDb(std::uint32_t, double) const override { return 100.0; }
+        const std::vector<ms::Emission>& emissions() const override {
+            static const std::vector<ms::Emission> empty;
+            return empty;
+        }
+        const sim::EnvironmentState& environment() const override { return env; }
+        ms::Role role(std::uint32_t) const override { return ms::Role::Weapon; }
+        bool weaponBurning(std::uint32_t) const override { return true; }
+        bool masked(std::uint32_t, double) const override { return false; }
+    };
+
+    DualMissileScene sc;
+    sc.a = &receding;
+    sc.b = &inbound;
+    fsim::Rng rng(13030);
+
+    // 1. Only receding burning missile present -> DIRCM must NOT waste laser on it.
+    for (int i = 0; i <= 20; ++i) dircm->step(i * 0.05, own, sc, rng);
+    ms::DircmBeam beam{};
+    CHECK_FALSE(dircm->dircmBeam(beam));
+
+    // 2. Add farther inbound burning missile -> single turret ignores closer receding missile and lases inbound id=62!
+    sc.includeInbound = true;
+    for (int i = 21; i <= 40; ++i) dircm->step(i * 0.05, own, sc, rng);
+    REQUIRE(dircm->dircmBeam(beam));
+    CHECK(beam.target == 62u);
 }

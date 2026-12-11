@@ -166,9 +166,29 @@ public:
         geom::toBody(own, los, body);
         geom::angles(body, beamAzRad_, beamElRad_);
 
-        // Side-looking cross-track azimuth squint check: SAR cannot resolve cross-range
-        // Doppler along the velocity ground track (|sin(az)| < 0.20, i.e., within ~11.5 deg of nose/tail).
-        const double crossTrackSin = std::fabs(std::sin(beamAzRad_));
+        // Side-looking cross-track ground-track squint relative to actual 3-D velocity ground track
+        // (Curlander & McDonough / Carrara): SAR Range-Doppler Jacobian vanishes along the velocity
+        // ground track regardless of aircraft crosswind crab, bank angle, or pitch attitude.
+        const double slOwn = std::sin(own.latitudeRad), clOwn = std::cos(own.latitudeRad);
+        const double soOwn = std::sin(own.longitudeRad), coOwn = std::cos(own.longitudeRad);
+        const double ownUp[3] = {clOwn * coOwn, clOwn * soOwn, slOwn};
+        const double velUp = geom::dot3(velEcef, ownUp);
+        const double velH[3] = {velEcef[0] - velUp * ownUp[0],
+                                velEcef[1] - velUp * ownUp[1],
+                                velEcef[2] - velUp * ownUp[2]};
+        const double velHMag = geom::norm3(velH);
+        const double losUp = geom::dot3(los, ownUp);
+        const double losH[3] = {los[0] - losUp * ownUp[0],
+                                los[1] - losUp * ownUp[1],
+                                los[2] - losUp * ownUp[2]};
+        const double losHMag = geom::norm3(losH);
+        double crossTrackSin = 0.0;
+        if (velHMag > 1.0 && losHMag > 1e-6) {
+            const double cosTrack = std::clamp(geom::dot3(velH, losH) / (velHMag * losHMag), -1.0, 1.0);
+            crossTrackSin = std::sqrt(std::max(0.0, 1.0 - cosTrack * cosTrack));
+        } else {
+            crossTrackSin = std::fabs(std::sin(beamAzRad_));
+        }
         if (crossTrackSin < 0.20) {
             collecting_ = false;
             finished_ = Reason::OutOfReach;
@@ -188,7 +208,11 @@ public:
         const double sinGrazing = std::clamp(rawSinGrazing, 0.05, 0.99);
         const double incidenceRad = std::acos(sinGrazing);
 
-        // Compute in-band RF noise jamming degradation against SAR receiver (exclude DRFM repeaters & crashed jammers)
+        // Compute in-band RF noise jamming degradation against SAR receiver (exclude DRFM repeaters & crashed jammers),
+        // coupling each jammer through the steered spotlight antenna's true mainlobe (+antennaGainDbi_, +/-3 deg 3 dB beam)
+        // vs -8 dBi sidelobe floor (consistent with SarRadar::emission()).
+        constexpr double kSarBeamHalfRad = 3.0 * kDeg;
+        constexpr double kSarSidelobeDbi = -8.0;
         double totalJ0 = 0.0;
         for (const Emission& e : scene.emissions()) {
             if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
@@ -196,8 +220,12 @@ public:
                 e.deceptionMode != EaDeceptionModeV1::Noise) continue;
             const double overlap = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, frequencyHz_, bandwidthHz_);
             if (overlap <= 0.0) continue;
+            double jLos[3];
+            if (!(geom::lineOfSight(own, e.state->positionEcef, jLos) > 1.0)) continue;
+            const double offRad = std::acos(std::clamp(geom::dot3(los, jLos), -1.0, 1.0));
+            const double normOff = offRad / kSarBeamHalfRad;
+            const double rxGain = std::max(kSarSidelobeDbi, antennaGainDbi_ - 3.0103 * normOff * normOff);
             const double txGain = e.gainTowardsDbi(own.positionEcef);
-            const double rxGain = 0.0; // Sidelobe / off-beam average receiver coupling
             const double lossDb = scene.pathLossDb(e.entity, frequencyHz_);
             totalJ0 += ea::receivedJammerDensityWHz(e.powerW, txGain, rxGain, lossDb, e.bandwidthHz, overlap);
         }
