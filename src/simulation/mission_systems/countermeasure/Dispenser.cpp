@@ -279,14 +279,30 @@ double chaffRcsM2(const Decoy& decoy, double ageS, double frequencyHz) noexcept 
     const double persist = (ageS <= holdS) ? 1.0 : std::exp(-(ageS - holdS) / decayTau);
     const double tailFade = 1.0 - std::clamp((ageS - decoy.lifeS * 0.85) / std::max(decoy.lifeS * 0.15, 0.1), 0.0, 1.0);
 
-    // Multi-cut half-wave dipole pack resonance curve: broad plateau across X/Ku/C/S bands,
-    // tapering smoothly off-band (e.g. VHF/UHF long wavelengths).
+    // Physical multi-cut half-wave dipole pack electromagnetic frequency response
+    // (Van Vleck, Bloch & Hamermesh 1947; Butters 1982, IEE Proc. F; Schleher 1999; Skolnik Ch. 11/14):
+    // Typical tactical cartridges (e.g. RR-170/RR-188) bundle dipole cuts across ~0.45*f0..2.0*f0
+    // (e.g. ~4.5-20 GHz covering C/X/Ku for a 10 GHz pack):
+    //   - In-band [fLo, fHi]: resonant half-wave dipole plateau (sigma_avg ~ 0.153 * lambda^2 per resonant cut).
+    //   - Below fLo (Rayleigh region, L << lambda/2): electrically short dipole scattering drops as (f / fLo)^4
+    //     (-12 dB/octave), making X-band chaff physically transparent to VHF/low-UHF early-warning radars.
+    //   - Above fHi (multi-wavelength optical dipole region, L >> lambda/2): tumbling wire average RCS
+    //     scales with lambda^2 as (fHi / f)^2 (-6 dB/octave).
     double freqFactor = 1.0;
     if (std::isfinite(frequencyHz) && frequencyHz > 1e6 && decoy.spec.chaffCenterFreqHz > 1e6) {
-        const double logRatio = std::log2(frequencyHz / decoy.spec.chaffCenterFreqHz);
-        // Flat across ~2 octaves around center band (~2.5-20 GHz for 10 GHz pack), gentle rolloff beyond.
-        const double offBand = std::max(0.0, std::abs(logRatio) - 1.2);
-        freqFactor = std::clamp(std::exp(-0.55 * offBand * offBand), 0.12, 1.0);
+        const double fLo = decoy.spec.chaffCenterFreqHz * 0.45;
+        const double fHi = decoy.spec.chaffCenterFreqHz * 2.00;
+        if (frequencyHz < fLo) {
+            const double r = frequencyHz / fLo;
+            const double r2 = r * r;
+            const double r4 = r2 * r2;
+            freqFactor = (2.0 * r4) / (1.0 + r4);
+        } else if (frequencyHz > fHi) {
+            const double r = fHi / frequencyHz;
+            const double r2 = r * r;
+            freqFactor = (2.0 * r2) / (1.0 + r2);
+        }
+        freqFactor = std::clamp(freqFactor, 1e-6, 1.0);
     }
     return decoy.spec.chaffPeakRcsM2 * bloom * persist * tailFade * freqFactor;
 }

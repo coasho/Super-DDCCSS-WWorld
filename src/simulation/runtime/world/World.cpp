@@ -1359,12 +1359,14 @@ void World::stepDms() {
                 }
             }
 
-            // Effective post-processing jammer power at `to` depends solely on receiver geometry, spread band,
+            // Effective post-processing jammer power (dBW) at `to` depends solely on receiver geometry, spread band,
             // and jammers, never on `from` — cache per step so N-to-N broadcasts evaluate each receiver once.
+            // Accumulate in dBW via log-sum-exp so heavy Ku/Ka-band rain attenuation (>300 dB) never underflows or
+            // gets distorted by an artificial linear power floor.
             const RxJamKey rjk{to, spec.frequencyHz, ssLoHz, ssHiHz, rxGainDbi, processingGainDb, spec.lineOfSight};
-            double effJamW = 0.0;
+            double effJamDbw = -std::numeric_limits<double>::infinity();
             if (const auto it = rxJamCache_.find(rjk); it != rxJamCache_.end()) {
-                effJamW = it->second;
+                effJamDbw = it->second;
             } else {
                 double latB = 0.0, lonB = 0.0, hB = 0.0;
                 if (!locate(to, latB, lonB, hB)) return false;
@@ -1375,8 +1377,9 @@ void World::stepDms() {
                 } else {
                     ms::rf::geodeticToEcef(latB, lonB, hB, rxEcef);
                 }
+                const double gpDb = std::max(0.0, processingGainDb);
                 for (const ms::Emission& em : world.noiseJammers_) {
-                    if (!em.state || em.entity == to) continue;
+                    if (!em.state || em.entity == to || !(em.powerW > 0.0)) continue;
                     const double jBwHz = std::max(1.0, em.bandwidthHz);
                     const double jLo = em.frequencyHz - 0.5 * jBwHz;
                     const double jHi = em.frequencyHz + 0.5 * jBwHz;
@@ -1412,18 +1415,53 @@ void World::stepDms() {
                         }
                     }
                     const double jTxGainDbi = em.gainTowardsDbi(rxEcef);
-                    const double rxTotalW = em.powerW * std::pow(10.0, (jTxGainDbi + rxGainDbi - jamLossDb) / 10.0);
-                    const double rxInSpreadW = rxTotalW * std::clamp(ovSpreadHz / jBwHz, 0.0, 1.0);
-                    if (rxInSpreadW > 0.0 && std::isfinite(rxInSpreadW)) {
-                        effJamW += rxInSpreadW / gpLin;
+                    const double frac = std::clamp(ovSpreadHz / jBwHz, 0.0, 1.0);
+                    if (!(frac > 0.0)) continue;
+                    const double jDbw = 10.0 * std::log10(em.powerW) + jTxGainDbi + rxGainDbi - jamLossDb
+                                      + 10.0 * std::log10(frac) - gpDb;
+                    if (!std::isfinite(jDbw)) continue;
+                    if (!std::isfinite(effJamDbw)) {
+                        effJamDbw = jDbw;
+                    } else {
+                        const double hi = std::max(effJamDbw, jDbw);
+                        const double lo = std::min(effJamDbw, jDbw);
+                        effJamDbw = hi + 10.0 * std::log10(1.0 + std::pow(10.0, (lo - hi) / 10.0));
                     }
                 }
-                rxJamCache_.emplace(rjk, effJamW);
+                rxJamCache_.emplace(rjk, effJamDbw);
             }
-            if (!(effJamW > 0.0)) return false;
-            const double sigLossDb = 20.0 * std::log10(4.0 * kPi * std::max(rangeM, 1.0) * std::max(spec.frequencyHz, 1.0) / kLight);
-            const double rxSignalW = txPowerW * std::pow(10.0, (txGainDbi + rxGainDbi - sigLossDb) / 10.0);
-            const double sirEffDb = 10.0 * std::log10(std::max(rxSignalW, 1e-30) / std::max(effJamW, 1e-35));
+            if (!std::isfinite(effJamDbw)) return false;
+            const double sigFsplDb = 20.0 * std::log10(4.0 * kPi * std::max(rangeM, 1.0) * std::max(spec.frequencyHz, 1.0) / kLight);
+            double sigLossDb = sigFsplDb;
+            // Apply symmetric full-path excess loss (ITU-R P.528 diffraction + P.676 gas + P.838 rain) to the
+            // friendly signal path as well as the jammer path so rain/atmosphere/horizon degrade both honestly.
+            if (spec.lineOfSight) {
+                const bool sFwd = from < to;
+                const PathKey sKey{sFwd ? from : to, sFwd ? to : from, spec.frequencyHz};
+                if (const PathExcess* cached = world.pathExcess_.find(sKey);
+                    cached && cached->hasLoss && world.simTime_ - cached->timeS < 1.0) {
+                    sigLossDb = sigFsplDb + cached->excessDb;
+                } else {
+                    double latA = 0.0, lonA = 0.0, hA = 0.0;
+                    double latB = 0.0, lonB = 0.0, hB = 0.0;
+                    if (locate(from, latA, lonA, hA) && locate(to, latB, lonB, hB)) {
+                        ms::rf::PathOptions po;
+                        po.frequencyHz = spec.frequencyHz;
+                        po.ground = world.ground_.get();
+                        world.applyEnvironmentRain(po);
+                        const ms::rf::Terminal tA{latA, lonA, hA};
+                        const ms::rf::Terminal tB{latB, lonB, hB};
+                        const auto path = sFwd ? ms::rf::computePath(tA, tB, po) : ms::rf::computePath(tB, tA, po);
+                        if (std::isfinite(path.totalDb) && std::isfinite(path.freeSpaceDb)) {
+                            const double excess = std::max(0.0, path.totalDb - path.freeSpaceDb);
+                            world.pathExcess_.put(sKey, PathExcess{world.simTime_, excess, path.terrainMasked, true});
+                            sigLossDb = sigFsplDb + excess;
+                        }
+                    }
+                }
+            }
+            const double rxSignalDbw = 10.0 * std::log10(std::max(txPowerW, 1e-12)) + txGainDbi + rxGainDbi - sigLossDb;
+            const double sirEffDb = rxSignalDbw - effJamDbw;
             return sirEffDb < kRequiredSirDb;
         }
     };

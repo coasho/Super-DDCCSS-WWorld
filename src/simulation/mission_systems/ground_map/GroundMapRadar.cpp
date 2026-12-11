@@ -149,7 +149,11 @@ public:
 
         const double belowH = scene.surfaceHeightM(own.latitudeRad, own.longitudeRad);
         const double aglM = std::max(30.0, std::isfinite(belowH) ? (own.altitudeMslM - belowH) : own.altitudeAglM);
-        const double horizonM = std::sqrt(2.0 * kEffEarthRadiusM * aglM);
+        const double hHorizonOwnM = std::max(30.0, std::max(own.altitudeMslM, aglM));
+        // Scan bound spans ownship MSL horizon plus elevated mountain visibility (~3000 m peaks);
+        // per-bin ridge occlusion and exact 4/3-Earth horizon culling below drop any truly occluded patch.
+        const double horizonM = std::sqrt(2.0 * kEffEarthRadiusM * hHorizonOwnM) +
+                                std::sqrt(2.0 * kEffEarthRadiusM * 3000.0);
         const double rMax = std::min(maxRangeM_, std::max(5000.0, horizonM));
         const double rMin = std::clamp(1.2 * aglM, 2500.0, 12000.0);
         if (!(rMax > rMin)) return;
@@ -195,6 +199,7 @@ public:
 
             // Track highest terrain grazing elevation seen so far along this azimuth ray for true ridge shadowing.
             double maxElevRad = -0.5 * kPi;
+            double prevTerrH = std::isfinite(belowH) ? belowH : 0.0;
             for (int ir = 0; ir < kRangeBins; ++ir) {
                 const double rGround = rMin * std::pow(ratio, static_cast<double>(ir));
                 if (rGround > rMax) break;
@@ -217,6 +222,7 @@ public:
                 // Ridge occlusion: terrain falling below a closer ridge's sightline lies in radar shadow
                 if (rayElevRad < maxElevRad - 1e-4) {
                     ++shadowedCells_;
+                    prevTerrH = terrH;
                     continue;
                 }
                 maxElevRad = rayElevRad;
@@ -225,9 +231,29 @@ public:
                 minClearanceM_ = std::min(minClearanceM_, clearance);
                 maxTerrainH_ = std::max(maxTerrainH_, terrH);
 
-                // Grazing angle psi at surface patch (curved 4/3-Earth)
-                const double sinPsi = std::clamp(
-                    (own.altitudeMslM - terrH - curvDropM) / std::max(slantRangeM, 1.0), 0.005, 0.995);
+                // Exact 4/3-Earth horizon check & surface grazing angle psi:
+                // First, cull any patch beyond the combined curved sea-level radio horizon.
+                // Second, for flat/descending surfaces at or below ownship altitude, cull patches
+                // past the local tangent horizon (own.altitudeMslM - terrH - curvDropM <= 0).
+                // Rising mountain/island slopes above closer terrain remain illuminated on their front face.
+                const double maxCombinedHorizonM =
+                    std::sqrt(2.0 * kEffEarthRadiusM * std::max(0.0, own.altitudeMslM)) +
+                    std::sqrt(2.0 * kEffEarthRadiusM * std::max(0.0, terrH));
+                if (rGround > maxCombinedHorizonM) {
+                    ++shadowedCells_;
+                    prevTerrH = terrH;
+                    continue;
+                }
+                const double rawGrazingNum = own.altitudeMslM - terrH - curvDropM;
+                const bool risingFace = (terrH > own.altitudeMslM) || (terrH > prevTerrH + 5.0);
+                prevTerrH = terrH;
+                if (!risingFace && rawGrazingNum <= 0.0) {
+                    ++shadowedCells_;
+                    continue;
+                }
+                const double sinPsi = (risingFace && rawGrazingNum <= 0.0)
+                                          ? 0.25 // Elevated mountain/island front face illuminated across horizon
+                                          : std::clamp(rawGrazingNum / std::max(slantRangeM, 1.0), 0.005, 0.995);
                 const double cosPsi = std::sqrt(std::max(1e-4, 1.0 - sinPsi * sinPsi));
                 const double gamma = isSea ? gammaSea : gammaLand;
                 const double sigma0 = gamma * sinPsi;
@@ -266,9 +292,27 @@ public:
                 const double sigmaAz = std::hypot(beamwidthRad_ / (1.6 * root), 0.15 * beamwidthRad_);
                 const double sigmaR = std::hypot(rangeResM_ / root, 0.25 * rangeResM_);
                 const double measAz = az + sigmaAz * rng.normal();
-                const double measEl = rayElevRad + sigmaAz * rng.normal();
+                const double measEl = std::clamp(rayElevRad + sigmaAz * rng.normal(), -0.49 * kPi, 0.49 * kPi);
                 const double measR = std::max(100.0, slantRangeM + sigmaR * rng.normal());
                 const double sigma0Db = 10.0 * std::log10(std::max(sigma0, 1e-12)) + 0.8 * rng.normal();
+
+                // Back-project noisy real-beam (measAz, measEl, measR) from the stabilized horizontal frame
+                // into ECEF -> geodetic coordinates (with inverse 4/3-Earth refraction correction) so Agent
+                // terrain contacts carry honest SNR-scaled measurement uncertainty instead of raw ground truth.
+                const double cma = std::cos(measAz), sma = std::sin(measAz);
+                const double cme = std::cos(measEl), sme = std::sin(measEl);
+                const double measDirEcef[3] = {
+                    cme * (cma * fwdHoriz[0] + sma * rightHoriz[0]) + sme * ownUp[0],
+                    cme * (cma * fwdHoriz[1] + sma * rightHoriz[1]) + sme * ownUp[1],
+                    cme * (cma * fwdHoriz[2] + sma * rightHoriz[2]) + sme * ownUp[2]};
+                const double measEcef[3] = {
+                    own.positionEcef[0] + measR * measDirEcef[0],
+                    own.positionEcef[1] + measR * measDirEcef[1],
+                    own.positionEcef[2] + measR * measDirEcef[2]};
+                double estLat = lat, estLon = lon, estHRaw = terrH;
+                ecefToGeodetic(measEcef, estLat, estLon, estHRaw);
+                const double rHorizMeas = measR * cme;
+                const double estH = estHRaw - (rHorizMeas * rHorizMeas) / (8.0 * 6371000.0);
 
                 Contact c;
                 c.id = ++serial_;
@@ -280,9 +324,9 @@ public:
                 c.elevationRad = measEl;
                 c.bearingSigmaRad = sigmaAz;
                 c.rangeM = measR;
-                c.latitudeRad = lat;
-                c.longitudeRad = lon;
-                c.heightM = terrH;
+                c.latitudeRad = estLat;
+                c.longitudeRad = estLon;
+                c.heightM = estH;
                 c.strengthDb = sigma0Db;
                 c.sizeM = std::max(rangeResM_, slantRangeM * beamwidthRad_);
                 contacts_.push_back(c);

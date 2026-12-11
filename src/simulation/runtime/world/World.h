@@ -1406,6 +1406,8 @@ private:
     std::vector<ms::Emission> emissions_; ///< what radiates this step: every vehicle's radars, jammers and datalink carriers
     std::vector<ms::Emission> noiseJammers_;     ///< pre-filtered Noise EA emissions for O(J) radar/IFF/weapon-link jamming
     std::vector<ms::Emission> deceptionJammers_; ///< pre-filtered DRFM/deception EA emissions for O(J) false-echo queries
+    mutable std::vector<ms::Emission> eaGatherBuf_;  ///< reusable scratch buffer for gatherActiveEaEmissions (zero per-tick alloc)
+    mutable std::vector<ms::Emission> eaScratchBuf_; ///< reusable per-entity emission scratch inside gatherActiveEaEmissions
     std::vector<sim::VehicleState> c2EmissionStates_; ///< synthetic carrier states for C2 nodes emitting datalink traffic
     std::vector<ms::Decoy> activeFlares_; ///< active pyrotechnic flares visible to optical/IR sensors this step
     /// Active radar chaff dipole cloud exposed to airborne AMTI radars this step.

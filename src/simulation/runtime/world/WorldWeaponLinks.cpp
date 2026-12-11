@@ -8,6 +8,7 @@
 #include "simulation/flight/JsbsimModel.h"
 #include "foundation/core/Geodesy.h"
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <atomic>
 #include <cmath>
@@ -187,11 +188,10 @@ ms::weapon::WeaponLinkPathV1 World::weaponLinkPathV1(const Entry& a,const Entry&
         clear=!masked&&std::isfinite(slantRangeM);
     }
     if(clear&&std::isfinite(totalDb)) {
-        std::vector<ms::Emission> localJammers;
         const std::vector<ms::Emission>* jammersPtr=&noiseJammers_;
         if(emissions_.empty()) {
-            gatherActiveEaEmissions(states,localJammers);
-            jammersPtr=&localJammers;
+            gatherActiveEaEmissions(states,eaGatherBuf_);
+            jammersPtr=&eaGatherBuf_;
         }
         if(!jammersPtr->empty()) {
             // Evaluate live in-band RF noise jamming at receiver `b` against weapon datalink (Torrieri / Poisel):
@@ -256,6 +256,13 @@ ms::weapon::WeaponLinkPathV1 World::weaponLinkPathV1(const Entry& a,const Entry&
 void World::evaluateWeaponGnssJamming() {
     if(weaponLinksV1_.empty())return;
     const auto states=pool_->states();
+    bool anyLiveWeapon=false;
+    for(const auto& pair:weaponLinksV1_) {
+        const Entry* w=entry(pair.first);
+        if(w&&!w->weaponEnded&&w->slot<states.size()){anyLiveWeapon=true;break;}
+    }
+    if(!anyLiveWeapon)return;
+
     constexpr double kGpsL1Hz=1.57542e9;
     constexpr double kGpsL2Hz=1.22760e9;
     constexpr double kGpsBwHz=20.46e6;          // IS-GPS-200 P(Y)-code null-to-null bandwidth
@@ -264,28 +271,44 @@ void World::evaluateWeaponGnssJamming() {
     constexpr double kAntiJamDb=24.0;           // Military SAASM processing gain margin (Groves Eq. 8.35)
     constexpr double kLockThresholdDbHz=22.0;   // Code/carrier tracking lock threshold (dB-Hz)
 
-    std::vector<ms::Emission> activeJammers;
-    gatherActiveEaEmissions(states,activeJammers);
-    std::vector<const ms::Emission*> gnssJammers;
-    for(const ms::Emission& em:activeJammers) {
+    gatherActiveEaEmissions(states,eaGatherBuf_);
+    std::array<const ms::Emission*,64> gnssJammers{};
+    std::size_t gnssJammerCount=0;
+    for(const ms::Emission& em:eaGatherBuf_) {
+        if(gnssJammerCount>=gnssJammers.size())break;
         if(em.mode!=ms::EmitterMode::Jammer||!em.state||em.deceptionMode!=ms::EaDeceptionModeV1::Noise)continue;
         if(ms::ea::spectralOverlap(em.frequencyHz,em.bandwidthHz,kGpsL1Hz,kGpsBwHz)>0.0||
            ms::ea::spectralOverlap(em.frequencyHz,em.bandwidthHz,kGpsL2Hz,kGpsBwHz)>0.0) {
-            gnssJammers.push_back(&em);
+            gnssJammers[gnssJammerCount++]=&em;
         }
     }
     for(auto& pair:weaponLinksV1_) {
         Entry* w=entry(pair.first);
         if(!w||w->weaponEnded||w->slot>=states.size())continue;
-        if(gnssJammers.empty()) {
-            if(w->pntCoupling.gnssDenied)w->sensed.gnssValid=true;
-            w->pntCoupling.active=false;
-            w->pntCoupling.gnssDenied=false;
-            continue;
-        }
         const auto& ws=states[w->slot];
+        // RTCA DO-228 dorsal hemispherical GNSS antenna zenith & attitude sky-shadowing:
+        // Body +Z is down, so dorsal antenna zenith is -body_z in ECEF = (-R[2], -R[5], -R[8]).
+        const double sl=std::sin(ws.latitudeRad),cl=std::cos(ws.latitudeRad);
+        const double so=std::sin(ws.longitudeRad),co=std::cos(ws.longitudeRad);
+        const double earthUp[3]={cl*co,cl*so,sl};
+        double dorsalUp[3]={-ws.rotationBodyToEcef[2],-ws.rotationBodyToEcef[5],-ws.rotationBodyToEcef[8]};
+        const double duNorm=std::sqrt(dorsalUp[0]*dorsalUp[0]+dorsalUp[1]*dorsalUp[1]+dorsalUp[2]*dorsalUp[2]);
+        const bool isDefaultUnsetAttitude=
+            (ws.eulerRad[0]==0.0&&ws.eulerRad[1]==0.0&&ws.eulerRad[2]==0.0&&
+             ws.rotationBodyToEcef[0]==1.0&&ws.rotationBodyToEcef[4]==1.0&&ws.rotationBodyToEcef[8]==1.0&&
+             ws.rotationBodyToEcef[1]==0.0&&ws.rotationBodyToEcef[2]==0.0&&ws.rotationBodyToEcef[3]==0.0&&
+             ws.rotationBodyToEcef[5]==0.0&&ws.rotationBodyToEcef[6]==0.0&&ws.rotationBodyToEcef[7]==0.0);
+        if(!isDefaultUnsetAttitude&&duNorm>0.5&&std::isfinite(duNorm)) {
+            dorsalUp[0]/=duNorm;dorsalUp[1]/=duNorm;dorsalUp[2]/=duNorm;
+        } else {
+            dorsalUp[0]=earthUp[0];dorsalUp[1]=earthUp[1];dorsalUp[2]=earthUp[2];
+        }
+        const double cosZenith=std::clamp(dorsalUp[0]*earthUp[0]+dorsalUp[1]*earthUp[1]+dorsalUp[2]*earthUp[2],-1.0,1.0);
+        const double skyLossDb=ms::pnt::dorsalGnssSkyLossDb(cosZenith);
+
         double j0L1=0.0,j0L2=0.0;
-        for(const ms::Emission* em:gnssJammers) {
+        for(std::size_t ji=0;ji<gnssJammerCount;++ji) {
+            const ms::Emission* em=gnssJammers[ji];
             if(em->entity==w->info.id)continue;
             const double ov1=ms::ea::spectralOverlap(em->frequencyHz,em->bandwidthHz,kGpsL1Hz,kGpsBwHz);
             const double ov2=ms::ea::spectralOverlap(em->frequencyHz,em->bandwidthHz,kGpsL2Hz,kGpsBwHz);
@@ -295,6 +318,9 @@ void World::evaluateWeaponGnssJamming() {
                 const double dy=ws.positionEcef[1]-em->state->positionEcef[1];
                 const double dz=ws.positionEcef[2]-em->state->positionEcef[2];
                 const double slant=std::max(1.0,std::sqrt(dx*dx+dy*dy+dz*dz));
+                // Direction from weapon toward jammer: (-dx, -dy, -dz) / slant; elevation above weapon dorsal plane
+                const double sinJamEl=std::clamp((-dx*dorsalUp[0]-dy*dorsalUp[1]-dz*dorsalUp[2])/slant,-1.0,1.0);
+                const double rxGainDbi=ms::pnt::dorsalGnssAntennaGainDbi(std::asin(sinJamEl));
                 const bool highAlt=(em->state->altitudeAglM>500.0&&ws.altitudeAglM>500.0);
                 const std::uint32_t idLo=std::min(em->entity,w->info.id),idHi=std::max(em->entity,w->info.id);
                 const double kTtlS=highAlt?0.25:0.0;
@@ -357,15 +383,15 @@ void World::evaluateWeaponGnssJamming() {
                 constexpr double kFourPiOverC=4.0*3.14159265358979323846/299792458.0;
                 if(ov1>0.0&&!masked1) {
                     const double totalDb=20.0*std::log10(kFourPiOverC*slant*kGpsL1Hz)+excess1;
-                    j0L1+=ms::ea::receivedJammerDensityWHz(em->powerW,txGain,0.0,totalDb,em->bandwidthHz,ov1);
+                    j0L1+=ms::ea::receivedJammerDensityWHz(em->powerW,txGain,rxGainDbi,totalDb,em->bandwidthHz,ov1);
                 }
                 if(ov2>0.0&&!masked2) {
                     const double totalDb=20.0*std::log10(kFourPiOverC*slant*kGpsL2Hz)+excess2;
-                    j0L2+=ms::ea::receivedJammerDensityWHz(em->powerW,txGain,0.0,totalDb,em->bandwidthHz,ov2);
+                    j0L2+=ms::ea::receivedJammerDensityWHz(em->powerW,txGain,rxGainDbi,totalDb,em->bandwidthHz,ov2);
                 }
             }
         }
-        const double cn0=ms::pnt::effectiveGnssCn0DbHz(kCarrierDbw,kNoiseFigureDb,std::min(j0L1,j0L2),kAntiJamDb);
+        const double cn0=ms::pnt::effectiveGnssCn0DbHz(kCarrierDbw-skyLossDb,kNoiseFigureDb,std::min(j0L1,j0L2),kAntiJamDb);
         const bool denied=(cn0<kLockThresholdDbHz);
         if(w->pntCoupling.gnssDenied&&!denied)w->sensed.gnssValid=true;
         w->pntCoupling.active=denied;

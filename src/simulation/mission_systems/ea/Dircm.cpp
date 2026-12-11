@@ -117,7 +117,12 @@ public:
             double azRad = 0.0;
             double elRad = 0.0;
         };
-        std::vector<Threat> threats;
+        constexpr std::size_t kMaxThreats = 64u;
+        std::array<Threat, kMaxThreats> threats{};
+        std::size_t threatCount = 0;
+        auto threatBefore = [](const Threat& a, const Threat& b) noexcept {
+            return (a.rangeM != b.rangeM) ? (a.rangeM < b.rangeM) : (a.id < b.id);
+        };
         {
             constexpr std::size_t kMax = 512;
             std::uint32_t ids[kMax];
@@ -155,12 +160,15 @@ public:
                 double az = 0.0, el = 0.0;
                 geom::angles(body, az, el);
                 if (el < elMinRad_ || el > elMaxRad_) continue;
-                threats.push_back({id, range, az, el});
+                const Threat cand{id, range, az, el};
+                if (threatCount < kMaxThreats) {
+                    threats[threatCount++] = cand;
+                } else {
+                    auto worst = std::max_element(threats.begin(), threats.end(), threatBefore);
+                    if (threatBefore(cand, *worst)) *worst = cand;
+                }
             }
-            std::sort(threats.begin(), threats.end(), [](const Threat& a, const Threat& b) {
-                if (a.rangeM != b.rangeM) return a.rangeM < b.rangeM;
-                return a.id < b.id;
-            });
+            std::sort(threats.begin(), threats.begin() + static_cast<std::ptrdiff_t>(threatCount), threatBefore);
         }
 
         // Assign distinct goals to each turret head (preserve existing turret-to-threat stickiness to avoid thrashing).
@@ -169,8 +177,13 @@ public:
         std::array<double, kMaxTurrets> goalEl{};
         std::array<std::uint32_t, kMaxTurrets> goalTarget{};
         std::array<bool, kMaxTurrets> reservedTurret{};
-        std::vector<std::uint32_t> claimedTargets;
-        claimedTargets.reserve(kMaxTurrets);
+        std::array<std::uint32_t, kMaxTurrets> claimedTargets{};
+        std::size_t claimedCount = 0;
+        auto isClaimed = [&](std::uint32_t id) noexcept {
+            for (std::size_t i = 0; i < claimedCount; ++i)
+                if (claimedTargets[i] == id) return true;
+            return false;
+        };
 
         // Turret 0 serves any explicit cued or sector task first.
         if (taskActive_ && contactAcquired_) {
@@ -179,7 +192,7 @@ public:
             goalEl[0] = cmdElRad_;
             goalTarget[0] = cuedTarget_;
             reservedTurret[0] = true;
-            if (cuedTarget_ != 0) claimedTargets.push_back(cuedTarget_);
+            if (cuedTarget_ != 0 && claimedCount < kMaxTurrets) claimedTargets[claimedCount++] = cuedTarget_;
         }
 
         // Multi-turret fits preserve existing turret-to-threat stickiness to avoid thrashing between simultaneous threats;
@@ -187,24 +200,28 @@ public:
         if (turrets_ > 1u) {
             for (std::size_t ti = 0; ti < turrets_; ++ti) {
                 if (reservedTurret[ti] || heads_[ti].trackedTarget == 0) continue;
-                const auto it = std::find_if(threats.begin(), threats.end(), [&](const Threat& th) {
-                    return th.id == heads_[ti].trackedTarget;
-                });
-                if (it != threats.end() &&
-                    std::find(claimedTargets.begin(), claimedTargets.end(), it->id) == claimedTargets.end()) {
+                const Threat* found = nullptr;
+                for (std::size_t k = 0; k < threatCount; ++k) {
+                    if (threats[k].id == heads_[ti].trackedTarget) {
+                        found = &threats[k];
+                        break;
+                    }
+                }
+                if (found && !isClaimed(found->id)) {
                     hasGoal[ti] = true;
-                    goalAz[ti] = it->azRad;
-                    goalEl[ti] = it->elRad;
-                    goalTarget[ti] = it->id;
+                    goalAz[ti] = found->azRad;
+                    goalEl[ti] = found->elRad;
+                    goalTarget[ti] = found->id;
                     reservedTurret[ti] = true;
-                    claimedTargets.push_back(it->id);
+                    if (claimedCount < kMaxTurrets) claimedTargets[claimedCount++] = found->id;
                 }
             }
         }
 
         // Assign remaining nearest unclaimed threats to any free turrets.
-        for (const Threat& th : threats) {
-            if (std::find(claimedTargets.begin(), claimedTargets.end(), th.id) != claimedTargets.end()) continue;
+        for (std::size_t k = 0; k < threatCount; ++k) {
+            const Threat& th = threats[k];
+            if (isClaimed(th.id)) continue;
             for (std::size_t ti = 0; ti < turrets_; ++ti) {
                 if (reservedTurret[ti]) continue;
                 hasGoal[ti] = true;
@@ -212,12 +229,19 @@ public:
                 goalEl[ti] = th.elRad;
                 goalTarget[ti] = th.id;
                 reservedTurret[ti] = true;
-                claimedTargets.push_back(th.id);
+                if (claimedCount < kMaxTurrets) claimedTargets[claimedCount++] = th.id;
                 break;
             }
         }
 
-        // Step finite-rate servo slew, acquisition lock latency, and MWIR jam-code modulation per turret.
+        // Step finite-rate spherical great-circle servo slew (SLERP on S^2), exact spherical fine-track
+        // FOV gating (avoiding nadir/zenith cos(el) azimuth distortion), acquisition lock latency, and MWIR modulation.
+        auto azElToDir = [](double az, double el, double out[3]) noexcept {
+            const double ce = std::cos(el);
+            out[0] = ce * std::cos(az);
+            out[1] = ce * std::sin(az);
+            out[2] = -std::sin(el);
+        };
         for (std::size_t ti = 0; ti < turrets_; ++ti) {
             TurretHead& h = heads_[ti];
             if (!hasGoal[ti]) {
@@ -236,19 +260,46 @@ public:
             }
 
             const double maxStep = (dt > 0.0) ? (slewRateRadS_ * dt) : 0.0;
-            const double dAz = std::remainder(goalAz[ti] - h.azRad, 2.0 * kPi);
-            const double dEl = goalEl[ti] - h.elRad;
-            const double err = std::hypot(dAz, dEl);
+            const double clampedGoalEl = std::clamp(goalEl[ti], elMinRad_, elMaxRad_);
+            double curDir[3], goalDir[3];
+            azElToDir(h.azRad, h.elRad, curDir);
+            azElToDir(goalAz[ti], clampedGoalEl, goalDir);
+            const double err = std::acos(std::clamp(geom::dot3(curDir, goalDir), -1.0, 1.0));
             if (err <= maxStep || err <= 1e-9) {
                 h.azRad = std::remainder(goalAz[ti], 2.0 * kPi);
-                h.elRad = std::clamp(goalEl[ti], elMinRad_, elMaxRad_);
+                h.elRad = clampedGoalEl;
             } else if (maxStep > 0.0) {
-                const double scale = maxStep / err;
-                h.azRad = std::remainder(h.azRad + dAz * scale, 2.0 * kPi);
-                h.elRad = std::clamp(h.elRad + dEl * scale, elMinRad_, elMaxRad_);
+                const double sinErr = std::sin(err);
+                double nextDir[3];
+                if (sinErr > 1e-6) {
+                    const double frac = maxStep / err;
+                    const double w0 = std::sin((1.0 - frac) * err) / sinErr;
+                    const double w1 = std::sin(frac * err) / sinErr;
+                    for (int c = 0; c < 3; ++c) nextDir[c] = w0 * curDir[c] + w1 * goalDir[c];
+                } else {
+                    // Antipodal (~180 deg) target: rotate along an orthogonal tangent vector toward goal elevation.
+                    const double midAz = std::remainder(h.azRad + 0.5 * kPi, 2.0 * kPi);
+                    double refDir[3];
+                    azElToDir(midAz, std::clamp(0.5 * (h.elRad + clampedGoalEl), elMinRad_, elMaxRad_), refDir);
+                    const double d = geom::dot3(curDir, refDir);
+                    double ortho[3] = {refDir[0] - d * curDir[0], refDir[1] - d * curDir[1], refDir[2] - d * curDir[2]};
+                    const double on = geom::norm3(ortho);
+                    if (on > 1e-9) {
+                        const double w0 = std::cos(maxStep), w1 = std::sin(maxStep) / on;
+                        for (int c = 0; c < 3; ++c) nextDir[c] = w0 * curDir[c] + w1 * ortho[c];
+                    } else {
+                        for (int c = 0; c < 3; ++c) nextDir[c] = curDir[c];
+                    }
+                }
+                double nextAz = h.azRad, nextEl = h.elRad;
+                geom::angles(nextDir, nextAz, nextEl);
+                h.azRad = std::remainder(nextAz, 2.0 * kPi);
+                h.elRad = std::clamp(nextEl, elMinRad_, elMaxRad_);
             }
 
-            const double postErr = std::hypot(std::remainder(goalAz[ti] - h.azRad, 2.0 * kPi), goalEl[ti] - h.elRad);
+            double postDir[3];
+            azElToDir(h.azRad, h.elRad, postDir);
+            const double postErr = std::acos(std::clamp(geom::dot3(postDir, goalDir), -1.0, 1.0));
             if (postErr <= fineTrackFovRad_) {
                 h.lockAccumS = std::min(lockTimeS_ + 1.0, h.lockAccumS + dt);
                 h.lasing = (h.lockAccumS + 1e-9 >= lockTimeS_);

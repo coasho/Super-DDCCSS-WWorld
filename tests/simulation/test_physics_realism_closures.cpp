@@ -13,6 +13,7 @@
 #include "simulation/mission_systems/Model.h"
 #include "simulation/mission_systems/comm/CommRelay.h"
 #include "simulation/mission_systems/comm/CommTerminal.h"
+#include "simulation/mission_systems/countermeasure/Dispenser.h"
 #include "simulation/mission_systems/components/implementations/seeker/EngineeringSeekerV3.h"
 #include "simulation/mission_systems/damage/Damage.h"
 #include "simulation/mission_systems/damage/Debris.h"
@@ -2174,7 +2175,7 @@ TEST_CASE("Pass 6: GBU-31 JDAM GNSS aiding and multi-worker BVR salvo lock-free 
         jamSpec.name = "red-gnss-jammer";
         jamSpec.initial.latitudeDeg = 36.08; // ~8.9 km north (~6.5 km after jammer warm-up)
         jamSpec.initial.longitudeDeg = 122.0;
-        jamSpec.initial.altitudeMslM = 7000.0;
+        jamSpec.initial.altitudeMslM = 9000.0; // Above JDAM dorsal GNSS patch (RTCA DO-228 belly shielding attenuates ventral jammers)
         jamSpec.initial.headingDeg = 180.0;
         jamSpec.initial.airspeedTrueMs = 210.0;
         const std::uint32_t jammer = w.createVehicle(jamSpec);
@@ -6290,4 +6291,499 @@ TEST_CASE("Pass 16 Closure 6: Zero-allocation flat hash signal-level radar M-of-
     }
     CHECK(found101);
     CHECK(found202);
+}
+
+TEST_CASE("Pass 17 Closure 1: Chaff dipole Rayleigh f^4 and Van Vleck lambda^2 electromagnetic frequency response",
+          "[physics][pass17][countermeasure][chaff]") {
+    ms::countermeasure::Decoy chaff;
+    chaff.kind = ms::countermeasure::Kind::Chaff;
+    chaff.lifeS = 28.0;
+    chaff.spec = ms::countermeasure::Spec{}; // RR-170A/AL baseline: f0 = 10 GHz, peak = 18 m^2
+
+    const double rcsX = ms::countermeasure::chaffRcsM2(chaff, 2.0, 10.0e9);
+    const double rcs5 = ms::countermeasure::chaffRcsM2(chaff, 2.0, 5.0e9);
+    const double rcs19 = ms::countermeasure::chaffRcsM2(chaff, 2.0, 19.0e9);
+    REQUIRE(rcsX > 15.0);
+    REQUIRE(rcsX <= 18.0);
+    // In-band resonant multi-cut dipole plateau [0.45*f0, 2.0*f0] = [4.5, 20.0] GHz
+    CHECK(rcs5 == Catch::Approx(rcsX).margin(1e-9));
+    CHECK(rcs19 == Catch::Approx(rcsX).margin(1e-9));
+
+    // Smooth continuity at band edges fLo = 4.5 GHz and fHi = 20.0 GHz
+    CHECK(ms::countermeasure::chaffRcsM2(chaff, 2.0, 4.5e9 - 10.0) == Catch::Approx(rcsX).margin(1e-3));
+    CHECK(ms::countermeasure::chaffRcsM2(chaff, 2.0, 20.0e9 + 10.0) == Catch::Approx(rcsX).margin(1e-3));
+
+    // Below fLo (Rayleigh region L << lambda/2): dipole RCS scales as f^4 (-12 dB/octave),
+    // making X-band chaff physically transparent (>50 dB down) to VHF 150 MHz early-warning radars.
+    const double rcs1G = ms::countermeasure::chaffRcsM2(chaff, 2.0, 1.0e9);
+    const double rcs2G = ms::countermeasure::chaffRcsM2(chaff, 2.0, 2.0e9);
+    const double rcsVhf = ms::countermeasure::chaffRcsM2(chaff, 2.0, 150.0e6);
+    CHECK(rcs1G / rcs2G > 0.055);
+    CHECK(rcs1G / rcs2G < 0.075); // ~1/16 = 0.0625
+    CHECK(rcsVhf / rcsX < 1e-5);  // >50 dB suppression at VHF (eliminating prior fake 0.12 / -9.2 dB floor)
+
+    // Above fHi (Van Vleck multi-wavelength dipole region): average RCS scales as lambda^2 ~ f^-2 (-6 dB/octave).
+    const double rcs40G = ms::countermeasure::chaffRcsM2(chaff, 2.0, 40.0e9);
+    const double rcs80G = ms::countermeasure::chaffRcsM2(chaff, 2.0, 80.0e9);
+    const double rcs160G = ms::countermeasure::chaffRcsM2(chaff, 2.0, 160.0e9);
+    CHECK(rcs80G < rcs40G * 0.35);
+    CHECK(rcs160G / rcs80G > 0.24);
+    CHECK(rcs160G / rcs80G < 0.28); // approaching exact 1/4 = 0.25
+}
+
+TEST_CASE("Pass 17 Closure 2: 4/3-Earth curved RF ray rain intersection and exact reciprocity",
+          "[physics][pass17][rf][rain]") {
+    constexpr double kDeg = units::kDegreesToRadians;
+    constexpr double kEarthM = 6371000.0;
+
+    ms::rf::PathOptions o;
+    o.frequencyHz = 10.0e9;
+    o.rainRateMmH = 35.0;
+    o.rainHeightM = 4500.0;
+    o.polarization = 0;
+
+    // 1. Two fighters at 5000 m MSL (500 m above rainHeightM = 4500 m):
+    //    - Short range (20 km): ray sag = 5.9 m -> stays above 4500 m -> 0 dB rain loss.
+    //    - Long range (320 km): 4/3-Earth sag = 1507 m -> midpoint dips to 3493 m inside rain -> heavy X-band rain loss!
+    const ms::rf::Terminal fA{36.0 * kDeg, 122.0 * kDeg, 5000.0};
+    const ms::rf::Terminal fShort{(36.0 + 20000.0 / (kEarthM * kDeg)) * kDeg, 122.0 * kDeg, 5000.0};
+    const ms::rf::Terminal fLong{(36.0 + 320000.0 / (kEarthM * kDeg)) * kDeg, 122.0 * kDeg, 5000.0};
+
+    const auto pShort = ms::rf::computePath(fA, fShort, o);
+    const auto pLongAB = ms::rf::computePath(fA, fLong, o);
+    const auto pLongBA = ms::rf::computePath(fLong, fA, o);
+    CHECK(pShort.rainDb == Catch::Approx(0.0).margin(1e-9));
+    CHECK(pLongAB.rainDb > 40.0);
+    CHECK(pLongAB.rainDb == Catch::Approx(pLongBA.rainDb).margin(1e-9));
+    CHECK(pLongAB.totalDb == Catch::Approx(pLongBA.totalDb).margin(1e-9));
+
+    // 2. Asymmetric air-to-ground slant (10 km -> 1 km over 250 km): 4/3-Earth curvature bows ray deeper into rain
+    //    than flat-Earth linear interpolation (3500/9000 = 0.3889) and preserves bit-exact reciprocity.
+    const ms::rf::Terminal hi{36.0 * kDeg, 122.0 * kDeg, 10000.0};
+    const ms::rf::Terminal lo{(36.0 + 250000.0 / (kEarthM * kDeg)) * kDeg, 122.0 * kDeg, 1000.0};
+    const auto pSlantHL = ms::rf::computePath(hi, lo, o);
+    const auto pSlantLH = ms::rf::computePath(lo, hi, o);
+    const double flatGamma = ms::rf::rainSpecificDbPerKm(10.0, 35.0, std::fabs(pSlantHL.elevationRad[1]), 0.0);
+    const double flatLinearDb = flatGamma * (pSlantHL.slantRangeM / 1000.0) * ((4500.0 - 1000.0) / (10000.0 - 1000.0));
+    CHECK(pSlantHL.rainDb > flatLinearDb * 1.05);
+    CHECK(pSlantHL.rainDb == Catch::Approx(pSlantLH.rainDb).margin(1e-9));
+    CHECK(pSlantHL.totalDb == Catch::Approx(pSlantLH.totalDb).margin(1e-9));
+}
+
+TEST_CASE("Pass 17 Closure 3: Symmetric ITU-R P.838 rain excess loss on DMS friendly datalink vs jammer",
+          "[physics][pass17][dms][rain][ea]") {
+    constexpr double kDeg = units::kDegreesToRadians;
+    constexpr double kEarthM = 6371000.0;
+
+    auto runKuDms = [&](double precip) -> std::size_t {
+        auto opts = makeOpts("pass17-dms-rain", 17003);
+        session::World w(opts);
+        sim::EnvironmentState env = w.environment();
+        env.cloudBaseM = 3500.0; // rainHeightM = 5000 m, all aircraft at 2000 m inside rain layer
+        env.precipitation = precip;
+        w.setEnvironment(env);
+
+        const double cosLat = std::cos(36.0 * kDeg);
+        session::VehicleSpec txSpec;
+        txSpec.type = "jsbsim:f16c";
+        txSpec.name = "blue-tx";
+        txSpec.initial.latitudeDeg = 36.0;
+        txSpec.initial.longitudeDeg = 122.0;
+        txSpec.initial.altitudeMslM = 2000.0;
+        txSpec.initial.headingDeg = 90.0;
+        txSpec.initial.airspeedTrueMs = 220.0;
+
+        session::VehicleSpec rxSpec = txSpec;
+        rxSpec.name = "blue-rx";
+        rxSpec.initial.longitudeDeg = 122.0 + 135000.0 / (kEarthM * cosLat * kDeg); // 135 km east
+
+        // Closer EA-18G at 50 km north of rx facing north (-8 dBi sidelobe): clear sky leaves positive SIR (+13 dB),
+        // while torrential Ku-band (15 GHz) rain penalizes the 135 km friendly link by ~200 dB more than the 50 km jammer.
+        session::VehicleSpec jamSpec;
+        jamSpec.type = "jsbsim:ea18g";
+        jamSpec.name = "red-ku-jam";
+        jamSpec.initial.latitudeDeg = 36.0 + 50000.0 / (kEarthM * kDeg);
+        jamSpec.initial.longitudeDeg = rxSpec.initial.longitudeDeg;
+        jamSpec.initial.altitudeMslM = 2000.0;
+        jamSpec.initial.headingDeg = 0.0;
+        jamSpec.initial.airspeedTrueMs = 210.0;
+
+        const auto tx = w.createVehicle(txSpec);
+        const auto rx = w.createVehicle(rxSpec);
+        const auto jam = w.createVehicle(jamSpec);
+        REQUIRE(tx != 0u); REQUIRE(rx != 0u); REQUIRE(jam != 0u);
+        holdLevel(w, tx, 90.0, 220.0);
+        holdLevel(w, rx, 90.0, 220.0);
+        holdLevel(w, jam, 0.0, 210.0);
+
+        const int eaIdx = findPayload(w, jam, ms::Family::ElectronicAttack);
+        REQUIRE(eaIdx >= 0);
+        setOperate(w, jam, static_cast<std::uint16_t>(eaIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 220; ++k) {
+            w.step(1);
+            if (w.missionSystems(jam)->payloads()[static_cast<std::size_t>(eaIdx)].state == ms::PayloadState::Operate) break;
+        }
+        REQUIRE(w.missionSystems(jam)->payloads()[static_cast<std::size_t>(eaIdx)].state == ms::PayloadState::Operate);
+
+        comm::NetSpec netSpec;
+        netSpec.name = "ku-tactical-link";
+        netSpec.frequencyHz = 15.0e9;
+        netSpec.dataRateBps = 50000.0;
+        netSpec.rangeM = 220000.0;
+        netSpec.lineOfSight = true;
+        netSpec.latencyS = 0.05;
+        netSpec.jitterS = 0.0;
+        const auto netId = w.createNet(netSpec);
+        REQUIRE(w.joinNet(tx, netId));
+        REQUIRE(w.joinNet(rx, netId));
+        REQUIRE(w.dms().subscribeAll(rx, true));
+
+        ms::PayloadTask kuJam;
+        kuJam.payload = static_cast<std::uint16_t>(eaIdx);
+        kuJam.kind = ms::TaskKind::Jam;
+        kuJam.frequencyHz = 15.0e9;
+        kuJam.bandwidthHz = 2.0e9;
+        kuJam.azimuthHalfWidthRad = 20.0 * kDeg;
+        kuJam.elevationHalfWidthRad = 15.0 * kDeg;
+        REQUIRE(w.submit(jam, kuJam).accepted());
+        w.step(5);
+
+        comm::DmsMessage msg;
+        msg.topic = comm::topic::kFreeForm + 17;
+        msg.bytes = {'K', 'u', 'R', 'a', 'i', 'n'};
+        comm::DmsReason why = comm::DmsReason::None;
+        REQUIRE(w.dms().send(tx, msg, w.simTime(), why) != 0u);
+        w.step(15);
+        return w.dms().take(rx).size();
+    };
+
+    CHECK(runKuDms(0.0) == 1u); // Clear air: 135 km friendly Ku-band link beats 50 km sidelobe jammer
+    CHECK(runKuDms(1.0) == 0u); // Heavy rain: symmetric ITU-R P.838 loss degrades 135 km signal far more than 50 km jammer
+}
+
+TEST_CASE("Pass 17 Closure 4: Guided weapon RTCA DO-228 dorsal GNSS belly shielding and inverted sky masking",
+          "[physics][pass17][weapons][gnss]") {
+    constexpr double kDeg = units::kDegreesToRadians;
+    constexpr double kEarthM = 6371000.0;
+
+    // 1. Equal-slant-range (~9.2 km) moderate GPS jammer directly below the weapon's metallic belly (-29 deg -> -15 dBi)
+    //    leaves JDAM GNSS locked, whereas the same jammer above the dorsal patch (+29 deg -> 0 dBi) denies GNSS.
+    auto runJdamVerticalJam = [&](double jamAltM, double beamElDeg) -> bool {
+        auto opts = makeOpts("pass17-jdam-dorsal", 17004);
+        session::World w(opts);
+
+        session::VehicleSpec f16Spec;
+        f16Spec.type = "jsbsim:f16c";
+        f16Spec.name = "blue-jdam";
+        f16Spec.initial.latitudeDeg = 36.0;
+        f16Spec.initial.longitudeDeg = 122.0;
+        f16Spec.initial.altitudeMslM = 8000.0;
+        f16Spec.initial.headingDeg = 0.0;
+        f16Spec.initial.airspeedTrueMs = 240.0;
+        const std::uint32_t bomber = w.createVehicle(f16Spec);
+        REQUIRE(bomber != 0u);
+        holdLevel(w, bomber, 0.0, 240.0);
+
+        const int sta = findPayload(w, bomber, ms::Family::StoreStation);
+        REQUIRE(sta >= 0);
+        REQUIRE(w.loadStore(bomber, static_cast<std::uint16_t>(sta), 3, "gbu-31", 1) == ms::Reason::None);
+        setOperate(w, bomber, static_cast<std::uint16_t>(sta), ms::PayloadState::Operate);
+
+        const double cosLat = std::cos(36.0 * kDeg);
+        session::VehicleSpec jamSpec;
+        jamSpec.type = "jsbsim:ea18g";
+        jamSpec.name = "red-gps-jam";
+        jamSpec.initial.latitudeDeg = 36.0;
+        jamSpec.initial.longitudeDeg = 122.0 + 8000.0 / (kEarthM * cosLat * kDeg); // 8.0 km east, flying parallel north
+        jamSpec.initial.altitudeMslM = jamAltM;
+        jamSpec.initial.headingDeg = 0.0;
+        jamSpec.initial.airspeedTrueMs = 240.0;
+        const std::uint32_t jammer = w.createVehicle(jamSpec);
+        REQUIRE(jammer != 0u);
+        holdLevel(w, jammer, 0.0, 240.0);
+
+        const int jamIdx = findPayload(w, jammer, ms::Family::ElectronicAttack);
+        REQUIRE(jamIdx >= 0);
+        setOperate(w, jammer, static_cast<std::uint16_t>(jamIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 250; ++k) {
+            w.step(1);
+            if (w.missionSystems(jammer)->payloads()[static_cast<std::size_t>(jamIdx)].state == ms::PayloadState::Operate &&
+                w.missionSystems(bomber)->payloads()[static_cast<std::size_t>(sta)].state == ms::PayloadState::Operate) {
+                break;
+            }
+        }
+        REQUIRE(w.missionSystems(jammer)->payloads()[static_cast<std::size_t>(jamIdx)].state == ms::PayloadState::Operate);
+
+        const int jdamStore = findStoreIndex(w, bomber, "gbu-31");
+        REQUIRE(jdamStore >= 0);
+        fireStore(w, bomber, static_cast<std::uint16_t>(sta), static_cast<std::uint16_t>(jdamStore), jammer);
+        w.step(8);
+
+        std::uint32_t jdamId = 0u;
+        for (const auto& wr : w.weapons()) {
+            if (wr.launcher == bomber && wr.store == "gbu-31") {
+                jdamId = wr.id;
+                break;
+            }
+        }
+        REQUIRE(jdamId != 0u);
+        REQUIRE(w.sensedState(jdamId) != nullptr);
+        CHECK(w.sensedState(jdamId)->gnssValid);
+
+        ms::PayloadTask gpsJam;
+        gpsJam.payload = static_cast<std::uint16_t>(jamIdx);
+        gpsJam.kind = ms::TaskKind::Jam;
+        gpsJam.frequencyHz = 1.40e9;
+        gpsJam.bandwidthHz = 400.0e6;
+        gpsJam.azimuthCentreRad = -90.0 * kDeg; // aim west toward bomber/JDAM
+        gpsJam.elevationCentreRad = beamElDeg * kDeg;
+        gpsJam.azimuthHalfWidthRad = 35.0 * kDeg;
+        gpsJam.elevationHalfWidthRad = 25.0 * kDeg;
+        REQUIRE(w.submit(jammer, gpsJam).accepted());
+        w.step(6);
+        REQUIRE(reportValue(w.payloadReport(jammer, static_cast<std::uint16_t>(jamIdx)), "active") == 1.0);
+        REQUIRE(w.sensedState(jdamId) != nullptr);
+        return w.sensedState(jdamId)->gnssValid;
+    };
+
+    CHECK(runJdamVerticalJam(3500.0, +29.0));        // Ventral jammer (-29 deg below JDAM belly -> -15 dBi): GNSS stays LOCKED
+    CHECK_FALSE(runJdamVerticalJam(12500.0, -29.0)); // Dorsal jammer (+29 deg above JDAM patch -> 0 dBi): GNSS DENIED
+
+    // 2. Inverted weapon attitude masks upper sky hemisphere (dorsalGnssSkyLossDb ~ 26 dB) with zero jammers present.
+    {
+        auto opts = makeOpts("pass17-jdam-inverted", 17005);
+        session::World w(opts);
+
+        session::VehicleSpec f16Spec;
+        f16Spec.type = "jsbsim:f16c";
+        f16Spec.name = "blue-inv";
+        f16Spec.initial.latitudeDeg = 36.0;
+        f16Spec.initial.longitudeDeg = 122.0;
+        f16Spec.initial.altitudeMslM = 8000.0;
+        f16Spec.initial.headingDeg = 0.0;
+        f16Spec.initial.rollDeg = 180.0;
+        f16Spec.initial.airspeedTrueMs = 240.0;
+        const std::uint32_t bomber = w.createVehicle(f16Spec);
+        REQUIRE(bomber != 0u);
+
+        session::VehicleSpec tgtSpec = f16Spec;
+        tgtSpec.name = "ref-tgt";
+        tgtSpec.initial.latitudeDeg = 36.10;
+        tgtSpec.initial.rollDeg = 0.0;
+        const std::uint32_t tgt = w.createVehicle(tgtSpec);
+        REQUIRE(tgt != 0u);
+
+        const int sta = findPayload(w, bomber, ms::Family::StoreStation);
+        REQUIRE(sta >= 0);
+        REQUIRE(w.loadStore(bomber, static_cast<std::uint16_t>(sta), 3, "gbu-31", 1) == ms::Reason::None);
+        setOperate(w, bomber, static_cast<std::uint16_t>(sta), ms::PayloadState::Operate);
+        for (int k = 0; k < 200; ++k) {
+            w.step(1);
+            if (w.missionSystems(bomber)->payloads()[static_cast<std::size_t>(sta)].state == ms::PayloadState::Operate) break;
+        }
+        // Reset bomber inverted immediately prior to release so the JDAM inherits an inverted dorsal patch attitude
+        w.resetVehicle(bomber, &f16Spec.initial);
+        const int jdamStore = findStoreIndex(w, bomber, "gbu-31");
+        REQUIRE(jdamStore >= 0);
+        fireStore(w, bomber, static_cast<std::uint16_t>(sta), static_cast<std::uint16_t>(jdamStore), tgt);
+        // Step 1 spawns the weapon at end of mission-systems phase; Step 2 evaluates its inverted dorsal GNSS sky mask.
+        w.step(2);
+
+        std::uint32_t jdamId = 0u;
+        for (const auto& wr : w.weapons()) {
+            if (wr.launcher == bomber && wr.store == "gbu-31") {
+                jdamId = wr.id;
+                break;
+            }
+        }
+        REQUIRE(jdamId != 0u);
+        REQUIRE(w.sensedState(jdamId) != nullptr);
+        CHECK_FALSE(w.sensedState(jdamId)->gnssValid);
+    }
+}
+
+TEST_CASE("Pass 17 Closure 5: DIRCM turret spherical geodesic SLERP slew and fine-track FOV near nadir",
+          "[physics][pass17][dircm][optical]") {
+    constexpr double kDeg = units::kDegreesToRadians;
+    std::vector<std::string> errs;
+    const auto dircmPath = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "payloads" / "an-aaq-24.json";
+    const auto card = ms::readCard(dircmPath, errs);
+    REQUIRE(errs.empty());
+    REQUIRE(card != nullptr);
+
+    struct NadirThreatScene final : public ms::Scene {
+        std::uint32_t threatId = 601u;
+        sim::VehicleState missile{};
+        std::vector<ms::Emission> ems;
+        sim::EnvironmentState env{};
+        std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+            if (max < 1) return 0;
+            ids[0] = threatId;
+            states[0] = &missile;
+            return 1;
+        }
+        double sigma(std::uint32_t, double, double, double& fl) const override { fl = 0.0; return 0.1; }
+        double pathLossDb(std::uint32_t, double) const override { return 100.0; }
+        const std::vector<ms::Emission>& emissions() const override { return ems; }
+        ms::Role role(std::uint32_t) const override { return ms::Role::Weapon; }
+        std::uint32_t ownEntity() const override { return 10u; }
+        std::uint32_t launcher(std::uint32_t) const override { return 99u; }
+        bool weaponBurning(std::uint32_t) const override { return true; }
+        bool masked(std::uint32_t, double) const override { return false; }
+        const sim::EnvironmentState& environment() const override { return env; }
+    };
+
+    sim::VehicleState own{};
+    own.positionEcef[0] = 6378000.0 + 3000.0;
+    own.altitudeMslM = 3000.0;
+    own.rotationBodyToEcef[0] = 1.0; own.rotationBodyToEcef[4] = 1.0; own.rotationBodyToEcef[8] = 1.0;
+
+    auto placeThreat = [&](NadirThreatScene& sc, std::uint32_t id, double azDeg, double elDeg, double rangeM) {
+        const double az = azDeg * kDeg;
+        const double el = elDeg * kDeg;
+        const double ce = std::cos(el);
+        // Body frame == ECEF here (identity R), body +Z is down so el = -asin(los_z) => los_z = -sin(el).
+        const double dx = ce * std::cos(az);
+        const double dy = ce * std::sin(az);
+        const double dz = -std::sin(el);
+        sc.threatId = id;
+        sc.missile = sim::VehicleState{};
+        sc.missile.positionEcef[0] = own.positionEcef[0] + rangeM * dx;
+        sc.missile.positionEcef[1] = own.positionEcef[1] + rangeM * dy;
+        sc.missile.positionEcef[2] = own.positionEcef[2] + rangeM * dz;
+        sc.missile.altitudeMslM = own.altitudeMslM;
+        sc.missile.rotationBodyToEcef[0] = 1.0;
+        sc.missile.rotationBodyToEcef[4] = 1.0;
+        sc.missile.rotationBodyToEcef[8] = 1.0;
+        // Closing directly toward ownship at 500 m/s
+        sc.missile.velocityBodyMs[0] = -500.0 * dx;
+        sc.missile.velocityBodyMs[1] = -500.0 * dy;
+        sc.missile.velocityBodyMs[2] = -500.0 * dz;
+    };
+
+    NadirThreatScene sc;
+    auto dircm = ms::makeModel(*card, 1);
+    REQUIRE(dircm != nullptr);
+    Rng rng(17005);
+
+    // Acquire threat 601 at (az = 0 deg, el = -80 deg) near nadir
+    placeThreat(sc, 601u, 0.0, -80.0, 2000.0);
+    double t = 0.0;
+    for (int i = 0; i < 40; ++i) {
+        dircm->step(t, own, sc, rng);
+        t += 0.05;
+    }
+    ms::DircmBeam beam{};
+    REQUIRE(dircm->dircmBeam(beam));
+    REQUIRE(beam.target == 601u);
+
+    // 1. Spherical fine-track FOV continuity near nadir: +12 deg azimuth step at el = -80 deg is only
+    //    2.08 deg great-circle (< 3.0 deg fine-track FOV), so lasing MUST stay unbroken without lock reset.
+    placeThreat(sc, 601u, 12.0, -80.0, 1950.0);
+    dircm->step(t, own, sc, rng);
+    t += 0.05;
+    CHECK(dircm->dircmBeam(beam));
+    CHECK(beam.target == 601u);
+
+    // 2. Geodesic SLERP slew across nadir: switch to threat 602 at (az = 180 deg, el = -80 deg).
+    //    True great-circle angle is 20 deg (~0.17 s slew at 120 deg/s + 0.35 s lock = ~0.52 s),
+    //    whereas flat Euclidean azimuth slew took ~1.85 s (180 deg).
+    placeThreat(sc, 602u, 180.0, -80.0, 2000.0);
+    const double tSwitch = t;
+    double tAcquire = -1.0;
+    for (int i = 0; i < 20; ++i) {
+        dircm->step(t, own, sc, rng);
+        if (dircm->dircmBeam(beam) && beam.target == 602u) {
+            tAcquire = t - tSwitch;
+            break;
+        }
+        t += 0.05;
+    }
+    REQUIRE(tAcquire >= 0.0);
+    CHECK(tAcquire < 0.70);
+}
+
+TEST_CASE("Pass 17 Closure 6: GroundMapRadar honest noisy coordinate back-projection and 4/3-Earth MSL horizon",
+          "[physics][pass17][ground_map][terrain]") {
+    constexpr double kDeg = units::kDegreesToRadians;
+    constexpr double kEarthM = 6371000.0;
+
+    auto runGmap = [](std::shared_ptr<sim::GroundProvider> gnd, double altMslM,
+                      std::vector<ms::PayloadValue>* outRep = nullptr) -> std::vector<ms::Contact> {
+        auto opts = makeOpts("pass17-gmap", 17006);
+        opts.ground = std::move(gnd);
+        session::World w(opts);
+
+        session::VehicleSpec b52Spec;
+        b52Spec.type = "jsbsim:b52h";
+        b52Spec.name = "b52-gmap17";
+        b52Spec.initial.latitudeDeg = 36.0;
+        b52Spec.initial.longitudeDeg = 122.0;
+        b52Spec.initial.altitudeMslM = altMslM;
+        b52Spec.initial.headingDeg = 90.0;
+        b52Spec.initial.airspeedTrueMs = 200.0;
+        const std::uint32_t id = w.createVehicle(b52Spec);
+        REQUIRE(id != 0u);
+        holdLevel(w, id, 90.0, 200.0);
+
+        const int gmapIdx = findPayload(w, id, ms::Family::GroundMapRadar);
+        REQUIRE(gmapIdx >= 0);
+        setOperate(w, id, static_cast<std::uint16_t>(gmapIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 80; ++k) {
+            w.step(1);
+            const auto* host = w.missionSystems(id);
+            if (host && host->payloads()[static_cast<std::size_t>(gmapIdx)].state == ms::PayloadState::Operate) break;
+        }
+        // Reset exact altitude immediately before scan so low-altitude sea-horizon test stays at target MSL
+        w.resetVehicle(id, &b52Spec.initial);
+        w.step(20);
+        if (outRep) *outRep = w.payloadReport(id, static_cast<std::uint16_t>(gmapIdx));
+        return w.contacts(id, static_cast<std::uint16_t>(gmapIdx));
+    };
+
+    // 1. Honest noisy coordinate back-projection over 200 m flat ground: heightM must carry Cramer-Rao measurement
+    //    dispersion rather than leaking raw 200.0 m ground truth, while remaining unbiased around 200 m.
+    {
+        const auto cs = runGmap(std::make_shared<sim::FlatGround>(200.0), 3000.0);
+        REQUIRE(cs.size() >= 15u);
+        double sumH = 0.0;
+        int nonExact = 0;
+        for (const auto& c : cs) {
+            sumH += c.heightM;
+            if (std::abs(c.heightM - 200.0) > 1.0) ++nonExact;
+        }
+        const double meanH = sumH / static_cast<double>(cs.size());
+        CHECK(nonExact >= static_cast<int>(cs.size()) / 2);
+        CHECK(std::abs(meanH - 200.0) < 350.0);
+    }
+
+    // 2. Ownship at 3500 m MSL skimming (200 m AGL) over a 3300 m coastal ridge crest looking east over a 10 m plain:
+    //    must map distant 10 m coastal terrain well beyond the old 58.3 km AGL-only truncation.
+    struct CoastalRidgeGround final : sim::GroundProvider {
+        double heightAboveEllipsoidM(double latRad, double lonRad) const override {
+            const double eastM = (lonRad - 122.0 * kDeg) * kEarthM * std::cos(latRad);
+            return (eastM < 1500.0) ? 3300.0 : 10.0;
+        }
+        double pointHeightAboveEllipsoidM(double latRad, double lonRad) const override {
+            return heightAboveEllipsoidM(latRad, lonRad);
+        }
+    };
+    {
+        const auto cs = runGmap(std::make_shared<CoastalRidgeGround>(), 3500.0);
+        REQUIRE(!cs.empty());
+        double maxR = 0.0;
+        for (const auto& c : cs) maxR = std::max(maxR, c.rangeM);
+        CHECK(maxR > 75000.0);
+    }
+
+    // 3. Low-altitude flight at 50 m MSL over flat sea (true 4/3-Earth horizon = 29.15 km):
+    //    distant sea patches beyond the curved Earth horizon must be culled as shadowed.
+    {
+        std::vector<ms::PayloadValue> rep;
+        const auto cs = runGmap(std::make_shared<sim::FlatGround>(0.0), 50.0, &rep);
+        double maxR = 0.0;
+        for (const auto& c : cs) maxR = std::max(maxR, c.rangeM);
+        CHECK(maxR < 32000.0);
+        CHECK(reportValue(rep, "shadowed_cells") > 0.0);
+    }
 }

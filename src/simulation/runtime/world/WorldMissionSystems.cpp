@@ -143,7 +143,6 @@ ms::CommandResult World::submit(std::uint32_t id, const ms::EaDeceptionCommandV1
 
 void World::gatherActiveEaEmissions(Span<const sim::VehicleState> states, std::vector<ms::Emission>& out) const {
     out.clear();
-    std::vector<ms::Emission> scratch;
     for (std::size_t s = 0; s < entries_.size() && s < states.size(); ++s) {
         const Entry* e = entries_[s].get();
         if (!e || states[s].crashed || states[s].diverged) continue;
@@ -155,9 +154,9 @@ void World::gatherActiveEaEmissions(Span<const sim::VehicleState> states, std::v
             }
         }
         if (!hasEa) continue;
-        scratch.clear();
-        e->ms.emissions(states[s], simTime_, scratch);
-        for (const auto& em : scratch) {
+        eaScratchBuf_.clear();
+        e->ms.emissions(states[s], simTime_, eaScratchBuf_);
+        for (const auto& em : eaScratchBuf_) {
             if (em.mode == ms::EmitterMode::Jammer && em.state && em.powerW > 0.0) out.push_back(em);
         }
     }
