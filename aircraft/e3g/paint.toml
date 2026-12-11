@@ -4,22 +4,22 @@
 scheme = "two-tone"
 colours = ["#e6eaec", "#a2aab0"]
 underside = "#a2aab0"
-boundary = 0.25
+boundary = 0.22
 crown_half_w = 1.92
 crown_x_end = 36.50
 crown_z_max = 1.92
-crown_keep_circles = [[27.95, 0.0, 4.75]]
-cheatline = { z = 0.25, half_h = 0.14, x_end = 44.50, colour = "#1c2a3e" }
+crown_keep_circles = [[30.20, 0.0, 4.75]]
+cheatline = { z = 0.22, half_h = 0.09, x_end = 44.50, colour = "#1c2a3e" }
 radome = "#20242a"
-radome_x = 1.40
+radome_x = 1.35
 windows = "#1b2127"
 windows_from_boxes_only = true
-windows_x = [2.92, 4.65]
-windows_z = [0.56, 0.96]
-windscreen_x = [1.85, 2.88]
-windscreen_y = 0.98
-window_boxes = [[2.92, 4.65, 0.56, 0.96]]
-front_boxes = [[0.04, 0.98, 0.56, 0.96]]
+windows_x = [2.95, 4.60]
+windows_z = [0.64, 1.06]
+windscreen_x = [1.85, 2.95]
+windscreen_y = 0.96
+window_boxes = [[2.95, 4.60, 0.64, 1.06]]
+front_boxes = [[0.04, 0.96, 0.64, 1.06]]
 region_overrides = [
   { box = [1.40, 3.15, 0.00, 1.05, 0.44, 1.08], nx_max = -0.10, region = "front" },
   { box = [2.78, 4.85, 1.06, 1.95, 0.44, 1.08], ny_min = 0.15, region = "side" },

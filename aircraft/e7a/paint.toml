@@ -4,16 +4,16 @@
 scheme = "single"
 colours = ["#8a9298"]
 radome = "#5a626a"
-radome_x = 1.70
+radome_x = 1.50
 mesa_face = { x = [12.6, 22.1], z = [2.65, 4.88], colour = "#464d54" }
 windows = "#1b2127"
 windows_from_boxes_only = true
-windows_x = [2.58, 3.65]
-windows_z = [0.52, 0.94]
-windscreen_x = [1.80, 2.55]
+windows_x = [2.60, 3.70]
+windows_z = [0.54, 0.96]
+windscreen_x = [1.82, 2.60]
 windscreen_y = 0.72
-window_boxes = [[2.58, 3.65, 0.52, 0.94]]
-front_boxes = [[0.04, 0.72, 0.52, 0.94]]
+window_boxes = [[2.60, 3.70, 0.54, 0.96]]
+front_boxes = [[0.04, 0.72, 0.54, 0.96]]
 region_overrides = [
   { box = [1.50, 2.85, 0.00, 0.78, 0.40, 1.06], nx_max = -0.10, region = "front" },
   { box = [2.46, 3.80, 0.79, 1.50, 0.40, 1.06], ny_min = 0.15, region = "side" },

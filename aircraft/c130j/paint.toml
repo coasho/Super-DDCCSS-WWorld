@@ -4,7 +4,7 @@
 scheme = "single"
 colours = ["#61686e"]
 radome = "#1c2025"
-radome_x = 1.45
+radome_x = 0.98
 deice_boots = true
 exhaust_soot = [
   [11.6, 16.0, 5.08, 0.52],
@@ -12,12 +12,12 @@ exhaust_soot = [
 ]
 windows = "#1b2127"
 windows_from_boxes_only = true
-windows_x = [2.00, 3.55]
-windows_z = [3.16, 3.60]
-windscreen_x = [0.85, 1.92]
-windscreen_y = 0.98
-window_boxes = [[2.00, 3.55, 3.16, 3.60]]
-front_boxes = [[0.04, 0.98, 3.16, 3.60]]
+windows_x = [2.05, 3.55]
+windows_z = [3.22, 3.68]
+windscreen_x = [1.08, 2.05]
+windscreen_y = 0.95
+window_boxes = [[2.05, 3.55, 3.22, 3.68]]
+front_boxes = [[0.04, 0.95, 3.22, 3.68]]
 region_overrides = [
   { box = [0.65, 2.02, 0.00, 1.04, 3.04, 3.72], nx_max = -0.10, region = "front" },
   { box = [1.88, 3.72, 1.04, 1.95, 3.04, 3.72], ny_min = 0.15, region = "side" },

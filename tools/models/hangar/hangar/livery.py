@@ -46,7 +46,8 @@ import tomllib
 
 import numpy as np
 
-TOP, BOTTOM, SIDE, FRONT = range(4)
+TOP, BOTTOM, SIDE, FRONT, FUSELAGE = range(5)
+_FUSELAGE_WRAP = 5
 SIZE = 2048
 PBR_SIZE = 1024
 
@@ -119,17 +120,91 @@ class Livery:
         self.z0, self.z1 = lo[2] - pad, hi[2] + pad
         L, S, H = self.x1 - self.x0, self.y1 - self.y0, self.z1 - self.z0
         g = 0.2  # m between cells
+        # Primary fuselage body for seamless cylindrical (X, theta) mapping on aircraft with
+        # painted cockpit windows, fuselage cheatlines/stripes, or horizontal two-tone demarcations.
+        self._fuse = None
+        if not self._is_ordnance():
+            self._fuse = next((b for b in getattr(aircraft, "bodies", []) if getattr(b, "kind", "") == "fuselage"), None)
+        self._use_fuselage = (
+            self._fuse is not None
+            and (
+                bool(spec.get("windows"))
+                or bool(spec.get("cheatline"))
+                or self.scheme in ("two-tone", "stripes")
+            )
+        )
         # the atlas: top and bottom (x across, y down), then the side (x, z)
-        # and the front (y, z) side by side
+        # and the front (y, z) side by side; when cylindrical fuselage mapping is active,
+        # pack FUSELAGE into the unused right-hand column [L+g..L+g+S, 0..2S+g] at high texel density
+        # (or horizontally below SIDE for narrow-span rotorcraft/UAVs).
         wm, hm = L + g + S, 2.0 * S + H + 2.0 * g
-        self.ppm = SIZE / max(wm, hm)
         self.cells = {TOP: (0.0, 0.0), BOTTOM: (0.0, S + g), SIDE: (0.0, 2.0 * S + 2.0 * g),
                       FRONT: (L + g, 2.0 * S + 2.0 * g)}
+        self._fuse_x0 = 0.0
+        self._fuse_x1 = 1.0
+        self._fuse_th0 = -np.pi - 0.35
+        self._fuse_th1 = np.pi + 0.35
+        self._fuse_size = (0.0, 0.0)
+        self._fuse_vertical = True
+        if self._use_fuselage:
+            fx0 = float(self._fuse.x[0]) - 0.05
+            fx1 = float(self._fuse.x[-1]) + 0.05
+            fL = max(fx1 - fx0, 0.2)
+            th_span = self._fuse_th1 - self._fuse_th0
+            f_perim = max(0.5 * np.pi * (self._fuse.max_width + self._fuse.max_height), 0.4) * (th_span / (2.0 * np.pi))
+            self._fuse_x0, self._fuse_x1 = fx0, fx1
+            if S >= 1.8 and (2.0 * S + g) >= 0.65 * fL:
+                # Fit into unused right-hand column without expanding wm/hm -> zero loss to wings/tails
+                # and 1.5x-2.5x higher texel density on the fuselage nose & cockpit!
+                fw_m = min(S, max(f_perim * 1.8, 0.72 * S))
+                fh_m = min(2.0 * S + g, max(fL * 1.65, fL))
+                self._fuse_vertical = True
+                self._fuse_size = (fw_m, fh_m)
+                self.cells[FUSELAGE] = (L + g, 0.0)
+            else:
+                fw_m = max(fL, L)
+                fh_m = max(f_perim * 1.4, 0.28 * fw_m)
+                self._fuse_vertical = False
+                self._fuse_size = (fw_m, fh_m)
+                self.cells[FUSELAGE] = (0.0, 2.0 * S + H + 3.0 * g)
+                wm = max(wm, fw_m)
+                hm = 2.0 * S + H + fh_m + 3.0 * g
+        self.ppm = SIZE / max(wm, hm)
         self.L, self.S, self.H = L, S, H
+
+    def _fuse_theta(self, p):
+        """Bijective superellipse azimuth theta in [-pi, +pi] (0=top crown, +-pi/2=flanks, +-pi=belly keel)."""
+        x = np.clip(p[:, 0], self._fuse.x[0], self._fuse.x[-1])
+        w, top, bot, yc, _ = self._fuse.section(x)
+        zc, _, _ = self._fuse.halves(x)
+        hw = np.maximum(0.5 * w, 1e-4)
+        hu = np.maximum(top - zc, 1e-4)
+        hl = np.maximum(zc - bot, 1e-4)
+        ny = (p[:, 1] - yc) / hw
+        dz = p[:, 2] - zc
+        nz = np.where(dz >= 0.0, dz / hu, dz / hl)
+        return np.arctan2(ny, nz)
+
+    def _on_fuselage(self, pts):
+        """Boolean mask of 3D design-frame points lying on or within the fuselage body fillet envelope."""
+        cx, cy, cz = pts[:, 0], pts[:, 1], pts[:, 2]
+        in_x = (cx >= self._fuse.x[0] - 0.08) & (cx <= self._fuse.x[-1] + 0.08)
+        xc = np.clip(cx, self._fuse.x[0], self._fuse.x[-1])
+        w, top, bot, yc, _ = self._fuse.section(xc)
+        zc, nt, nb = self._fuse.halves(xc)
+        r_local = 0.5 * np.maximum(w, top - bot)
+        margin = np.minimum(0.14, np.maximum(0.015, 0.16 * r_local))
+        hw_m = 0.5 * w + margin
+        hu_m = np.maximum(top - zc, 0.0) + margin
+        hl_m = np.maximum(zc - bot, 0.0) + margin
+        n_e = np.where(cz >= zc, nt, nb)
+        h_m = np.where(cz >= zc, hu_m, hl_m)
+        se = (np.abs(cy - yc) / np.maximum(hw_m, 1e-4)) ** n_e + (np.abs(cz - zc) / np.maximum(h_m, 1e-4)) ** n_e
+        return in_x & (se <= 1.0)
 
     # -- where a point of the skin is in the atlas ---------------------------------------------
     def regions(self, normals, centroids=None):
-        """Which way each face (its normal, design frame) looks: TOP, BOTTOM, SIDE or FRONT."""
+        """Which way each face (its normal, design frame) looks: TOP, BOTTOM, SIDE, FRONT or FUSELAGE."""
         a = np.abs(normals)
         r = np.full(len(normals), SIDE)
         if self._is_ordnance():
@@ -138,15 +213,27 @@ class Livery:
             r[(a[:, 2] >= a[:, 1]) & (normals[:, 2] > 0)] = TOP
             r[(a[:, 2] >= a[:, 1]) & (normals[:, 2] <= 0)] = BOTTOM
             return r
-        r[(a[:, 2] >= a[:, 0]) & (a[:, 2] >= a[:, 1]) & (normals[:, 2] > 0)] = TOP
-        r[(a[:, 2] >= a[:, 0]) & (a[:, 2] >= a[:, 1]) & (normals[:, 2] <= 0)] = BOTTOM
-        ahead = (a[:, 0] > a[:, 1]) & (a[:, 0] > a[:, 2])
-        if self.spec.get("front", "both") == "forward":
-            ahead &= normals[:, 0] < 0.0  # the design frame's x is aft
-        r[ahead] = FRONT
+        if centroids is None:
+            # Preserve exact normal-only classification contract for unit tests / legacy callers.
+            r[(a[:, 2] >= a[:, 0]) & (a[:, 2] >= a[:, 1]) & (normals[:, 2] > 0)] = TOP
+            r[(a[:, 2] >= a[:, 0]) & (a[:, 2] >= a[:, 1]) & (normals[:, 2] <= 0)] = BOTTOM
+            ahead = (a[:, 0] > a[:, 1]) & (a[:, 0] > a[:, 2])
+            if self.spec.get("front", "both") == "forward":
+                ahead &= normals[:, 0] < 0.0  # the design frame's x is aft
+            r[ahead] = FRONT
+            return r
+
+        # For real 3D meshes (centroids available): NEVER route nose radomes, wing leading edges,
+        # or engine cowlings to FRONT (which discards X and drops radome/wing-crown boundaries!).
+        r[(a[:, 2] >= a[:, 1]) & (normals[:, 2] > 0)] = TOP
+        r[(a[:, 2] >= a[:, 1]) & (normals[:, 2] <= 0)] = BOTTOM
+        on_fuse = self._on_fuselage(centroids) if self._use_fuselage else np.zeros(len(normals), bool)
+        if self._use_fuselage:
+            r[on_fuse] = FUSELAGE
+
         overrides = self.spec.get("region_overrides", [])
-        if centroids is not None and overrides:
-            reg_map = {"top": TOP, "bottom": BOTTOM, "side": SIDE, "front": FRONT}
+        if overrides:
+            reg_map = {"top": TOP, "bottom": BOTTOM, "side": SIDE, "front": FRONT, "fuselage": FUSELAGE}
             cx, cy, cz = centroids[:, 0], centroids[:, 1], centroids[:, 2]
             for ov in overrides:
                 box = ov["box"]
@@ -159,8 +246,25 @@ class Livery:
                     m &= np.abs(normals[:, 1]) >= float(ov["ny_min"])
                 if "nz_min" in ov:
                     m &= normals[:, 2] >= float(ov["nz_min"])
+                # Fuselage faces already live on one seamless cylindrical 3D chart; keep external
+                # overrides (e.g. UH-60 T700 nacelle inlets above the fuselage roof) intact.
+                if self._use_fuselage:
+                    m &= ~on_fuse
                 r[m] = reg_map[str(ov["region"]).lower()]
         return r
+
+    def _fuse_uv_from_x_theta(self, x, theta):
+        cu, cv = self.cells[FUSELAGE]
+        fw_m, fh_m = self._fuse_size
+        fx = np.clip((x - self._fuse_x0) / max(self._fuse_x1 - self._fuse_x0, 1e-6), 0.0, 1.0)
+        ft = np.clip((theta - self._fuse_th0) / max(self._fuse_th1 - self._fuse_th0, 1e-6), 0.0, 1.0)
+        if self._fuse_vertical:
+            a, b = ft * fw_m, fx * fh_m
+        else:
+            a, b = fx * fw_m, ft * fh_m
+        u = np.clip((cu + a) * self.ppm / SIZE, 0.0, 1.0)
+        v = np.clip((cv + b) * self.ppm / SIZE, 0.0, 1.0)
+        return u, v
 
     def uv(self, p, region):
         """Texture coordinates (0..1, v down) of points p (design frame) drawn in their region."""
@@ -168,15 +272,26 @@ class Livery:
         u = np.empty(len(p))
         v = np.empty(len(p))
         for reg, (cu, cv) in self.cells.items():
+            if reg == FUSELAGE:
+                continue
             k = region == reg
+            if not np.any(k):
+                continue
             if reg in (TOP, BOTTOM):
                 a, b = p[k, 0] - self.x0, p[k, 1] - self.y0
             elif reg == SIDE:
                 a, b = p[k, 0] - self.x0, self.z1 - p[k, 2]
             else:
                 a, b = p[k, 1] - self.y0, self.z1 - p[k, 2]
-            u[k] = (cu + a) * self.ppm / SIZE
-            v[k] = (cv + b) * self.ppm / SIZE
+            u[k] = np.clip((cu + a) * self.ppm / SIZE, 0.0, 1.0)
+            v[k] = np.clip((cv + b) * self.ppm / SIZE, 0.0, 1.0)
+        if FUSELAGE in self.cells:
+            kf = (region == FUSELAGE) | (region == _FUSELAGE_WRAP)
+            if np.any(kf):
+                th = self._fuse_theta(p[kf])
+                wrap = region[kf] == _FUSELAGE_WRAP
+                th = np.where(wrap & (th < 0.0), th + 2.0 * np.pi, th)
+                u[kf], v[kf] = self._fuse_uv_from_x_theta(p[kf, 0], th)
         return np.stack([u, v], axis=1)
 
     def split(self, v, n, t, face_normals=None):
@@ -188,10 +303,69 @@ class Livery:
             face_normals /= np.maximum(np.linalg.norm(face_normals, axis=1), 1e-12)[:, None]
         centroids = v[t].mean(axis=1)
         reg = self.regions(face_normals, centroids=centroids)
-        key = (t.astype(np.int64) * 4 + reg[:, None]).ravel()
+        corner_reg = np.broadcast_to(reg[:, None], t.shape).copy()
+
+        pole_corners = None
+        if self._use_fuselage and np.any(reg == FUSELAGE):
+            f_idx = np.flatnonzero(reg == FUSELAGE)
+            f_tris = t[f_idx]
+            all_th = self._fuse_theta(v)
+            xc = np.clip(v[:, 0], self._fuse.x[0], self._fuse.x[-1])
+            w_v, top_v, bot_v, _, _ = self._fuse.section(xc)
+            is_pole_v = (w_v < 0.025) | ((top_v - bot_v) < 0.025)
+
+            tri_th = all_th[f_tris]
+            tri_pole = is_pole_v[f_tris]
+            # Handle bottom-keel +-pi wrap seam on non-pole vertices
+            valid_th = np.where(tri_pole, np.nan, tri_th)
+            with np.errstate(all="ignore"):
+                span_th = np.nanmax(valid_th, axis=1) - np.nanmin(valid_th, axis=1)
+            wraps = np.isfinite(span_th) & (span_th > np.pi)
+            if np.any(wraps):
+                w_rows = f_idx[wraps]
+                neg = (tri_th[wraps] < 0.0) & (~tri_pole[wraps])
+                cr = corner_reg[w_rows]
+                cr[neg] = _FUSELAGE_WRAP
+                corner_reg[w_rows] = cr
+                tri_th[wraps] = np.where(neg, tri_th[wraps] + 2.0 * np.pi, tri_th[wraps])
+
+            # Pole vertices (nose/tail tip): assign each touching triangle its own pole corner
+            # at the non-pole corners' mean theta so the tip never smears across theta=0.
+            has_pole = np.any(tri_pole, axis=1)
+            if np.any(has_pole):
+                pole_corners = {}
+                for loc_i in np.flatnonzero(has_pole):
+                    tri_i = int(f_idx[loc_i])
+                    ths = tri_th[loc_i]
+                    pmask = tri_pole[loc_i]
+                    mean_th = float(np.mean(ths[~pmask])) if np.any(~pmask) else 0.0
+                    for c_j in np.flatnonzero(pmask):
+                        pole_corners[(tri_i, int(c_j))] = mean_th
+
+        key = (t.astype(np.int64) * 8 + corner_reg.astype(np.int64)).ravel()
         uniq, inv = np.unique(key, return_inverse=True)
-        vi, ri = uniq // 4, uniq % 4
-        return v[vi], n[vi], inv.reshape(-1, 3), self.uv(v[vi], ri)
+        vi, ri = uniq // 8, uniq % 8
+        out_v = v[vi]
+        out_n = n[vi]
+        out_t = inv.reshape(-1, 3)
+        out_uv = self.uv(out_v, ri)
+
+        if pole_corners:
+            extra_v, extra_n, extra_uv = [], [], []
+            base_idx = len(out_v)
+            for (tri_i, c_j), mean_th in pole_corners.items():
+                orig_vi = int(t[tri_i, c_j])
+                extra_v.append(v[orig_vi])
+                extra_n.append(n[orig_vi])
+                u_p, v_p = self._fuse_uv_from_x_theta(np.array([v[orig_vi, 0]]), np.array([mean_th]))
+                extra_uv.append([float(u_p[0]), float(v_p[0])])
+                out_t[tri_i, c_j] = base_idx
+                base_idx += 1
+            out_v = np.vstack([out_v, np.asarray(extra_v, float)])
+            out_n = np.vstack([out_n, np.asarray(extra_n, float)])
+            out_uv = np.vstack([out_uv, np.asarray(extra_uv, float)])
+
+        return out_v, out_n, out_t, out_uv
 
     # -- noise and surface helpers -------------------------------------------------------------
     def _noise(self, shape, cells, rng):
@@ -424,20 +598,54 @@ class Livery:
             base_metal = 0.03 if self.gloss < 0.15 else (0.14 if self.gloss >= 0.45 else 0.10)
 
         for reg, (cu, cv) in self.cells.items():
-            w_m = self.L if reg != FRONT else self.S
-            h_m = self.S if reg in (TOP, BOTTOM) else self.H
+            if reg == FUSELAGE:
+                w_m, h_m = self._fuse_size
+            else:
+                w_m = self.L if reg != FRONT else self.S
+                h_m = self.S if reg in (TOP, BOTTOM) else self.H
             c0, r0 = int(cu * self.ppm), int(cv * self.ppm)
             w, h = int(np.ceil(w_m * self.ppm)) + 1, int(np.ceil(h_m * self.ppm)) + 1
             w, h = min(w, SIZE - c0), min(h, SIZE - r0)
             a = np.arange(w, dtype=np.float32) / self.ppm
             b = np.arange(h, dtype=np.float32) / self.ppm
             A, B = np.meshgrid(a, b)
+            Th = None
+            c_th = None
+            s_th = None
+            px_cell_m = px_m
             if reg in (TOP, BOTTOM):
                 X, Y, Z = self.x0 + A, self.y0 + B, None
             elif reg == SIDE:
                 X, Y, Z = self.x0 + A, None, self.z1 - B
-            else:
+            elif reg == FRONT:
                 X, Y, Z = None, self.y0 + A, self.z1 - B
+            else:
+                # Seamless bijective cylindrical superellipse fuselage chart: exact 3D (X, Y, Z) per pixel!
+                fx0, fx1 = self._fuse_x0, self._fuse_x1
+                th0, th1 = self._fuse_th0, self._fuse_th1
+                if self._fuse_vertical:
+                    X = (fx0 + (B / max(h_m, 1e-6)) * (fx1 - fx0)).astype(np.float32)
+                    Th_raw = (th0 + (A / max(w_m, 1e-6)) * (th1 - th0)).astype(np.float32)
+                    px_cell_m = max(fx1 - fx0, 0.1) / max(float(h), 1.0)
+                else:
+                    X = (fx0 + (A / max(w_m, 1e-6)) * (fx1 - fx0)).astype(np.float32)
+                    Th_raw = (th0 + (B / max(h_m, 1e-6)) * (th1 - th0)).astype(np.float32)
+                    px_cell_m = max(fx1 - fx0, 0.1) / max(float(w), 1.0)
+                # Periodic wrap into [-pi, +pi] so keel wrap pad is pixel-exact across +-pi
+                Th = ((Th_raw + np.pi) % (2.0 * np.pi) - np.pi).astype(np.float32)
+                xc = np.clip(X, self._fuse.x[0], self._fuse.x[-1])
+                w_x, top_x, bot_x, yc_x, _ = self._fuse.section(xc)
+                zc_x, nt_x, nb_x = self._fuse.halves(xc)
+                s_th = np.sin(Th)
+                c_th = np.cos(Th)
+                n_exp = np.where(c_th >= 0.0, nt_x, nb_x)
+                h_rad = np.where(c_th >= 0.0, top_x - zc_x, zc_x - bot_x)
+                r_se = np.power(
+                    np.maximum(np.power(np.abs(s_th), n_exp) + np.power(np.abs(c_th), n_exp), 1e-12),
+                    -1.0 / n_exp,
+                )
+                Y = (yc_x + 0.5 * w_x * r_se * s_th).astype(np.float32)
+                Z = (zc_x + h_rad * r_se * c_th).astype(np.float32)
 
             cell = np.zeros((h, w, 3), np.float32)
             c_ao = np.ones((h, w), np.float32)
@@ -461,31 +669,47 @@ class Livery:
                         m_wing = m_wing * (1.0 - in_c)
                     m_wing3 = m_wing[:, :, None]
                     cell = cell * (1.0 - m_wing3) + lower * m_wing3
-                if reg == SIDE and X is not None and Z is not None and "crown_z_max" in spec:
+                if reg == SIDE and X is not None and Z is not None and "crown_half_w" in spec and self._use_fuselage:
+                    # With the fuselage on its own cylindrical chart, SIDE holds non-fuselage surfaces
+                    # (vertical fin, wingtips, engine nacelles, rotodome edge/struts): paint ADC Gray
+                    # cleanly everywhere except high rotodome/struts kept white above crown_keep_circles.
+                    cell[:] = lower
+                    if spec.get("crown_keep_circles"):
+                        fe_c = max(0.06, 2.0 * px_m)
+                        m_dome = np.zeros((h, w), np.float32)
+                        for ccx, _ccy, ccr in spec.get("crown_keep_circles", []):
+                            in_x_d = 1.0 - _smoothstep(float(ccr) - fe_c, float(ccr) + fe_c, np.abs(X - float(ccx)))
+                            in_z_d = _smoothstep(float(spec.get("crown_z_max", 2.0)) - fe_c, float(spec.get("crown_z_max", 2.0)) + fe_c, Z)
+                            m_dome = np.maximum(m_dome, in_x_d * in_z_d)
+                        cell = cell * (1.0 - m_dome[:, :, None]) + self.base * m_dome[:, :, None]
+                elif reg == SIDE and X is not None and Z is not None and "crown_z_max" in spec:
                     # Keep vertical tail fin above fuselage crown in Aircraft Gray (E-3G, RC-135W) while tailcone spine stays white
                     fe_c = max(0.06, 2.0 * px_m)
                     m_fin = _smoothstep(float(spec["crown_z_max"]) - fe_c, float(spec["crown_z_max"]) + fe_c, Z)
                     if "crown_x_end" in spec:
                         m_fin = m_fin * _smoothstep(float(spec["crown_x_end"]) - fe_c, float(spec["crown_x_end"]) + fe_c, X)
                     cell = cell * (1.0 - m_fin[:, :, None]) + lower * m_fin[:, :, None]
-                if "upper_x_start" in spec and X is not None and reg in (TOP, SIDE):
+                if "upper_x_start" in spec and X is not None and reg in (TOP, SIDE, FUSELAGE):
                     # USAF Hill Gray II stepped forward nose cheeks (F-16C: lighter FS 36270 ahead of windscreen)
                     ux0 = float(spec["upper_x_start"])
-                    fe_u = max(0.05, 1.8 * px_m)
+                    fe_u = max(0.05, 1.8 * px_cell_m)
                     m_fwd = (1.0 - _smoothstep(ux0 - fe_u, ux0 + fe_u, X))[:, :, None]
                     cell = cell * (1.0 - m_fwd) + self.pattern * m_fwd
-                if below is not None:
+                if below is not None and not (reg == SIDE and "crown_half_w" in spec and self._use_fuselage):
                     # Crisp feathered paint line instead of jagged 1-px stairsteps
-                    m_low = (1.0 - _smoothstep(boundary - 1.5 * px_m, boundary + 1.5 * px_m, Z))[:, :, None]
+                    fe_b = max(1.5 * px_cell_m, 0.008)
+                    m_low = (1.0 - _smoothstep(boundary - fe_b, boundary + fe_b, Z))[:, :, None]
                     cell = cell * (1.0 - m_low) + lower * m_low
-                if reg == SIDE and X is not None and Z is not None and spec.get("cheatline"):
+                # Draw fuselage cheatline strictly on the cylindrical FUSELAGE chart (or legacy SIDE if no fuselage chart),
+                # never bleeding onto outboard engine nacelles or wings!
+                if ((reg == FUSELAGE) or (reg == SIDE and not self._use_fuselage)) and X is not None and Z is not None and spec.get("cheatline"):
                     cl = spec["cheatline"]
                     cz = float(cl["z"])
                     ch = float(cl.get("half_h", 0.12))
                     cx1 = float(cl.get("x_end", self.x1))
                     cx0 = float(cl.get("x_start", radome_x if radome is not None else self.x0))
                     ccol = _rgb(cl.get("colour", "#1d2b3e")).astype(np.float32)
-                    m_cl = _box_mask(X, Z, cx0, cx1, cz - ch, cz + ch, max(1.5 * px_m, 0.012), corner=0.0)
+                    m_cl = _box_mask(X, Z, cx0, cx1, cz - ch, cz + ch, max(1.3 * px_cell_m, 0.008), corner=0.0)
                     cell = cell * (1.0 - m_cl[:, :, None]) + ccol * m_cl[:, :, None]
             else:
                 cell[:] = self.base
@@ -547,23 +771,30 @@ class Livery:
                         m_pat = (((h_blk > 0.54) | (h_blk2 > 0.68)).astype(np.float32))[:, :, None]
                         cell = cell * (1.0 - m_pat) + self.pattern * m_pat
                         c_rough += 0.03 * m_pat[:, :, 0]
-                elif self.scheme == "stripes" and Z is not None:
-                    m_st = (_smoothstep(boundary - 0.12 - px_m, boundary - 0.12 + px_m, Z)
-                            * (1.0 - _smoothstep(boundary - px_m, boundary + px_m, Z)))[:, :, None]
+                elif self.scheme == "stripes" and Z is not None and ((reg == FUSELAGE) or (not self._use_fuselage)):
+                    fe_s = max(px_cell_m, 0.005)
+                    m_st = (_smoothstep(boundary - 0.12 - fe_s, boundary - 0.12 + fe_s, Z)
+                            * (1.0 - _smoothstep(boundary - fe_s, boundary + fe_s, Z)))[:, :, None]
                     cell = cell * (1.0 - m_st) + self.pattern * m_st
                 if below is not None and "underside" in spec and self.scheme != "stripes":
-                    m_low = (1.0 - _smoothstep(boundary - 1.5 * px_m, boundary + 1.5 * px_m, Z))[:, :, None]
+                    fe_b = max(1.5 * px_cell_m, 0.008)
+                    m_low = (1.0 - _smoothstep(boundary - fe_b, boundary + fe_b, Z))[:, :, None]
                     cell = cell * (1.0 - m_low) + self.under * m_low
 
             # -- Oxidized bare-titanium aft engine decks on afterburning jets -------------------
             # On twin-engine jets, SIDE projection shares (X, Z) with outboard tail booms and
-            # ventral fins, so restrict titanium decks on multi-engine jets to TOP/BOTTOM.
+            # ventral fins, so restrict titanium decks on multi-engine jets to TOP/BOTTOM/FUSELAGE.
             ti_mask = np.zeros((h, w), np.float32)
             if decks and X is not None and reg != FRONT and (reg != SIDE or len(decks) == 1):
                 heat_grad = np.zeros((h, w), np.float32)
                 for x_s, x_e, y_in, y_out, z_lo, z_hi in decks:
                     mx = _smoothstep(x_s - 0.06, x_s + 0.06, X) * (1.0 - _smoothstep(x_e - 0.04, x_e + 0.04, X))
-                    if reg in (TOP, BOTTOM):
+                    if reg == FUSELAGE:
+                        ay = np.abs(Y)
+                        my = _smoothstep(y_in - 0.05, y_in + 0.05, ay) * (1.0 - _smoothstep(y_out - 0.05, y_out + 0.05, ay))
+                        mz = _smoothstep(z_lo - 0.05, z_lo + 0.05, Z) * (1.0 - _smoothstep(z_hi - 0.05, z_hi + 0.05, Z))
+                        ml = my * mz
+                    elif reg in (TOP, BOTTOM):
                         ay = np.abs(Y)
                         ml = _smoothstep(y_in - 0.05, y_in + 0.05, ay) * (1.0 - _smoothstep(y_out - 0.05, y_out + 0.05, ay))
                     else:
@@ -592,12 +823,13 @@ class Livery:
             # -- Dielectric radome & rain-erosion tip cap ---------------------------------------
             radome_mask = np.zeros((h, w), np.float32)
             if radome is not None and X is not None:
-                fe = max(1.4 * px_m, 0.004)
+                fe = max(1.4 * px_cell_m, 0.004)
                 radome_mask = (1.0 - _smoothstep(radome_x - fe, radome_x + fe, X)).astype(np.float32)
                 rcol = _rgb(radome).astype(np.float32)
                 # Subtle dark rain-erosion cap at the very nose tip on aircraft radomes
                 if not is_ordnance and radome_x > 0.6:
-                    tip_m = (1.0 - _smoothstep(0.06 * radome_x, 0.11 * radome_x, X - self.x0 - 0.05))
+                    x_tip0 = float(self._fuse.x[0]) if self._fuse is not None else (self.x0 + 0.05)
+                    tip_m = (1.0 - _smoothstep(0.06 * radome_x, 0.11 * radome_x, X - x_tip0))
                     rcol_field = rcol * (1.0 - 0.18 * tip_m[:, :, None])
                 else:
                     rcol_field = rcol
@@ -605,14 +837,14 @@ class Livery:
                 c_metal = c_metal * (1.0 - radome_mask) + 0.02 * radome_mask
                 c_rough = c_rough * (1.0 - radome_mask) + (0.36 if is_ordnance else 0.42) * radome_mask
                 # Subtle hairline bulkhead seam at radome_x (no bright Sobel halo)
-                rad_seam = 1.0 - _smoothstep(0.4 * px_m, 1.3 * px_m, np.abs(X - radome_x))
+                rad_seam = 1.0 - _smoothstep(0.4 * px_cell_m, 1.3 * px_cell_m, np.abs(X - radome_x))
                 cell *= (1.0 - 0.09 * rad_seam)[:, :, None]
                 c_ao = np.minimum(c_ao, 1.0 - 0.10 * rad_seam)
                 c_height -= 0.14 * rad_seam
 
             # -- Anti-aliased ordnance / missile marking bands ----------------------------------
             if X is not None:
-                fe_b = max(1.3 * px_m, 0.002)
+                fe_b = max(1.3 * px_cell_m, 0.002)
                 for band in spec.get("bands", []):
                     x0, x1 = band["x"]
                     mb = (_smoothstep(x0 - fe_b, x0 + fe_b, X) * (1.0 - _smoothstep(x1 - fe_b, x1 + fe_b, X)))
@@ -621,9 +853,11 @@ class Livery:
                     c_rough = c_rough * (1.0 - mb) + 0.34 * mb
 
             # -- Anti-glare matte panel ahead of windscreen -------------------------------------
-            if glare is not None and X is not None and reg == TOP:
+            if glare is not None and X is not None and (reg == TOP or (reg == FUSELAGE and c_th is not None)):
                 ag_hw = float(spec.get("anti_glare_y", 0.35))
-                mg = _box_mask(X, Y, glare_x[0], glare_x[1], -ag_hw, ag_hw, max(2.0 * px_m, 0.015), corner=0.08)
+                mg = _box_mask(X, Y, glare_x[0], glare_x[1], -ag_hw, ag_hw, max(1.6 * px_cell_m, 0.012), corner=0.08)
+                if reg == FUSELAGE:
+                    mg *= _smoothstep(0.15, 0.35, c_th)
                 cell = cell * (1.0 - mg[:, :, None]) + _rgb(glare).astype(np.float32) * mg[:, :, None]
                 c_metal = c_metal * (1.0 - mg) + 0.02 * mg
                 c_rough = c_rough * (1.0 - mg) + 0.84 * mg
@@ -639,7 +873,7 @@ class Livery:
                     c_metal = c_metal * (1.0 - mw) + 0.04 * mw
 
             # 2. Tactical underside false canopy (A-10C Thunderbolt II)
-            if reg == BOTTOM and X is not None and Y is not None and spec.get("false_canopy"):
+            if (reg == BOTTOM or (reg == FUSELAGE and c_th is not None)) and X is not None and Y is not None and spec.get("false_canopy"):
                 fc = spec["false_canopy"]
                 fx0, fx1 = float(fc["x"][0]), float(fc["x"][1])
                 fy = float(fc.get("y", 0.42))
@@ -647,6 +881,8 @@ class Livery:
                 dx = (X - 0.5 * (fx0 + fx1)) / max(0.5 * (fx1 - fx0), 0.1)
                 dy = Y / max(fy, 0.05)
                 m_fc = (1.0 - _smoothstep(0.92, 1.04, np.hypot(dx, dy))).astype(np.float32)
+                if reg == FUSELAGE:
+                    m_fc *= _smoothstep(-0.15, -0.35, c_th)
                 cell = cell * (1.0 - m_fc[:, :, None]) + fcol * m_fc[:, :, None]
                 c_rough = c_rough * (1.0 - m_fc) + 0.78 * m_fc
 
@@ -714,7 +950,7 @@ class Livery:
                 cell = cell * (1.0 - 0.26 * metal_band)[:, :, None] + np.array([0.46, 0.48, 0.50], np.float32) * (0.26 * metal_band)[:, :, None]
                 c_metal = c_metal * (1.0 - metal_band) + 0.52 * metal_band
                 c_rough = c_rough * (1.0 - metal_band) + 0.32 * metal_band
-            elif lines > 0.0 and reg != FRONT:
+            elif lines > 0.0 and reg not in (FRONT, FUSELAGE):
                 groove, rivet, hatch_edge, le_mask, root_ao, p_u, p_v = self._surface_details(reg, X, Y, Z, px_m)
                 no_rad = (1.0 - radome_mask) * (1.0 - ti_mask)
 
@@ -759,7 +995,7 @@ class Livery:
                 f_med = self._noise((h, w), (w_m / 0.95, h_m / 0.95), rng)
                 f_fine = self._noise((h, w), (w_m / 0.28, h_m / 0.28), rng)
                 # Anisotropic streamwise streaking (higher frequency cross-flow than along x)
-                f_streak = self._noise((h, w), (max(2.0, w_m / 2.4), max(4.0, h_m / 0.22)), rng) if reg != FRONT else f_med
+                f_streak = self._noise((h, w), (max(2.0, w_m / 2.4), max(4.0, h_m / 0.22)), rng) if reg not in (FRONT, FUSELAGE) else f_med
                 patina = 0.32 * (f_broad - 0.5) + 0.33 * (f_med - 0.5) + 0.17 * (f_fine - 0.5) + 0.18 * (f_streak - 0.5)
                 cell *= (1.0 - wear * 1.45 * patina)[:, :, None]
                 c_rough = np.clip(c_rough + wear * 2.1 * patina, 0.14, 0.92)
@@ -769,26 +1005,100 @@ class Livery:
             if win is not None:
                 win_col = _rgb(win).astype(np.float32)
                 frame_col = np.clip(self.base * 0.42, 0.04, 0.28).astype(np.float32)
-                fe_w = max(1.1 * px_m, 0.005)
-                fm_w = max(2.0 * px_m, 0.018)
+                fe_w = max(1.1 * px_cell_m, 0.005)
+                fm_w = max(1.8 * px_cell_m, 0.016)
                 win_mask = np.zeros((h, w), np.float32)
                 frame_mask = np.zeros((h, w), np.float32)
 
-                def add_window(u_arr, v_arr, u0, u1, v0, v1, corner=0.04):
+                def add_window(u_arr, v_arr, u0, u1, v0, v1, corner=0.04, gate=None):
                     nonlocal win_mask, frame_mask
                     if u1 <= u0 or v1 <= v0:
                         return
                     outer = _box_mask(u_arr, v_arr, u0, u1, v0, v1, fe_w, corner=corner)
                     inner = _box_mask(u_arr, v_arr, u0 + fm_w, u1 - fm_w, v0 + fm_w, v1 - fm_w, fe_w, corner=max(0.0, corner - fm_w))
+                    if gate is not None:
+                        outer = outer * gate
+                        inner = inner * gate
                     win_mask = np.maximum(win_mask, inner)
                     frame_mask = np.maximum(frame_mask, np.clip(outer - inner, 0.0, 1.0))
 
                 boxes_only = bool(spec.get("windows_from_boxes_only", False))
-                if reg == SIDE:
+                if reg == FUSELAGE:
+                    ay = np.abs(Y)
+                    fboxes = spec.get("front_boxes", [])
+                    wboxes = spec.get("window_boxes", [])
+                    ws_x0, ws_x1 = float(screen_x[0]), float(screen_x[1])
+                    wx0, wx1 = float(win_x[0]), float(win_x[1])
+                    wz0, wz1 = float(win_z[0]), float(win_z[1])
+                    x_min_clear = (radome_x + 0.06) if radome is not None else (self._fuse_x0 - 0.1)
+
+                    # Detect standard airliner/AWACS/tanker/transport wraparound flight deck
+                    # (single front windshield pair + single matching side cockpit band -> crisp 6-8 pane flight deck)
+                    is_wraparound_flightdeck = (
+                        len(fboxes) == 1
+                        and len(wboxes) == 1
+                        and abs(float(wboxes[0][2]) - wz0) < 0.08
+                        and abs(float(wboxes[0][3]) - wz1) < 0.08
+                        and wx1 > ws_x1
+                    )
+                    if is_wraparound_flightdeck:
+                        fb = fboxes[0]
+                        fy0, fy1, fz0, fz1 = fb if len(fb) == 4 else (0.0, *fb)
+                        x_front_lo = max(x_min_clear, ws_x0 - 0.45)
+                        # Continuous smooth 3D flight-deck glass band wrapping from center pillar to aft side window
+                        g_fwd = _smoothstep(x_front_lo - fe_w, x_front_lo + fe_w, X) * (1.0 - _smoothstep(wx1 - fe_w, wx1 + fe_w, X))
+                        # Restrict to front brow (X <= ws_x1 + 0.15) OR lateral flanks (|sin(theta)| > 0.48) so windows never spill onto the crown roof
+                        g_brow = 1.0 - _smoothstep(ws_x1 + 0.05, ws_x1 + 0.25, X)
+                        g_flank = _smoothstep(0.42, 0.56, np.abs(s_th))
+                        g_band = g_fwd * np.maximum(g_brow, g_flank)
+                        # Outer continuous glass band with top/bottom metallic frame
+                        outer_z = _box_mask(X, Z, x_front_lo, wx1, fz0, fz1, fe_w, corner=0.05) * g_band
+                        inner_z = _box_mask(X, Z, x_front_lo + fm_w, wx1 - fm_w, fz0 + fm_w, fz1 - fm_w, fe_w, corner=0.03) * g_band
+                        # Carve authentic vertical structural mullions:
+                        #   1) Center windshield post (|Y| < fy0)
+                        #   2) Main-windshield to angled-quarter-pane pillar (~62% of windscreen_y on front brow)
+                        #   3) Quarter-pane to side-window pillar (at wx0)
+                        #   4) Side-window midpoint mullion (between sliding window and aft flight-deck window)
+                        post_hw = max(0.035, 1.7 * fm_w)
+                        m_center = (1.0 - _smoothstep(max(fy0, post_hw) - fe_w, max(fy0, post_hw) + fe_w, ay)) * g_brow
+                        y_p2 = 0.62 * max(float(fy1), screen_y)
+                        m_p2 = (1.0 - _smoothstep(post_hw - fe_w, post_hw + fe_w, np.abs(ay - y_p2))) * g_brow
+                        m_p3 = (1.0 - _smoothstep(post_hw - fe_w, post_hw + fe_w, np.abs(X - wx0))) * g_flank
+                        x_mid_side = 0.5 * (wx0 + wx1)
+                        m_p4 = (1.0 - _smoothstep(post_hw - fe_w, post_hw + fe_w, np.abs(X - x_mid_side))) * g_flank
+                        mullions = np.clip(np.maximum.reduce([m_center, m_p2, m_p3, m_p4]), 0.0, 1.0)
+                        # Keep outer frame around mullions; cut inner glass at mullions
+                        win_mask = np.maximum(win_mask, inner_z * (1.0 - mullions))
+                        frame_mask = np.maximum(frame_mask, np.clip(outer_z - win_mask, 0.0, 1.0))
+                        # Clear paint completely over center post outside glass so fuselage paint shows cleanly on center nose rib
+                        nose_rib = (1.0 - _smoothstep(max(fy0 - fm_w, 0.01) - fe_w, max(fy0 - fm_w, 0.01) + fe_w, ay)) * g_brow
+                        frame_mask *= (1.0 - nose_rib)
+                    else:
+                        # Multi-box aircraft (C-172, UH-1H, UH-60): draw each front and side pane in exact 3D coordinates
+                        g_flank = _smoothstep(0.36, 0.50, np.abs(s_th))
+                        g_upper = _smoothstep(-0.15, 0.10, c_th)
+                        for box in fboxes:
+                            fy0, fy1, fz0, fz1 = box if len(box) == 4 else (0.0, *box)
+                            # Upper windscreen vs lower nose chin/cowling intake box
+                            if fz1 < wz0 - 0.05:
+                                # Lower nose chin panes (UH-1H) or nose cowling cooling intakes (C-172)
+                                x_chin_hi = min(ws_x0 + 0.45, self._fuse.x[0] + 0.90)
+                                g_x = _smoothstep(self._fuse.x[0] - 0.05, self._fuse.x[0] + 0.02, X) * (
+                                    1.0 - _smoothstep(x_chin_hi - 0.05, x_chin_hi + 0.05, X))
+                                add_window(ay, Z, fy0, fy1, fz0, fz1, corner=0.04, gate=g_x)
+                            elif fz0 <= float(self._fuse.top.max()) + 0.05:
+                                x_lo = max(x_min_clear, ws_x0 - 0.35)
+                                x_hi = ws_x1 + 0.20
+                                g_x = _smoothstep(x_lo - fe_w, x_lo + fe_w, X) * (1.0 - _smoothstep(x_hi - fe_w, x_hi + fe_w, X))
+                                add_window(ay, Z, fy0, fy1, fz0, fz1, corner=0.04, gate=g_x * g_upper)
+                        for x0w, x1w, z0w, z1w in wboxes:
+                            add_window(X, Z, x0w, x1w, z0w, z1w, corner=0.05, gate=g_flank)
+                elif reg == SIDE:
                     if not boxes_only:
                         add_window(X, Z, win_x[0], win_x[1], win_z[0], win_z[1], corner=0.05)
-                    for x0, x1, z0, z1 in spec.get("window_boxes", []):
-                        add_window(X, Z, x0, x1, z0, z1, corner=0.05)
+                    if not self._use_fuselage:
+                        for x0, x1, z0, z1 in spec.get("window_boxes", []):
+                            add_window(X, Z, x0, x1, z0, z1, corner=0.05)
                 elif reg == TOP:
                     if not boxes_only:
                         add_window(X, Y, screen_x[0], screen_x[1], -screen_y, screen_y, corner=0.04)

@@ -4,15 +4,15 @@
 scheme = "single"
 colours = ["#5e666c"]
 radome = "#3b4148"
-radome_x = 1.75
+radome_x = 1.35
 windows = "#1b2127"
 windows_from_boxes_only = true
-windows_x = [2.48, 4.05]
-windows_z = [5.00, 5.62]
-windscreen_x = [1.40, 2.40]
+windows_x = [2.50, 4.05]
+windows_z = [5.02, 5.64]
+windscreen_x = [1.50, 2.50]
 windscreen_y = 1.06
-window_boxes = [[2.48, 4.05, 5.00, 5.62]]
-front_boxes = [[0.04, 1.06, 5.00, 5.62]]
+window_boxes = [[2.50, 4.05, 5.02, 5.64]]
+front_boxes = [[0.04, 1.06, 5.02, 5.64]]
 region_overrides = [
   { box = [1.05, 2.70, 0.00, 1.14, 4.86, 5.76], nx_max = -0.10, region = "front" },
   { box = [2.34, 4.25, 1.15, 2.50, 4.86, 5.76], ny_min = 0.15, region = "side" },

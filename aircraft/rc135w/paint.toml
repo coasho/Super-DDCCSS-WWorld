@@ -4,13 +4,13 @@
 scheme = "two-tone"
 colours = ["#e6eaec", "#a4acb2"]
 underside = "#a4acb2"
-boundary = 1.95
+boundary = 1.66
 crown_half_w = 1.88
 crown_x_end = 30.50
 crown_z_max = 3.36
-cheatline = { z = 1.95, half_h = 0.13, x_end = 38.00, colour = "#1c2a3e" }
+cheatline = { z = 1.66, half_h = 0.09, x_end = 38.00, colour = "#1c2a3e" }
 radome = "#191c20"
-radome_x = 1.35
+radome_x = 1.25
 windows = "#1b2127"
 windows_from_boxes_only = true
 windows_x = [2.62, 4.25]
