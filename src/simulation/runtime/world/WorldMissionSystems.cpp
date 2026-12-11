@@ -1053,10 +1053,12 @@ void World::sense() {
                 }
                 return std::numeric_limits<double>::quiet_NaN();
             }
+            const Entry* te = world.entryFast(target);
+            if (!ownEntry || !te) return std::numeric_limits<double>::quiet_NaN();
             ms::RcsQuery q;
             q.frequencyHz = frequencyHz;
             q.transmitPolarizationRad = polarizationRad;
-            const auto rcs = world.radarCrossSection(own, target, q);
+            const auto rcs = world.radarCrossSection(*ownEntry, *te, q);
             if (!rcs || !rcs->modelled) return std::numeric_limits<double>::quiet_NaN();
             fluctuation = rcs->fluctuation;
             return rcs->sigmaM2;
@@ -1534,9 +1536,33 @@ void World::sense() {
             }
         }
     }
-    // Build a flat direct id->Entry* lookup table for lock-free O(1) Scene::pathLossDb lookups
+    // Build a flat direct id->Entry* lookup table for lock-free O(1) Scene::pathLossDb/sigma lookups,
+    // pre-resolve per-entry & per-store RCS table pointers on the main thread when store loadouts change
+    // (eliminating global rcsTablesMutex_ contention and substr() heap churn inside parallel radar dwells),
     // and prepare per-entity miss buffers merged deterministically after parallel sensing.
     refreshFastEntryTable();
+    for (const auto& up : entries_) {
+        if (!up) continue;
+        Entry& e = *up;
+        if (!e.rcsTableResolved) {
+            e.cachedRcsTable = rcsTable(e.info.aircraft);
+            e.rcsTableResolved = true;
+        }
+        const std::uint64_t rev = e.ms.massRevision();
+        if (e.cachedStoreRcsRev != rev) {
+            const auto& stores = e.ms.stores();
+            std::size_t maxIdx = 0;
+            for (const ms::StoreInfo& si : stores) maxIdx = std::max<std::size_t>(maxIdx, static_cast<std::size_t>(si.index) + 1u);
+            e.cachedStoreRcsTables.assign(maxIdx, nullptr);
+            for (const ms::StoreInfo& si : stores) {
+                const ms::StoreCard* sc = e.ms.storeCard(si.index);
+                if (sc && sc->model.rfind("jsbsim:", 0) == 0) {
+                    e.cachedStoreRcsTables[si.index] = rcsTable(sc->model.substr(7));
+                }
+            }
+            e.cachedStoreRcsRev = rev;
+        }
+    }
     if (sensePathMisses_.size() < sensing_.size()) sensePathMisses_.resize(sensing_.size());
     for (std::size_t k = 0; k < sensing_.size(); ++k) sensePathMisses_[k].clear();
 
@@ -1899,8 +1925,12 @@ std::optional<ms::RadarCrossSection> World::radarCrossSection(std::uint32_t obse
     const Entry* o = entry(observer);
     const Entry* t = entry(target);
     if (!o || !t) return std::nullopt;
-    const sim::VehicleState& so = pool_->states()[o->slot];
-    const sim::VehicleState& st = pool_->states()[t->slot];
+    return radarCrossSection(*o, *t, q);
+}
+
+std::optional<ms::RadarCrossSection> World::radarCrossSection(const Entry& o, const Entry& t, const ms::RcsQuery& q) const {
+    const sim::VehicleState& so = pool_->states()[o.slot];
+    const sim::VehicleState& st = pool_->states()[t.slot];
     // the line of sight from the target to the radar, and the radar's polarisation, in the target's body axes
     double los[3] = {so.positionEcef[0] - st.positionEcef[0], so.positionEcef[1] - st.positionEcef[1], so.positionEcef[2] - st.positionEcef[2]};
     const double range = std::sqrt(los[0] * los[0] + los[1] * los[1] + los[2] * los[2]);
@@ -1926,14 +1956,19 @@ std::optional<ms::RadarCrossSection> World::radarCrossSection(std::uint32_t obse
     ms::RadarCrossSection out;
     out.aspectAzimuthRad = std::atan2(d[1], d[0]);
     out.aspectElevationRad = std::atan2(-d[2], std::hypot(d[0], d[1]));
-    if (const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(&pool_->vehicle(t->slot))) {
+    if (t.surfaceModel) {
         out.modelled = true;
-        out.sigmaM2 = surf->aspectRcsM2(d);
+        out.sigmaM2 = t.surfaceModel->aspectRcsM2(d);
         out.fluctuation = 1.0;
         return out;
     }
-    const auto table = rcsTable(t->info.aircraft);
-    if (!table) return out;
+    const ms::rcs::Table* tablePtr = t.rcsTableResolved ? t.cachedRcsTable.get() : nullptr;
+    std::shared_ptr<const ms::rcs::Table> fallbackTable;
+    if (!t.rcsTableResolved) {
+        fallbackTable = rcsTable(t.info.aircraft);
+        tablePtr = fallbackTable.get();
+    }
+    if (!tablePtr) return out;
     // the polarisation angles in the table's theta-phi basis there
     const double ca = std::cos(out.aspectAzimuthRad), sa = std::sin(out.aspectAzimuthRad);
     const double ce = std::cos(out.aspectElevationRad), se = std::sin(out.aspectElevationRad);
@@ -1946,20 +1981,25 @@ std::optional<ms::RadarCrossSection> World::radarCrossSection(std::uint32_t obse
     const double tx = angle(q.transmitPolarizationRad);
     const double rx = angle(std::isfinite(q.receivePolarizationRad) ? q.receivePolarizationRad : q.transmitPolarizationRad);
     out.modelled = true;
-    out.sigmaM2 = table->sigma(d, q.frequencyHz, tx, rx);
+    out.sigmaM2 = tablePtr->sigma(d, q.frequencyHz, tx, rx);
     // B-37 (SIM-M10): add radar cross section of externally carried stores; skip closed stealth weapon bays.
-    for (const ms::StoreInfo& si : t->ms.stores()) {
+    const bool storeCacheValid = (t.cachedStoreRcsRev == t.ms.massRevision());
+    for (const ms::StoreInfo& si : t.ms.stores()) {
         if (si.status != ms::StoreStatus::Loaded && si.status != ms::StoreStatus::PoweringUp &&
             si.status != ms::StoreStatus::Ready && si.status != ms::StoreStatus::PoweringDown) {
             continue;
         }
-        const ms::Card* stCard = t->ms.card(si.payload);
+        const ms::Card* stCard = t.ms.card(si.payload);
         const ms::Station* stInfo = stCard ? stCard->station(si.station) : nullptr;
         if (stInfo && !stInfo->bay.empty() && si.bayDoors <= 0.1) continue;
-        const ms::StoreCard* sc = t->ms.storeCard(si.index);
+        const ms::StoreCard* sc = t.ms.storeCard(si.index);
         if (!sc) continue;
         double storeSigma = 0.0;
-        if (sc->model.rfind("jsbsim:", 0) == 0) {
+        if (storeCacheValid && si.index < t.cachedStoreRcsTables.size()) {
+            if (const ms::rcs::Table* storeTable = t.cachedStoreRcsTables[si.index].get()) {
+                storeSigma = storeTable->sigma(d, q.frequencyHz, tx, rx);
+            }
+        } else if (sc->model.rfind("jsbsim:", 0) == 0) {
             if (const auto storeTable = rcsTable(sc->model.substr(7))) {
                 storeSigma = storeTable->sigma(d, q.frequencyHz, tx, rx);
             }
@@ -1969,7 +2009,7 @@ std::optional<ms::RadarCrossSection> World::radarCrossSection(std::uint32_t obse
         }
         if (std::isfinite(storeSigma) && storeSigma > 0.0) out.sigmaM2 += storeSigma;
     }
-    out.fluctuation = table->fluctuation(d, q.frequencyHz);
+    out.fluctuation = tablePtr->fluctuation(d, q.frequencyHz);
     return out;
 }
 
@@ -2095,7 +2135,6 @@ void World::stepGunProjectiles(double dt) {
     const double pSeaLevelPa = (std::isfinite(environment_.pressureSeaLevelPa) && environment_.pressureSeaLevelPa > 10000.0)
                                    ? environment_.pressureSeaLevelPa
                                    : 101325.0;
-    const double tropopauseK = std::max(180.0, tSeaLevelK - 0.0065 * 11000.0);
 
     auto advanceOne = [&](GunProjectile& proj, double stepDt) -> bool {
         if (proj.ageS >= proj.maxAgeS) return false;
@@ -2118,7 +2157,7 @@ void World::stepGunProjectiles(double dt) {
                               (p[2] - proj.positionEcef[2]) * up[2];
             const double h = std::max(0.0, altM + dh);
             const double rhoRatio = ms::countermeasure::isaAirDensityKgM3(h, tSeaLevelK, pSeaLevelPa) / 1.225;
-            const double tempK = (h < 11000.0) ? std::max(tropopauseK, tSeaLevelK - 0.0065 * h) : tropopauseK;
+            const double tempK = ms::countermeasure::isaTemperatureK(h, tSeaLevelK);
             const double soundMs = std::sqrt(kGammaR * tempK);
             const double vr[3] = {v[0] - windEcef[0], v[1] - windEcef[1], v[2] - windEcef[2]};
             const double vRel = ms::geom::norm3(vr);
@@ -2237,9 +2276,14 @@ void World::stepGunProjectiles(double dt) {
 
                 double vVel[3];
                 ms::geom::velocityEcef(stNow, vVel);
-                const double rvx = proj.velocityEcef[0] - vVel[0];
-                const double rvy = proj.velocityEcef[1] - vVel[1];
-                const double rvz = proj.velocityEcef[2] - vVel[2];
+                const double vImpact[3] = {
+                    proj.velocityEcef[0] + tMin * (v1[0] - proj.velocityEcef[0]),
+                    proj.velocityEcef[1] + tMin * (v1[1] - proj.velocityEcef[1]),
+                    proj.velocityEcef[2] + tMin * (v1[2] - proj.velocityEcef[2]),
+                };
+                const double rvx = vImpact[0] - vVel[0];
+                const double rvy = vImpact[1] - vVel[1];
+                const double rvz = vImpact[2] - vVel[2];
                 const double relSpd2 = rvx * rvx + rvy * rvy + rvz * rvz;
                 const double keJ = 0.5 * proj.massKg * relSpd2;
                 const double heiJ = std::max(0.0, proj.explosiveKg) * 4.184e6;
@@ -2299,11 +2343,11 @@ void World::stepGunProjectiles(double dt) {
                 ipc::CombatVfxEventWireV1 hitVfx{};
                 hitVfx.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::BulletAirframeHit);
                 hitVfx.sourceVehicleId = v->info.id;
-                const double spd = std::max(ms::geom::norm3(proj.velocityEcef), 1e-3);
+                const double spd = std::max(ms::geom::norm3(vImpact), 1e-3);
                 for (int k = 0; k < 3; ++k) {
                     hitVfx.positionEcef[k] = hitPosEcef[k];
                     hitVfx.velocityEcef[k] = vVel[k];
-                    hitVfx.dirEcef[k] = static_cast<float>(proj.velocityEcef[k] / spd);
+                    hitVfx.dirEcef[k] = static_cast<float>(vImpact[k] / spd);
                 }
                 hitVfx.magnitude = static_cast<float>(keJ);
                 hitVfx.param = static_cast<float>(proj.explosiveKg);
@@ -2333,14 +2377,19 @@ void World::stepGunProjectiles(double dt) {
             target.velocity = {vVel[0], vVel[1], vVel[2]};
             const double hTgt = std::max(0.0, stNow.altitudeMslM);
             const double rhoTgt = ms::countermeasure::isaAirDensityKgM3(hTgt, tSeaLevelK, pSeaLevelPa);
-            const double tempTgt = (hTgt < 11000.0) ? std::max(tropopauseK, tSeaLevelK - 0.0065 * hTgt) : tropopauseK;
+            const double tempTgt = ms::countermeasure::isaTemperatureK(hTgt, tSeaLevelK);
             target.airDensity = rhoTgt;
             target.airTemperatureK = tempTgt;
             target.airPressurePa = rhoTgt * 287.05287 * tempTgt;
 
+            const double vImpact[3] = {
+                proj.velocityEcef[0] + tProj * (v1[0] - proj.velocityEcef[0]),
+                proj.velocityEcef[1] + tProj * (v1[1] - proj.velocityEcef[1]),
+                proj.velocityEcef[2] + tProj * (v1[2] - proj.velocityEcef[2]),
+            };
             const ms::damage::V3 startRel = {p0[0] - vStartPos[0], p0[1] - vStartPos[1], p0[2] - vStartPos[2]};
             const ms::damage::V3 endRel = {p1[0] - vEndPos[0], p1[1] - vEndPos[1], p1[2] - vEndPos[2]};
-            const ms::damage::V3 relVel = {proj.velocityEcef[0] - vVel[0], proj.velocityEcef[1] - vVel[1], proj.velocityEcef[2] - vVel[2]};
+            const ms::damage::V3 relVel = {vImpact[0] - vVel[0], vImpact[1] - vVel[1], vImpact[2] - vVel[2]};
 
             const ms::damage::Impact impact = ms::damage::assessProjectileSegment(
                 v->damage->attachedGeometry(), target, startRel, endRel, relVel,
@@ -2351,7 +2400,7 @@ void World::stepGunProjectiles(double dt) {
                 det.weapon = proj.shooter;
                 for (int k = 0; k < 3; ++k) {
                     det.positionEcef[k] = p1[k];
-                    det.velocityEcef[k] = proj.velocityEcef[k];
+                    det.velocityEcef[k] = vImpact[k];
                 }
                 const Entry* shooterEntry = entry(proj.shooter);
                 const std::optional<std::uint32_t> sourceSlot =
@@ -2395,12 +2444,12 @@ void World::stepGunProjectiles(double dt) {
                     ipc::CombatVfxEventWireV1 hitEv{};
                     hitEv.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::BulletAirframeHit);
                     hitEv.sourceVehicleId = v->info.id;
-                    const double spd = std::max(ms::geom::norm3(proj.velocityEcef), 1e-3);
+                    const double spd = std::max(ms::geom::norm3(vImpact), 1e-3);
                     const double relSpd2 = relVel.x * relVel.x + relVel.y * relVel.y + relVel.z * relVel.z;
                     for (int k = 0; k < 3; ++k) {
                         hitEv.positionEcef[k] = impactEcef[k];
                         hitEv.velocityEcef[k] = vVel[k];
-                        hitEv.dirEcef[k] = static_cast<float>(proj.velocityEcef[k] / spd);
+                        hitEv.dirEcef[k] = static_cast<float>(vImpact[k] / spd);
                     }
                     hitEv.magnitude = static_cast<float>(0.5 * proj.massKg * relSpd2);
                     hitEv.param = static_cast<float>(proj.explosiveKg);

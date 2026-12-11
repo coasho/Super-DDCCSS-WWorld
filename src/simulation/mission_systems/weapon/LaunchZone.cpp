@@ -240,8 +240,14 @@ double predictSeparationAt(const LaunchZoneQueryV1& q, double dtS) noexcept {
 } // namespace
 
 double isaSoundSpeedMs(double altitudeM) noexcept {
-    const double h = std::clamp(std::isfinite(altitudeM) ? altitudeM : 0.0, 0.0, 20000.0);
-    const double tempK = std::max(216.65, 288.15 - 0.0065 * h);
+    // U.S. Standard Atmosphere 1976 / ICAO Doc 7488 temperature profile (0..51 km).
+    const double h = std::clamp(std::isfinite(altitudeM) ? altitudeM : 0.0, 0.0, 51000.0);
+    double tempK = 216.65;
+    if (h <= 11000.0) tempK = std::max(216.65, 288.15 - 0.0065 * h);
+    else if (h <= 20000.0) tempK = 216.65;
+    else if (h <= 32000.0) tempK = 216.65 + 0.0010 * (h - 20000.0);
+    else if (h <= 47000.0) tempK = 228.65 + 0.0028 * (h - 32000.0);
+    else tempK = 270.65;
     return std::sqrt(1.4 * 287.05287 * tempK);
 }
 

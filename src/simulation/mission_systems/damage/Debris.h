@@ -10,7 +10,7 @@ namespace fsim::ms::damage {
 
 /// WGS-84: a point's geodetic latitude, longitude (rad) and height (m) (Bowring's).
 void geodetic(const V3& ecef, double& latitudeRad, double& longitudeRad, double& heightM) noexcept;
-/// The standard atmosphere's density at a height (kg/m^3; ISA's troposphere, isothermal above 11 km).
+/// U.S. Standard Atmosphere 1976 / ICAO air density at a height (kg/m^3; 0..51 km troposphere + stratosphere).
 double standardDensity(double heightM) noexcept;
 
 } // namespace fsim::ms::damage

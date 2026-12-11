@@ -85,6 +85,9 @@
 #include <unordered_map>
 #include <vector>
 
+namespace fsim::sim {
+class SurfaceUnitModel;
+}
 namespace fsim::control {
 struct PerformanceProfile; // fsim/PerformanceProfile.h
 }
@@ -917,6 +920,11 @@ private:
         bool crewLost = false;             ///< its controls held where they were
         bool crewEjected = false;          ///< VIS-M11: pilot ejection already triggered once for this life
         double nominalExtentRmsM = 0.0;    ///< cached undamaged uniform bounding-volume RMS extent (m) for O(1) radar/IR queries
+        std::shared_ptr<const ms::rcs::Table> cachedRcsTable;
+        bool rcsTableResolved = false;
+        const sim::SurfaceUnitModel* surfaceModel = nullptr;
+        std::uint64_t cachedStoreRcsRev = ~0ull;
+        std::vector<std::shared_ptr<const ms::rcs::Table>> cachedStoreRcsTables;
         sim::PilotPhysiology pilot;        ///< physiological G-tolerance, AGSM stamina & G-LOC state
         std::uint8_t pilotEventMask = 0;   ///< bit0=entered G-LOC, bit1=recovered (flushed on main thread)
         ms::damage::VehicleDestructionState destruction;
@@ -1429,6 +1437,7 @@ private:
     Rng gunRng_;
     void stepGunProjectiles(double dt);
     std::unique_ptr<ipc::MissionRecord> missionScratch_; ///< publishMission's record, reused
+    std::optional<ms::RadarCrossSection> radarCrossSection(const Entry& o, const Entry& t, const ms::RcsQuery& query) const;
     /// The sensors' looks after a step (MS-4).
     void sense();
     void fuseTracksV1();

@@ -49,12 +49,14 @@ bool estimate(const ms::FusedEntityV1& entity,double now,sim::VehicleState& stat
     const auto dt=now-entity.timeS;
     for(int k=0;k<3;++k)state.positionEcef[k]=entity.stateEcef[2*k]+dt*entity.stateEcef[2*k+1];
     const double x=state.positionEcef[0],y=state.positionEcef[1],z=state.positionEcef[2];
-    const double lon=std::atan2(y,x),p=std::hypot(x,y);double lat=std::atan2(z,p*(1-.0066943799901413165));
-    double height=0;
-    for(int k=0;k<8;++k){const auto n=6378137./std::sqrt(1-.0066943799901413165*std::sin(lat)*std::sin(lat));
-        height=p/std::max(1e-12,std::cos(lat))-n;lat=std::atan2(z,p*(1-.0066943799901413165*n/(n+height)));}
-    state.latitudeRad=lat;state.longitudeRad=lon;state.altitudeMslM=height;
+    constexpr double a=6378137.,e2=.0066943799901413165;
+    const double lon=std::atan2(y,x),p=std::hypot(x,y);
+    double lat=std::atan2(z,p*(1.-e2));
+    for(int k=0;k<6;++k){const double sl=std::sin(lat);const double n=a/std::sqrt(1.-e2*sl*sl);lat=std::atan2(z+e2*n*sl,p);}
     const double sl=std::sin(lat),cl=std::cos(lat),so=std::sin(lon),co=std::cos(lon);
+    const double n=a/std::sqrt(1.-e2*sl*sl);
+    const double height=p*cl+(z+e2*n*sl)*sl-n;
+    state.latitudeRad=lat;state.longitudeRad=lon;state.altitudeMslM=height;
     const double vx=entity.stateEcef[1],vy=entity.stateEcef[3],vz=entity.stateEcef[5];
     state.velocityNedMs[0]=-sl*co*vx-sl*so*vy+cl*vz;
     state.velocityNedMs[1]=-so*vx+co*vy;state.velocityNedMs[2]=-cl*co*vx-cl*so*vy-sl*vz;
@@ -192,20 +194,29 @@ ms::weapon::WeaponLinkPathV1 World::weaponLinkPathV1(const Entry& a,const Entry&
             jammersPtr=&localJammers;
         }
         if(!jammersPtr->empty()) {
-            // Evaluate live in-band RF noise jamming at receiver `b` against weapon datalink.
+            // Evaluate live in-band RF noise jamming at receiver `b` against weapon datalink (Torrieri / Poisel):
+            // Spread-spectrum bandwidth W_ss = B_ch * 10^(G_p/10); post-despreading effective jammer power in B_ch is
+            // J_eff = P_rx_in_spread / G_p = P_rx_in_spread * (B_ch / W_ss), avoiding barrage double-discounting.
             constexpr double kLinkTxPowerW=50.0;       // Weapon datalink transmitter power (W)
             constexpr double kLinkTxGainDbi=3.0;       // Launch platform / weapon antenna transmit gain (dBi)
             constexpr double kLinkRxGainDbi=0.0;       // Rear-hemisphere weapon datalink receive antenna (dBi)
             constexpr double kProcessingGainDb=15.0;   // Spread-spectrum / coding anti-jam processing gain (dB)
             constexpr double kRequiredSirDb=10.0;      // Minimum post-processing SIR for packet decode (dB)
             const double rxBwHz=std::max(1.0e6,profile.dataRateBps*2.0);
+            const double gpLin=std::pow(10.0,kProcessingGainDb/10.0);
+            const double spreadBwHz=rxBwHz*gpLin;
+            const double ssLo=profile.frequencyHz-0.5*spreadBwHz;
+            const double ssHi=profile.frequencyHz+0.5*spreadBwHz;
             const double sigDbw=10.0*std::log10(kLinkTxPowerW)+kLinkTxGainDbi+kLinkRxGainDbi-totalDb;
-            double totalJamW=0.0;
+            double totalEffJamW=0.0;
             for(const ms::Emission& em:*jammersPtr) {
                 if(em.mode!=ms::EmitterMode::Jammer||!em.state||em.deceptionMode!=ms::EaDeceptionModeV1::Noise)continue;
                 if(em.entity==a.info.id||em.entity==b.info.id)continue;
-                const double overlap=ms::ea::spectralOverlap(em.frequencyHz,em.bandwidthHz,profile.frequencyHz,rxBwHz);
-                if(!(overlap>0.0))continue;
+                const double jBwHz=std::max(1.0,em.bandwidthHz);
+                const double jLo=em.frequencyHz-0.5*jBwHz;
+                const double jHi=em.frequencyHz+0.5*jBwHz;
+                const double ovSpreadHz=std::min(jHi,ssHi)-std::max(jLo,ssLo);
+                if(!(ovSpreadHz>0.0))continue;
                 const double jdx=y.positionEcef[0]-em.state->positionEcef[0];
                 const double jdy=y.positionEcef[1]-em.state->positionEcef[1];
                 const double jdz=y.positionEcef[2]-em.state->positionEcef[2];
@@ -230,12 +241,13 @@ ms::weapon::WeaponLinkPathV1 World::weaponLinkPathV1(const Entry& a,const Entry&
                 }
                 if(jMasked)continue;
                 const double txGainDbi=em.gainTowardsDbi(y.positionEcef);
-                const double j0=ms::ea::receivedJammerDensityWHz(em.powerW,txGainDbi,kLinkRxGainDbi,jFspl+jExcess,em.bandwidthHz,overlap);
-                if(j0>0.0&&std::isfinite(j0))totalJamW+=j0*rxBwHz;
+                const double rxTotalW=em.powerW*std::pow(10.0,(txGainDbi+kLinkRxGainDbi-(jFspl+jExcess))/10.0);
+                const double rxInSpreadW=rxTotalW*std::clamp(ovSpreadHz/jBwHz,0.0,1.0);
+                if(rxInSpreadW>0.0&&std::isfinite(rxInSpreadW))totalEffJamW+=rxInSpreadW/gpLin;
             }
-            if(totalJamW>0.0) {
-                const double jamDbw=10.0*std::log10(totalJamW);
-                if(sigDbw-jamDbw+kProcessingGainDb<kRequiredSirDb)clear=false;
+            if(totalEffJamW>0.0) {
+                const double effJamDbw=10.0*std::log10(totalEffJamW);
+                if(sigDbw-effJamDbw<kRequiredSirDb)clear=false;
             }
         }
     }

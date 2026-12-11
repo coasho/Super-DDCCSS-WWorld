@@ -257,7 +257,7 @@ TEST_CASE("SIM-M07 PNT (INS vs SAASM GPS under RF jamming), Comm/Mode-5 IFF, and
     auto kc46 = createAircraft(world, "kc46", "kc46a", 0.0, 0.0, 7000.0, 90.0, 200.0);
     auto f15 = createAircraft(world, "f15", "f15c", 2.0, 0.0, 7000.0, 90.0, 220.0);
     auto growler = createAircraft(world, "ea18g", "ea18g", 10.0, 0.0, 7000.0, 270.0, 220.0);
-    auto f35 = createAircraft(world, "f35", "f35a", 5.0, 5.0, 7000.0, 90.0, 220.0);
+    auto f35 = createAircraft(world, "f35", "f35a", 5.0, 12.0, 7000.0, 90.0, 220.0);
     auto b52 = createAircraft(world, "b52", "b52h", 8.0, -5.0, 7000.0, 90.0, 200.0);
     auto compass = createAircraft(world, "ec130", "ec130h", 12.0, -5.0, 7000.0, 270.0, 140.0);
 
@@ -429,10 +429,11 @@ TEST_CASE("Phase 2 Comm/IFF: DMS CommTerminal processing-gain coupling, failed-r
     msg.topic = fsim::comm::topic::kFreeForm + 1;
     msg.bytes = {'O', 'K'};
 
-    // Wideband 1.0 GHz barrage (200 MHz BW) at 40 km -> J/S ~ +13 dB: below AN/ASQ-242's 16 dB margin -> delivers!
+    // True wideband ALQ-99 barrage (12 GHz BW covering 0.5-12.5 GHz) at 42 km -> only W_ss/B_J = 754 MHz / 12 GHz
+    // (-12.0 dB) falls inside AN/ASQ-242's spread passband => in-band J/S ~ +14 dB < 16 dB margin -> delivers!
     fsim::ms::PayloadTask l16Barrage = iffJam;
-    l16Barrage.frequencyHz = 1.0e9;
-    l16Barrage.bandwidthHz = 200.0e6;
+    l16Barrage.frequencyHz = 6.5e9;
+    l16Barrage.bandwidthHz = 12.0e9;
     const auto l16Act = growler.submit(l16Barrage);
     REQUIRE(l16Act.accepted());
     world.step(5);
@@ -440,7 +441,8 @@ TEST_CASE("Phase 2 Comm/IFF: DMS CommTerminal processing-gain coupling, failed-r
     world.step(15);
     CHECK(f35RxAg.receive().size() == 1u);
 
-    // Narrowband 1.0 GHz spot jam (10 MHz BW) -> +13 dB higher PSD -> exceeds AN/ASQ-242 margin -> drops!
+    // Focused 1.0 GHz sub-band jam (10 MHz BW) concentrates 100% of power inside W_ss -> J/S ~ +26 dB -> drops!
+    l16Barrage.frequencyHz = 1.0e9;
     l16Barrage.bandwidthHz = 10.0e6;
     REQUIRE(growler.submit(l16Barrage).accepted());
     world.step(5);

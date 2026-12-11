@@ -73,8 +73,8 @@ double cloudLayerTransmittance(double cover01, double slabPathKm, double sinElAb
     return std::clamp(pClear + pCloud * tauThroughCloud, 0.0, 1.0);
 }
 
-// Exact ICAO Doc 7488 density ratio sigma(h) = rho(h, T0, P0) / 1.225 anchored to live EnvironmentState,
-// matching geom::densityRatio closely at ISA standard (288.15 K, 101325 Pa) while respecting hot/cold/pressure days.
+// Exact U.S. Standard Atmosphere 1976 / ICAO Doc 7488 density ratio sigma(h) = rho(h, T0, P0) / 1.225 (0..51 km)
+// anchored to live EnvironmentState, preserving bit-exact 0..20 km values while modeling 20..47 km stratospheric warming.
 double envDensityRatio(double altitudeM, const sim::EnvironmentState& env) noexcept {
     constexpr double kG0 = 9.80665;
     constexpr double kR = 287.05287;
@@ -87,7 +87,7 @@ double envDensityRatio(double altitudeM, const sim::EnvironmentState& env) noexc
     const double p0 = (std::isfinite(env.pressureSeaLevelPa) && env.pressureSeaLevelPa > 50000.0 && env.pressureSeaLevelPa < 120000.0)
                           ? env.pressureSeaLevelPa
                           : 101325.0;
-    const double h = std::clamp(std::isfinite(altitudeM) ? altitudeM : 0.0, -500.0, 45000.0);
+    const double h = std::clamp(std::isfinite(altitudeM) ? altitudeM : 0.0, -500.0, 51000.0);
     const double tTrop = std::max(180.0, t0 - kLapse * kTropM);
     double tempK = tTrop;
     double pressPa = p0;
@@ -96,7 +96,30 @@ double envDensityRatio(double altitudeM, const sim::EnvironmentState& env) noexc
         pressPa = p0 * std::pow(tempK / t0, kExp);
     } else {
         const double pTrop = p0 * std::pow(tTrop / t0, kExp);
-        pressPa = pTrop * std::exp(-kG0 * (h - kTropM) / (kR * tTrop));
+        if (h <= 20000.0) {
+            tempK = tTrop;
+            pressPa = pTrop * std::exp(-kG0 * (h - kTropM) / (kR * tTrop));
+        } else {
+            const double p20 = pTrop * std::exp(-kG0 * (20000.0 - kTropM) / (kR * tTrop));
+            constexpr double kExp2 = -kG0 / (0.0010 * kR);
+            if (h <= 32000.0) {
+                tempK = tTrop + 0.0010 * (h - 20000.0);
+                pressPa = p20 * std::pow(tempK / tTrop, kExp2);
+            } else {
+                const double t32 = tTrop + 12.0;
+                const double p32 = p20 * std::pow(t32 / tTrop, kExp2);
+                constexpr double kExp3 = -kG0 / (0.0028 * kR);
+                if (h <= 47000.0) {
+                    tempK = t32 + 0.0028 * (h - 32000.0);
+                    pressPa = p32 * std::pow(tempK / t32, kExp3);
+                } else {
+                    const double t47 = t32 + 42.0;
+                    const double p47 = p32 * std::pow(t47 / t32, kExp3);
+                    tempK = t47;
+                    pressPa = p47 * std::exp(-kG0 * (h - 47000.0) / (kR * t47));
+                }
+            }
+        }
     }
     return std::max(1e-5, (pressPa / (kR * tempK)) / 1.225);
 }
@@ -844,9 +867,13 @@ double planckBandFraction(double temperatureK, double lowUm, double highUm) noex
 
 double isaTemperatureK(double altitudeM, double seaLevelK) noexcept {
     const double sl = (std::isfinite(seaLevelK) && seaLevelK > 150.0) ? seaLevelK : 288.15;
-    const double h = std::clamp(std::isfinite(altitudeM) ? altitudeM : 0.0, 0.0, 25000.0);
+    const double h = std::clamp(std::isfinite(altitudeM) ? altitudeM : 0.0, 0.0, 51000.0);
     const double tropopauseK = std::max(180.0, sl - 0.0065 * 11000.0);
-    return (h <= 11000.0) ? std::max(tropopauseK, sl - 0.0065 * h) : tropopauseK;
+    if (h <= 11000.0) return std::max(tropopauseK, sl - 0.0065 * h);
+    if (h <= 20000.0) return tropopauseK;
+    if (h <= 32000.0) return tropopauseK + 0.0010 * (h - 20000.0);
+    if (h <= 47000.0) return (tropopauseK + 12.0) + 0.0028 * (h - 32000.0);
+    return tropopauseK + 54.0;
 }
 
 double kineticSkinTemperatureK(double ambientK, double mach, double recoveryFactor) noexcept {

@@ -175,8 +175,19 @@ bool propagate(const Decoy& before, const Motion& motion, double startAgeS, doub
 
 } // namespace
 
+double isaTemperatureK(double altitudeMslM, double seaLevelTempK) noexcept {
+    const double h = std::isfinite(altitudeMslM) ? std::clamp(altitudeMslM, -500.0, 51000.0) : 0.0;
+    const double t0 = (std::isfinite(seaLevelTempK) && seaLevelTempK > 180.0 && seaLevelTempK < 340.0) ? seaLevelTempK : 288.15;
+    if (h <= kTropopauseM) return std::max(180.0, t0 - kLapseRateKM * h);
+    const double tTrop = std::max(180.0, t0 - kLapseRateKM * kTropopauseM);
+    if (h <= 20000.0) return tTrop;
+    if (h <= 32000.0) return tTrop + 0.0010 * (h - 20000.0);
+    if (h <= 47000.0) return (tTrop + 12.0) + 0.0028 * (h - 32000.0);
+    return tTrop + 54.0;
+}
+
 double isaAirDensityKgM3(double altitudeMslM, double seaLevelTempK, double seaLevelPressurePa) noexcept {
-    const double h = std::isfinite(altitudeMslM) ? std::clamp(altitudeMslM, -500.0, 45000.0) : 0.0;
+    const double h = std::isfinite(altitudeMslM) ? std::clamp(altitudeMslM, -500.0, 51000.0) : 0.0;
     const double t0 = (std::isfinite(seaLevelTempK) && seaLevelTempK > 180.0 && seaLevelTempK < 340.0) ? seaLevelTempK : 288.15;
     const double p0 = (std::isfinite(seaLevelPressurePa) && seaLevelPressurePa > 50000.0 && seaLevelPressurePa < 120000.0)
                           ? seaLevelPressurePa
@@ -189,8 +200,29 @@ double isaAirDensityKgM3(double altitudeMslM, double seaLevelTempK, double seaLe
     }
     const double tTrop = std::max(180.0, t0 - kLapseRateKM * kTropopauseM);
     const double pTrop = p0 * std::pow(tTrop / t0, kExp);
-    const double pressure = pTrop * std::exp(-kGravityMs2 * (h - kTropopauseM) / (kGasConstAir * tTrop));
-    return std::max(1e-4, pressure / (kGasConstAir * tTrop));
+    if (h <= 20000.0) {
+        const double pressure = pTrop * std::exp(-kGravityMs2 * (h - kTropopauseM) / (kGasConstAir * tTrop));
+        return std::max(1e-5, pressure / (kGasConstAir * tTrop));
+    }
+    const double p20 = pTrop * std::exp(-kGravityMs2 * (20000.0 - kTropopauseM) / (kGasConstAir * tTrop));
+    constexpr double kExp2 = -kGravityMs2 / (0.0010 * kGasConstAir);
+    if (h <= 32000.0) {
+        const double temp = tTrop + 0.0010 * (h - 20000.0);
+        const double pressure = p20 * std::pow(temp / tTrop, kExp2);
+        return std::max(1e-5, pressure / (kGasConstAir * temp));
+    }
+    const double t32 = tTrop + 12.0;
+    const double p32 = p20 * std::pow(t32 / tTrop, kExp2);
+    constexpr double kExp3 = -kGravityMs2 / (0.0028 * kGasConstAir);
+    if (h <= 47000.0) {
+        const double temp = t32 + 0.0028 * (h - 32000.0);
+        const double pressure = p32 * std::pow(temp / t32, kExp3);
+        return std::max(1e-5, pressure / (kGasConstAir * temp));
+    }
+    const double t47 = t32 + 42.0;
+    const double p47 = p32 * std::pow(t47 / t32, kExp3);
+    const double pressure = p47 * std::exp(-kGravityMs2 * (h - 47000.0) / (kGasConstAir * t47));
+    return std::max(1e-5, pressure / (kGasConstAir * t47));
 }
 
 double flareBurnFactor(const Spec& spec, double ageS) noexcept {

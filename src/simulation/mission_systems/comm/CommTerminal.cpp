@@ -50,13 +50,17 @@ public:
         }
         active_ = true;
         // Textbook FHSS / spread-spectrum RF jamming link budget (Torrieri / Poisel):
-        // Compute exact in-band received jammer power P_J_in = P_rx * (overlapHz / B_J) across the terminal's
-        // operating RF band, evaluate instantaneous jammer PSD across max(effChannelBwHz, overlapHz) so narrowband
-        // spot jammers are never diluted across multi-GHz multi-band front-end spans (e.g. 969 MHz - 15 GHz CNI),
-        // then apply spread-spectrum processingGainDb_ once.
+        // With instantaneous channel bandwidth B_ch and spread-spectrum processing gain G_p = W_ss / B_ch,
+        // the effective spread bandwidth is W_ss = B_ch * 10^(G_p/10). Any jammer with in-band power P_J_in
+        // overlapping width ovHz inside [bandMinHz_, bandMaxHz_] yields post-despreading effective PSD:
+        //   J0_eff = P_J_in / max(W_ss, ovHz)
+        // which reduces identically to (P_J_in / B_ch) / G_p for narrowband spot jamming (ovHz <= B_ch),
+        // rho * (P_J_in / ovHz) = P_J_in / W_ss for partial-band jamming (B_ch < ovHz <= W_ss), and
+        // P_J_in / ovHz for full-/multi-band barrage jamming (ovHz >= W_ss) without double-discounting G_p.
         const double effChannelBwHz = std::max(1.0e3, channelBwHz_);
+        const double spreadBwHz = effChannelBwHz * std::pow(10.0, std::max(0.0, processingGainDb_) / 10.0);
         double totalJamPowerW = 0.0;
-        double totalJ0 = 0.0;
+        double totalEffJ0 = 0.0;
         for (const Emission& e : scene.emissions()) {
             if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
                 e.state->crashed || e.state->diverged ||
@@ -75,12 +79,11 @@ public:
             const double rxInBandW = rxTotalW * std::clamp(ovHz / jBwHz, 0.0, 1.0);
             if (!(rxInBandW > 0.0) || !std::isfinite(rxInBandW)) continue;
             totalJamPowerW += rxInBandW;
-            totalJ0 += rxInBandW / std::max(effChannelBwHz, ovHz);
+            totalEffJ0 += rxInBandW / std::max(spreadBwHz, ovHz);
         }
         const double n0 = kBoltzmannT0 * std::pow(10.0, 5.0 / 10.0);
         jamPowerDbm_ = (totalJamPowerW > 0.0) ? (10.0 * std::log10(totalJamPowerW * 1000.0)) : -std::numeric_limits<double>::infinity();
-        const double rawJToNDb = (totalJ0 > 0.0) ? (10.0 * std::log10(totalJ0 / n0)) : -std::numeric_limits<double>::infinity();
-        effJToNDb_ = std::isfinite(rawJToNDb) ? (rawJToNDb - processingGainDb_) : -std::numeric_limits<double>::infinity();
+        effJToNDb_ = (totalEffJ0 > 0.0) ? (10.0 * std::log10(totalEffJ0 / n0)) : -std::numeric_limits<double>::infinity();
         jammed_ = std::isfinite(effJToNDb_) && (effJToNDb_ > jamThresholdJToNDb_);
 
         // Two-way STANAG 4193 / ICAO Annex 10 Mode 5 IFF:

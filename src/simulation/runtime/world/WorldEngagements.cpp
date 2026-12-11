@@ -502,26 +502,72 @@ void appendThermalAircraftFromSnapshot(ms::components::ThermalSceneFrameV1& fram
         const auto& c=geometry.airframe().components[index];
         if(c.engine<0||static_cast<std::size_t>(c.engine)>=temperatures.engineGasTemperatureKind.size()||
             temperatures.engineGasTemperatureKind[static_cast<std::size_t>(c.engine)]==sim::NativeGasTemperatureKindV1::Unavailable)continue;
+        const std::size_t eng=static_cast<std::size_t>(c.engine);
+        const double baseGasK=temperatures.engineGasTemperatureK[eng];
+        // JSBSim FGTurbine::GetEGT() models pre-afterburner turbine exit temperature (~950-1000 K at dry MIL)
+        // and does not add reheat combustion temperature when Augmentation is active. When live native
+        // target.afterburner[eng] > 0, incorporate stoichiometric kerosene afterburner core temperature rise
+        // (~+820 K -> ~1750-1850 K, Mattingly / Mahulikar et al. Prog. Aerospace Sci. 2007), variable-area
+        // convergent-divergent nozzle opening (+35% area), and side/rear-quarter luminous CO2/H2O exhaust plume.
+        const double ab=(eng<sim::VehicleState::kMaxEngines&&std::isfinite(target.afterburner[eng]))
+            ?std::clamp(target.afterburner[eng],0.,1.):0.;
+        const double nozOpen=(eng<sim::VehicleState::kMaxEngines&&std::isfinite(target.nozzlePosition[eng]))
+            ?std::clamp(target.nozzlePosition[eng],0.,1.):ab;
+        const double effGasK=baseGasK+820.*ab;
         const auto at=bodyPoint(target,{c.centre.x-c.half.x,c.centre.y,c.centre.z},cg);
         const auto offset=delta(at,point(own.positionEcef));const auto ray=unit(offset);
-        const double visibility=std::max(0.,ms::components::measured::dot(forward,ray));if(!(visibility>0))continue;
-        auto hot=body;hot.direction=ray;hot.rangeM=norm(offset);
-        hot.directionRate=directionRate(offset,delta(velocity(target),velocity(own)));
-        const double radius=std::max(c.half.y,c.half.z)*std::sqrt(policy.exhaustAreaScale);
-        hot.widthRad=2*std::atan2(radius*visibility,hot.rangeM);hot.heightRad=2*std::atan2(radius,hot.rangeM);
-        hot.radianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(
-            temperatures.engineGasTemperatureK[static_cast<std::size_t>(c.engine)],policy.exhaustEmissivity,policy.lowUm,policy.highUm);
-        const double hotWeatherTau=ms::optical::weatherOpticalTransmittance(hot.rangeM,own.altitudeMslM,target.altitudeMslM,env,policy.lowUm,policy.highUm);
-        hot.transmission=atmosphericIrTransmission(policy.extinctionPerM,hot.rangeM,own.altitudeMslM,target.altitudeMslM,env,policy.lowUm,policy.highUm);
-        if (hotWeatherTau < 0.999) {
-            const double bgRad = (dot(hot.direction, frame.up) < frame.groundHorizonCosine)
-                                     ? frame.groundRadianceWm2Sr
-                                     : frame.skyRadianceWm2Sr;
-            hot.pathRadianceWm2Sr = hotWeatherTau * frame.skyRadianceWm2Sr + (1.0 - hotWeatherTau) * bgRad;
-        } else {
-            hot.pathRadianceWm2Sr = frame.skyRadianceWm2Sr;
+        const double cosTail=ms::components::measured::dot(forward,ray);
+        const double visibility=std::max(0.,cosTail);
+        const double radius=std::max(c.half.y,c.half.z)*std::sqrt(policy.exhaustAreaScale*(1.+.35*ab*nozOpen));
+        if(visibility>0) {
+            auto hot=body;hot.direction=ray;hot.rangeM=norm(offset);
+            hot.directionRate=directionRate(offset,delta(velocity(target),velocity(own)));
+            hot.widthRad=2*std::atan2(radius*visibility,hot.rangeM);hot.heightRad=2*std::atan2(radius,hot.rangeM);
+            hot.radianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(
+                effGasK,policy.exhaustEmissivity,policy.lowUm,policy.highUm);
+            const double hotWeatherTau=ms::optical::weatherOpticalTransmittance(hot.rangeM,own.altitudeMslM,target.altitudeMslM,env,policy.lowUm,policy.highUm);
+            hot.transmission=atmosphericIrTransmission(policy.extinctionPerM,hot.rangeM,own.altitudeMslM,target.altitudeMslM,env,policy.lowUm,policy.highUm);
+            if (hotWeatherTau < 0.999) {
+                const double bgRad = (dot(hot.direction, frame.up) < frame.groundHorizonCosine)
+                                         ? frame.groundRadianceWm2Sr
+                                         : frame.skyRadianceWm2Sr;
+                hot.pathRadianceWm2Sr = hotWeatherTau * frame.skyRadianceWm2Sr + (1.0 - hotWeatherTau) * bgRad;
+            } else {
+                hot.pathRadianceWm2Sr = frame.skyRadianceWm2Sr;
+            }
+            if(hot.widthRad>0&&hot.heightRad>0){frame.patches.push_back(hot);frame.refereeAttributionIndices.push_back(source);}
         }
-        if(hot.widthRad>0&&hot.heightRad>0){frame.patches.push_back(hot);frame.refereeAttributionIndices.push_back(source);}
+        if(ab>0.05) {
+            const double sinAspect=std::sqrt(std::max(0.,1.-cosTail*cosTail));
+            const double fuseMask=std::clamp((cosTail+.65)/.35,0.,1.);
+            if(sinAspect>.10&&fuseMask>.05) {
+                const auto plumeAt=bodyPoint(target,{c.centre.x-c.half.x-2.2*ab,c.centre.y,c.centre.z},cg);
+                const auto plumeOffset=delta(plumeAt,point(own.positionEcef));
+                const double plumeRange=norm(plumeOffset);
+                if(plumeRange>0) {
+                    auto plume=body;plume.direction=unit(plumeOffset);plume.rangeM=plumeRange;
+                    plume.directionRate=directionRate(plumeOffset,delta(velocity(target),velocity(own)));
+                    const double plumeLenM=3.2*ab*sinAspect*fuseMask;
+                    const double plumeRadM=radius*0.85;
+                    plume.widthRad=2*std::atan2(.5*plumeLenM,plumeRange);
+                    plume.heightRad=2*std::atan2(plumeRadM,plumeRange);
+                    const double plumeEmissivity=std::min(1.,policy.exhaustEmissivity)*.28;
+                    plume.radianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(
+                        effGasK*.90,plumeEmissivity,policy.lowUm,policy.highUm);
+                    const double pWeatherTau=ms::optical::weatherOpticalTransmittance(plumeRange,own.altitudeMslM,target.altitudeMslM,env,policy.lowUm,policy.highUm);
+                    plume.transmission=atmosphericIrTransmission(policy.extinctionPerM,plumeRange,own.altitudeMslM,target.altitudeMslM,env,policy.lowUm,policy.highUm);
+                    if (pWeatherTau < 0.999) {
+                        const double bgRad = (dot(plume.direction, frame.up) < frame.groundHorizonCosine)
+                                                 ? frame.groundRadianceWm2Sr
+                                                 : frame.skyRadianceWm2Sr;
+                        plume.pathRadianceWm2Sr = pWeatherTau * frame.skyRadianceWm2Sr + (1.0 - pWeatherTau) * bgRad;
+                    } else {
+                        plume.pathRadianceWm2Sr = frame.skyRadianceWm2Sr;
+                    }
+                    if(plume.widthRad>0&&plume.heightRad>0){frame.patches.push_back(plume);frame.refereeAttributionIndices.push_back(source);}
+                }
+            }
+        }
     }
 }
 }

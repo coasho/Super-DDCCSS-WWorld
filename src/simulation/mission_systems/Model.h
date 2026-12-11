@@ -316,10 +316,26 @@ inline void angles(const double body[3], double& azimuth, double& elevation) noe
 inline bool within(double azimuth, double elevation, double azCentre, double azHalf, double elCentre, double elHalf) noexcept {
     return std::fabs(std::remainder(azimuth - azCentre, 2.0 * kPi)) <= azHalf && std::fabs(elevation - elCentre) <= elHalf;
 }
-/// The standard atmosphere's density over the sea level's, at a height (m): the troposphere's, then the isothermal layer's.
+/// U.S. Standard Atmosphere 1976 / ICAO density ratio rho(h)/rho_0 (0..51 km).
 inline double densityRatio(double heightM) noexcept {
-    const double h = std::max(heightM, 0.0);
-    return h < 11000.0 ? std::pow(1.0 - 2.25577e-5 * h, 4.2559) : 0.2971 * std::exp(-(h - 11000.0) / 6341.6);
+    const double h = std::clamp(heightM, 0.0, 51000.0);
+    if (h < 11000.0) return std::pow(1.0 - 2.25577e-5 * h, 4.2559);
+    if (h <= 20000.0) return 0.297076 * std::exp(-(h - 11000.0) / 6341.62);
+    constexpr double kG = 9.80665, kR = 287.05287, kT11 = 216.65;
+    const double rho20 = 0.297076 * std::exp(-9000.0 / 6341.62);
+    if (h <= 32000.0) {
+        const double t = kT11 + 0.0010 * (h - 20000.0);
+        return rho20 * std::pow(t / kT11, -kG / (0.0010 * kR) - 1.0);
+    }
+    constexpr double kT32 = 228.65;
+    const double rho32 = rho20 * std::pow(kT32 / kT11, -kG / (0.0010 * kR) - 1.0);
+    if (h <= 47000.0) {
+        const double t = kT32 + 0.0028 * (h - 32000.0);
+        return rho32 * std::pow(t / kT32, -kG / (0.0028 * kR) - 1.0);
+    }
+    constexpr double kT47 = 270.65;
+    const double rho47 = rho32 * std::pow(kT47 / kT32, -kG / (0.0028 * kR) - 1.0);
+    return rho47 * std::exp(-kG * (h - 47000.0) / (kR * kT47));
 }
 } // namespace geom
 

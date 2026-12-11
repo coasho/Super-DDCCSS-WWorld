@@ -72,7 +72,7 @@ constexpr double kLbsToKg = 0.45359237, kLbfToN = 4.4482216152605, kPsfToPa = 47
 constexpr double kSlugFt3ToKgM3 = 515.378818;
 constexpr double kG = 9.80665;
 
-/// ICAO Doc 7488 troposphere (<= 11 km) + isothermal stratosphere (> 11 km) anchored to live EnvironmentState.
+/// U.S. Standard Atmosphere 1976 / ICAO Doc 7488 troposphere + multi-layer stratosphere (0..51 km) anchored to EnvironmentState.
 inline void isaAtmosphereAtAltitude(double altitudeM, const sim::EnvironmentState& env,
                                     double& outTempK, double& outPressurePa, double& outDensityKgM3) noexcept {
     constexpr double kLapseKM = 0.0065;
@@ -85,17 +85,39 @@ inline void isaAtmosphereAtAltitude(double altitudeM, const sim::EnvironmentStat
     const double p0 = (std::isfinite(env.pressureSeaLevelPa) && env.pressureSeaLevelPa > 50000.0 && env.pressureSeaLevelPa < 120000.0)
                           ? env.pressureSeaLevelPa
                           : 101325.0;
-    const double h = std::clamp(std::isfinite(altitudeM) ? altitudeM : 0.0, -500.0, 45000.0);
+    const double h = std::clamp(std::isfinite(altitudeM) ? altitudeM : 0.0, -500.0, 51000.0);
     const double tTrop = std::max(180.0, t0 - kLapseKM * kTropM);
     if (h <= kTropM) {
         outTempK = std::max(180.0, t0 - kLapseKM * h);
         outPressurePa = p0 * std::pow(outTempK / t0, kExp);
     } else {
         const double pTrop = p0 * std::pow(tTrop / t0, kExp);
-        outTempK = tTrop;
-        outPressurePa = pTrop * std::exp(-kG * (h - kTropM) / (kGasR * tTrop));
+        if (h <= 20000.0) {
+            outTempK = tTrop;
+            outPressurePa = pTrop * std::exp(-kG * (h - kTropM) / (kGasR * tTrop));
+        } else {
+            const double p20 = pTrop * std::exp(-kG * (20000.0 - kTropM) / (kGasR * tTrop));
+            constexpr double kExp2 = -kG / (0.0010 * kGasR);
+            if (h <= 32000.0) {
+                outTempK = tTrop + 0.0010 * (h - 20000.0);
+                outPressurePa = p20 * std::pow(outTempK / tTrop, kExp2);
+            } else {
+                const double t32 = tTrop + 12.0;
+                const double p32 = p20 * std::pow(t32 / tTrop, kExp2);
+                constexpr double kExp3 = -kG / (0.0028 * kGasR);
+                if (h <= 47000.0) {
+                    outTempK = t32 + 0.0028 * (h - 32000.0);
+                    outPressurePa = p32 * std::pow(outTempK / t32, kExp3);
+                } else {
+                    const double t47 = t32 + 42.0;
+                    const double p47 = p32 * std::pow(t47 / t32, kExp3);
+                    outTempK = t47;
+                    outPressurePa = p47 * std::exp(-kG * (h - 47000.0) / (kGasR * t47));
+                }
+            }
+        }
     }
-    outDensityKgM3 = std::max(1e-4, outPressurePa / (kGasR * outTempK));
+    outDensityKgM3 = std::max(1e-5, outPressurePa / (kGasR * outTempK));
 }
 constexpr double kRateReported = 0.1; ///< a fire's rate recorded again when it has moved by a tenth
 constexpr double kSeparationMs = 5.0; ///< a failed section's push away from its root (an estimate: the break's spring)

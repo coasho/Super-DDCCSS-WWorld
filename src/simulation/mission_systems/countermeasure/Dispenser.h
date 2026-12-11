@@ -70,7 +70,10 @@ struct Trajectory {
     bool valid = false, expires = false;
 };
 
-/// Standard ISA troposphere/stratosphere air density (kg/m^3) from altitude MSL and sea-level reference.
+/// U.S. Standard Atmosphere 1976 / ICAO troposphere+stratosphere temperature (K) from altitude MSL and sea-level reference.
+double isaTemperatureK(double altitudeMslM, double seaLevelTempK = 288.15) noexcept;
+
+/// U.S. Standard Atmosphere 1976 / ICAO troposphere+stratosphere air density (kg/m^3) from altitude MSL and sea-level reference.
 double isaAirDensityKgM3(double altitudeMslM, double seaLevelTempK = 288.15, double seaLevelPressurePa = 101325.0) noexcept;
 
 /// 3-phase MTV pyrotechnic flare burn factor in [0, 1]: ignition rise -> combustion plateau -> burnout tail.

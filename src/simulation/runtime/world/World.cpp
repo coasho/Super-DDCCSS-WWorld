@@ -751,7 +751,8 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
     e->ms.bind(id, fits_[aircraft], Rng::forVehicle(options_.seed, kSensorStream, id).next());
     const auto names = pointMasses_.find(aircraft);
     e->storeFlight.bind(e->ms, pool_->vehicle(slot), names != pointMasses_.end() ? &names->second : nullptr);
-    (void)rcsTable(aircraft); // (its RCS table read with the vehicle: the radars then only look it up, in parallel)
+    e->cachedRcsTable = rcsTable(aircraft); // (its RCS table read with the vehicle: the radars then read lock-free in parallel)
+    e->rcsTableResolved = true;
     e->flapsPosition = pool_->vehicle(slot).property("fcs/flap-pos-norm");
     e->pilotNz = pool_->vehicle(slot).property("accelerations/Nz");
     for (int k = 0; k < 3; ++k) // (its state data's: docs/architecture/modules/simulation/flight-autonomy.md, 4.21)
@@ -769,6 +770,7 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
     sim::FlightModel& model = pool_->vehicle(slot);
     if (family == "surface") {
         if (const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(&model)) {
+            e->surfaceModel = surf;
             const auto& sp = surf->spec();
             e->nominalExtentRmsM = std::sqrt((sp.lengthM * sp.lengthM + sp.beamM * sp.beamM + sp.heightM * sp.heightM) / 12.0);
         }
@@ -1270,21 +1272,24 @@ void World::stepDms() {
         struct RxJamKey {
             std::uint32_t to = 0;
             double freqHz = 0.0;
-            double rxBwHz = 0.0;
+            double ssLoHz = 0.0;
+            double ssHiHz = 0.0;
             double rxGainDbi = 0.0;
+            double processingGainDb = 0.0;
             bool lineOfSight = false;
             bool operator==(const RxJamKey& o) const noexcept {
-                return to == o.to && freqHz == o.freqHz && rxBwHz == o.rxBwHz &&
-                       rxGainDbi == o.rxGainDbi && lineOfSight == o.lineOfSight;
+                return to == o.to && freqHz == o.freqHz && ssLoHz == o.ssLoHz && ssHiHz == o.ssHiHz &&
+                       rxGainDbi == o.rxGainDbi && processingGainDb == o.processingGainDb && lineOfSight == o.lineOfSight;
             }
         };
         struct RxJamKeyHash {
             std::size_t operator()(const RxJamKey& k) const noexcept {
-                std::uint64_t f = 0, b = 0;
+                std::uint64_t f = 0, lo = 0, hi = 0;
                 std::memcpy(&f, &k.freqHz, sizeof f);
-                std::memcpy(&b, &k.rxBwHz, sizeof b);
+                std::memcpy(&lo, &k.ssLoHz, sizeof lo);
+                std::memcpy(&hi, &k.ssHiHz, sizeof hi);
                 std::uint64_t h = static_cast<std::uint64_t>(k.to) * 0x9E3779B97F4A7C15ull ^
-                                  f * 0xC2B2AE3D27D4EB4Full ^ (b >> 1) ^ (k.lineOfSight ? 1ull : 0ull);
+                                  f * 0xC2B2AE3D27D4EB4Full ^ (lo >> 1) ^ (hi << 1) ^ (k.lineOfSight ? 1ull : 0ull);
                 return static_cast<std::size_t>(h ^ (h >> 29));
             }
         };
@@ -1333,13 +1338,33 @@ void World::stepDms() {
                                       : std::clamp(spec.dataRateBps * 50.0, 250.0e3, 3.0e6);
             // Baseline compatibility margin: 18 dB processing gain - 8 dB SIR = 10 dB J/S margin (matches prior NetSpec).
             const double processingGainDb = hasRxTerm ? rxParams.processingGainDb : 18.0;
+            // Textbook FHSS / spread-spectrum jamming budget (Torrieri / Poisel):
+            // Effective spread passband W_ss = B_ch * G_p centered at spec.frequencyHz (clamped inside the
+            // terminal's RF tuning band when the terminal spans >= W_ss). Post-despreading jammer power in
+            // channel B_ch is J_eff = P_rx_in_spread / G_p = P_rx_in_spread * (B_ch / W_ss), matching spot
+            // jamming (P_rx / G_p), partial-band jamming, and full-band barrage jamming ((P_rx / B_J) * B_ch)
+            // without double-discounting processingGainDb.
+            const double gpLin = std::pow(10.0, std::max(0.0, processingGainDb) / 10.0);
+            const double spreadBwHz = rxBwHz * gpLin;
+            double ssLoHz = spec.frequencyHz - 0.5 * spreadBwHz;
+            double ssHiHz = spec.frequencyHz + 0.5 * spreadBwHz;
+            if (hasRxTerm && (rxParams.bandMaxHz - rxParams.bandMinHz) >= spreadBwHz &&
+                spec.frequencyHz >= rxParams.bandMinHz && spec.frequencyHz <= rxParams.bandMaxHz) {
+                if (ssLoHz < rxParams.bandMinHz) {
+                    ssLoHz = rxParams.bandMinHz;
+                    ssHiHz = ssLoHz + spreadBwHz;
+                } else if (ssHiHz > rxParams.bandMaxHz) {
+                    ssHiHz = rxParams.bandMaxHz;
+                    ssLoHz = ssHiHz - spreadBwHz;
+                }
+            }
 
-            // Received jammer power at `to` depends solely on receiver geometry, frequency, bandwidth, and jammers,
-            // never on `from` — cache per step so N-to-N broadcasts evaluate each receiver once instead of N-1 times.
-            const RxJamKey rjk{to, spec.frequencyHz, rxBwHz, rxGainDbi, spec.lineOfSight};
-            double jamPowerW = 0.0;
+            // Effective post-processing jammer power at `to` depends solely on receiver geometry, spread band,
+            // and jammers, never on `from` — cache per step so N-to-N broadcasts evaluate each receiver once.
+            const RxJamKey rjk{to, spec.frequencyHz, ssLoHz, ssHiHz, rxGainDbi, processingGainDb, spec.lineOfSight};
+            double effJamW = 0.0;
             if (const auto it = rxJamCache_.find(rjk); it != rxJamCache_.end()) {
-                jamPowerW = it->second;
+                effJamW = it->second;
             } else {
                 double latB = 0.0, lonB = 0.0, hB = 0.0;
                 if (!locate(to, latB, lonB, hB)) return false;
@@ -1352,8 +1377,11 @@ void World::stepDms() {
                 }
                 for (const ms::Emission& em : world.noiseJammers_) {
                     if (!em.state || em.entity == to) continue;
-                    const double overlap = ms::ea::spectralOverlap(em.frequencyHz, em.bandwidthHz, spec.frequencyHz, rxBwHz);
-                    if (overlap <= 0.0) continue;
+                    const double jBwHz = std::max(1.0, em.bandwidthHz);
+                    const double jLo = em.frequencyHz - 0.5 * jBwHz;
+                    const double jHi = em.frequencyHz + 0.5 * jBwHz;
+                    const double ovSpreadHz = std::min(jHi, ssHiHz) - std::max(jLo, ssLoHz);
+                    if (!(ovSpreadHz > 0.0)) continue;
                     const double dx = rxEcef[0] - em.state->positionEcef[0];
                     const double dy = rxEcef[1] - em.state->positionEcef[1];
                     const double dz = rxEcef[2] - em.state->positionEcef[2];
@@ -1384,15 +1412,17 @@ void World::stepDms() {
                         }
                     }
                     const double jTxGainDbi = em.gainTowardsDbi(rxEcef);
-                    const double j0WHz = ms::ea::receivedJammerDensityWHz(em.powerW, jTxGainDbi, rxGainDbi, jamLossDb, em.bandwidthHz, overlap);
-                    jamPowerW += j0WHz * rxBwHz;
+                    const double rxTotalW = em.powerW * std::pow(10.0, (jTxGainDbi + rxGainDbi - jamLossDb) / 10.0);
+                    const double rxInSpreadW = rxTotalW * std::clamp(ovSpreadHz / jBwHz, 0.0, 1.0);
+                    if (rxInSpreadW > 0.0 && std::isfinite(rxInSpreadW)) {
+                        effJamW += rxInSpreadW / gpLin;
+                    }
                 }
-                rxJamCache_.emplace(rjk, jamPowerW);
+                rxJamCache_.emplace(rjk, effJamW);
             }
-            if (!(jamPowerW > 0.0)) return false;
+            if (!(effJamW > 0.0)) return false;
             const double sigLossDb = 20.0 * std::log10(4.0 * kPi * std::max(rangeM, 1.0) * std::max(spec.frequencyHz, 1.0) / kLight);
             const double rxSignalW = txPowerW * std::pow(10.0, (txGainDbi + rxGainDbi - sigLossDb) / 10.0);
-            const double effJamW = jamPowerW / std::pow(10.0, std::max(0.0, processingGainDb) / 10.0);
             const double sirEffDb = 10.0 * std::log10(std::max(rxSignalW, 1e-30) / std::max(effJamW, 1e-35));
             return sirEffDb < kRequiredSirDb;
         }

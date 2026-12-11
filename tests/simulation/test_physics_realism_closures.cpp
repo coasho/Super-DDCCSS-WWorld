@@ -6,6 +6,7 @@
 #include "simulation/environment/Carrier.h"
 #include "simulation/flight/PilotPhysiology.h"
 #include "simulation/flight/SurfaceUnitModel.h"
+#include "simulation/flight_control/Atmosphere.h"
 #include "simulation/mission_systems/Cards.h"
 #include "simulation/mission_systems/Model.h"
 #include "simulation/mission_systems/comm/CommRelay.h"
@@ -4094,4 +4095,362 @@ TEST_CASE("Pass 11: Singularity-free WGS-84 geodetic conversion is exact at exac
     ms::damage::geodetic({pEcef[0], pEcef[1], pEcef[2]}, lat, lon, h);
     CHECK(lat == Catch::Approx(nearLat).margin(1e-9));
     CHECK(h == Catch::Approx(12000.0).margin(1e-3));
+}
+
+TEST_CASE("Pass 12: FHSS spread-spectrum jamming obeys conservation of energy across spot, partial-band and barrage regimes",
+          "[physics][pass12][comm][ea]") {
+    constexpr double kBoltzmannT0 = 1.380649e-23 * 290.0;
+    const double n0 = kBoltzmannT0 * std::pow(10.0, 5.0 / 10.0);
+
+    auto reportVal = [](const std::vector<ms::PayloadValue>& rep, const char* key) -> double {
+        for (const auto& kv : rep) {
+            if (kv.name && std::string(kv.name) == key) return kv.value;
+        }
+        return std::numeric_limits<double>::quiet_NaN();
+    };
+
+    struct CommScene final : ms::Scene {
+        sim::EnvironmentState env{};
+        std::vector<ms::Emission> ems;
+        double fixedLossDb = 110.0;
+        std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+        double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+        double pathLossDb(std::uint32_t, double) const override { return fixedLossDb; }
+        bool masked(std::uint32_t, double) const override { return false; }
+        bool hasGround() const override { return false; }
+        const std::vector<ms::Emission>& emissions() const override { return ems; }
+        const sim::EnvironmentState& environment() const override { return env; }
+    };
+
+    // 1. Link-16 CommTerminal (969-1206 MHz, B_ch = 3 MHz, G_p = 17.1 dB => W_ss = 153.86 MHz)
+    ms::Card l16Card;
+    l16Card.id = "test-l16-fhss";
+    l16Card.family = ms::Family::CommTerminal;
+    l16Card.parameters["frequency_min_hz"] = ms::Parameter{969.0e6, "Hz", 0.0, ms::Basis::Assumed, "", ""};
+    l16Card.parameters["frequency_max_hz"] = ms::Parameter{1206.0e6, "Hz", 0.0, ms::Basis::Assumed, "", ""};
+    l16Card.parameters["channel_bandwidth_hz"] = ms::Parameter{3.0e6, "Hz", 0.0, ms::Basis::Assumed, "", ""};
+    l16Card.parameters["processing_gain_db"] = ms::Parameter{17.1, "dB", 0.0, ms::Basis::Assumed, "", ""};
+    l16Card.parameters["antenna_gain_dbi"] = ms::Parameter{0.0, "dBi", 0.0, ms::Basis::Assumed, "", ""};
+    l16Card.parameters["jam_threshold_j_to_n_db"] = ms::Parameter{25.0, "dB", 0.0, ms::Basis::Assumed, "", ""};
+
+    auto evalCommJToN = [&](double jamFreqHz, double jamBwHz, double bandMaxHz, bool isRelay) -> double {
+        ms::Card card = l16Card;
+        if (isRelay) {
+            card.family = ms::Family::CommRelay;
+            card.parameters["band_min_hz"] = ms::Parameter{969.0e6, "Hz", 0.0, ms::Basis::Assumed, "", ""};
+            card.parameters["band_max_hz"] = ms::Parameter{bandMaxHz, "Hz", 0.0, ms::Basis::Assumed, "", ""};
+            card.parameters["channel_bw_hz"] = ms::Parameter{3.0e6, "Hz", 0.0, ms::Basis::Assumed, "", ""};
+            card.parameters["rx_gain_dbi"] = ms::Parameter{0.0, "dBi", 0.0, ms::Basis::Assumed, "", ""};
+        } else {
+            card.parameters["frequency_max_hz"] = ms::Parameter{bandMaxHz, "Hz", 0.0, ms::Basis::Assumed, "", ""};
+        }
+        auto model = isRelay ? ms::comm_payload::makeCommRelay(card, 1) : ms::comm_payload::makeCommTerminal(card, 1);
+        REQUIRE(model != nullptr);
+        sim::VehicleState own{}, jammer{};
+        own.positionEcef[0] = 6378137.0 + 7000.0;
+        jammer.positionEcef[0] = 6378137.0 + 7000.0;
+        jammer.positionEcef[1] = 20000.0;
+        CommScene sc;
+        ms::Emission e{};
+        e.entity = 2;
+        e.state = &jammer;
+        e.mode = ms::EmitterMode::Jammer;
+        e.deceptionMode = ms::EaDeceptionModeV1::Noise;
+        e.frequencyHz = jamFreqHz;
+        e.bandwidthHz = jamBwHz;
+        e.powerW = 100.0;
+        e.peakGainDbi = 10.0;
+        e.allRound = true;
+        sc.ems.push_back(e);
+        fsim::Rng rng(12);
+        model->step(1.0, own, sc, rng);
+        std::vector<ms::PayloadValue> rep;
+        model->report(rep);
+        return reportVal(rep, "j_to_n");
+    };
+
+    // Analytic Torrieri/Poisel predictions for P_tx = 100 W, G_tx = +10 dBi, L = 110 dB => P_rx = 1e-8 W:
+    const double rxW = 100.0 * std::pow(10.0, (10.0 - 110.0) / 10.0);
+    const double wSs = 3.0e6 * std::pow(10.0, 17.1 / 10.0); // 153.86 MHz
+    const double expSpotDb = 10.0 * std::log10((rxW / wSs) / n0);
+    const double expBarrageDb = 10.0 * std::log10((rxW / 237.0e6) / n0);
+
+    for (bool isRelay : {false, true}) {
+        const double spotDb = evalCommJToN(1087.5e6, 3.0e6, 1206.0e6, isRelay);
+        const double partialDb = evalCommJToN(1087.5e6, 30.0e6, 1206.0e6, isRelay);
+        const double barrageDb = evalCommJToN(1087.5e6, 237.0e6, 1206.0e6, isRelay);
+        const double multibandSpotDb = evalCommJToN(1087.5e6, 3.0e6, 15.0e9, isRelay);
+
+        CHECK(spotDb == Catch::Approx(expSpotDb).margin(0.05));
+        // Partial-band (30 MHz < W_ss) conserves total in-band power across hops: identical average J0_eff to spot!
+        CHECK(partialDb == Catch::Approx(expSpotDb).margin(0.05));
+        // Full-band barrage (237 MHz > W_ss): diluted ONCE by 237 MHz (only ~1.88 dB below spot, NEVER 19 dB!)
+        CHECK(barrageDb == Catch::Approx(expBarrageDb).margin(0.05));
+        CHECK((spotDb - barrageDb) < 2.1);
+        // Multi-band CNI terminal (969 MHz - 15 GHz) must NOT dilute a 3 MHz spot jammer across 14 GHz
+        CHECK(multibandSpotDb == Catch::Approx(expSpotDb).margin(0.05));
+    }
+
+    // 2. Live World DMS Link-16: full-band barrage jammer (237 MHz) and off-center hop-band jammer both disrupt DMS,
+    //    while out-of-band 3.5 GHz jamming leaves delivery intact.
+    {
+        session::World w(makeOpts("pass12-dms-barrage", 9601));
+        session::VehicleSpec txSpec, rxSpec, jamSpec;
+        txSpec.type = rxSpec.type = "jsbsim:f16c";
+        jamSpec.type = "jsbsim:ec130h";
+        txSpec.name = "l16-tx"; rxSpec.name = "l16-rx"; jamSpec.name = "compass";
+        txSpec.initial.latitudeDeg = 36.0; txSpec.initial.longitudeDeg = 122.0; txSpec.initial.altitudeMslM = 6000.0;
+        txSpec.initial.headingDeg = 90.0; txSpec.initial.airspeedTrueMs = 220.0;
+        rxSpec.initial = txSpec.initial; rxSpec.initial.longitudeDeg = 122.55; rxSpec.initial.headingDeg = 270.0; // ~50 km E
+        jamSpec.initial = rxSpec.initial; jamSpec.initial.latitudeDeg = 36.12; jamSpec.initial.altitudeMslM = 7000.0;
+        jamSpec.initial.headingDeg = 180.0; jamSpec.initial.airspeedTrueMs = 140.0; // ~13 km N of rx
+        const auto tx = w.createVehicle(txSpec);
+        const auto rx = w.createVehicle(rxSpec);
+        const auto jam = w.createVehicle(jamSpec);
+        REQUIRE(tx != 0u); REQUIRE(rx != 0u); REQUIRE(jam != 0u);
+
+        const int eaIdx = findPayload(w, jam, ms::Family::ElectronicAttack);
+        REQUIRE(eaIdx >= 0);
+        setOperate(w, jam, static_cast<std::uint16_t>(eaIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 200; ++k) {
+            w.step();
+            if (w.missionSystems(jam)->payloads()[static_cast<std::size_t>(eaIdx)].state == ms::PayloadState::Operate) break;
+        }
+
+        comm::NetSpec netSpec;
+        netSpec.name = "l16-barrage-test";
+        netSpec.frequencyHz = 1087.5e6;
+        netSpec.rangeM = 200e3;
+        netSpec.latencyS = 0.05;
+        netSpec.jitterS = 0.0;
+        const auto netId = w.createNet(netSpec);
+        REQUIRE(w.joinNet(tx, netId));
+        REQUIRE(w.joinNet(rx, netId));
+        REQUIRE(w.dms().subscribeAll(rx, true));
+
+        comm::DmsMessage msg;
+        msg.topic = comm::topic::kFreeForm + 2;
+        msg.bytes = {'L', '1', '6'};
+        comm::DmsReason why = comm::DmsReason::None;
+
+        // Full-band 237 MHz Link-16 barrage jammer at 13 km must now jam DMS (previously double-discounted by 18 dB!)
+        ms::PayloadTask barrage;
+        barrage.payload = static_cast<std::uint16_t>(eaIdx);
+        barrage.kind = ms::TaskKind::Jam;
+        barrage.frequencyHz = 1087.5e6;
+        barrage.bandwidthHz = 237.0e6;
+        barrage.azimuthHalfWidthRad = 45.0 * (3.14159265358979323846 / 180.0);
+        barrage.elevationHalfWidthRad = 30.0 * (3.14159265358979323846 / 180.0);
+        REQUIRE(w.submit(jam, barrage).accepted());
+        w.step(5);
+        REQUIRE(w.dms().send(tx, msg, w.simTime(), why) != 0u);
+        w.step(15);
+        CHECK(w.dms().take(rx).empty());
+
+        // Out-of-band 3.5 GHz jammer lets DMS Link-16 pass cleanly
+        barrage.frequencyHz = 3.5e9;
+        barrage.bandwidthHz = 20.0e6;
+        REQUIRE(w.submit(jam, barrage).accepted());
+        w.step(5);
+        REQUIRE(w.dms().send(tx, msg, w.simTime(), why) != 0u);
+        w.step(15);
+        CHECK(w.dms().take(rx).size() == 1u);
+    }
+}
+
+TEST_CASE("Pass 12: U.S. Standard Atmosphere 1976 stratosphere (20-47 km) matches standard tables across all models",
+          "[physics][pass12][isa]") {
+    // Authoritative U.S. Standard Atmosphere 1976 / ICAO Doc 7488 checkpoints:
+    //   20 km: T = 216.65 K, P = 5474.9 Pa, rho = 0.088035 kg/m^3, a = 295.07 m/s
+    //   32 km: T = 228.65 K, P =  868.0 Pa, rho = 0.013225 kg/m^3, a = 303.13 m/s
+    //   47 km: T = 270.65 K, P =  110.9 Pa, rho = 0.0014275 kg/m^3, a = 329.80 m/s
+    struct Checkpoint { double altM, tempK, pressPa, rhoKgM3, soundMs; };
+    const Checkpoint checks[] = {
+        {20000.0, 216.65, 5474.89, 0.088035, 295.07},
+        {32000.0, 228.65,  868.02, 0.013225, 303.13},
+        {47000.0, 270.65,  110.91, 0.0014275, 329.80},
+    };
+    const sim::EnvironmentState stdEnv{};
+    for (const auto& c : checks) {
+        CAPTURE(c.altM);
+        CHECK(control::isa::temperature(c.altM) == Catch::Approx(c.tempK).margin(0.05));
+        CHECK(control::isa::densityRatio(c.altM) * 1.225 == Catch::Approx(c.rhoKgM3).epsilon(0.005));
+        CHECK(control::isa::speedOfSound(c.altM) == Catch::Approx(c.soundMs).margin(0.15));
+
+        CHECK(ms::countermeasure::isaTemperatureK(c.altM) == Catch::Approx(c.tempK).margin(0.05));
+        CHECK(ms::countermeasure::isaAirDensityKgM3(c.altM) == Catch::Approx(c.rhoKgM3).epsilon(0.005));
+
+        CHECK(ms::damage::standardDensity(c.altM) == Catch::Approx(c.rhoKgM3).epsilon(0.005));
+        CHECK(ms::optical::isaTemperatureK(c.altM) == Catch::Approx(c.tempK).margin(0.05));
+        CHECK(ms::weapon::isaSoundSpeedMs(c.altM) == Catch::Approx(c.soundMs).margin(0.15));
+        CHECK(ms::geom::densityRatio(c.altM) * 1.225 == Catch::Approx(c.rhoKgM3).epsilon(0.01));
+
+        double tK = 0.0, pPa = 0.0, rho = 0.0;
+        session::damage_detail::isaAtmosphereAtAltitude(c.altM, stdEnv, tK, pPa, rho);
+        CHECK(tK == Catch::Approx(c.tempK).margin(0.05));
+        CHECK(pPa == Catch::Approx(c.pressPa).epsilon(0.005));
+        CHECK(rho == Catch::Approx(c.rhoKgM3).epsilon(0.005));
+    }
+}
+
+TEST_CASE("Pass 12: IR missile seeker reflects live JSBSim afterburner plume visibility at beam aspect",
+          "[physics][pass12][ir][afterburner]") {
+    auto runBeamSeeker = [](bool afterburnerOn, double& outAbLevel, bool& outSeekerLocked) {
+        session::World w(makeOpts(afterburnerOn ? "pass12-ir-ab-on" : "pass12-ir-ab-off", 9611));
+        session::VehicleSpec shooterSpec, targetSpec;
+        shooterSpec.type = targetSpec.type = "jsbsim:f16c";
+        shooterSpec.name = "shooter";
+        targetSpec.name = "target";
+        // Shooter flying East (hdg 90) looking directly at target 7.5 km East flying North (hdg 0 -> pure 90 deg beam!)
+        shooterSpec.initial.latitudeDeg = 36.0;
+        shooterSpec.initial.longitudeDeg = 122.0;
+        shooterSpec.initial.altitudeMslM = 6000.0;
+        shooterSpec.initial.headingDeg = 90.0;
+        shooterSpec.initial.airspeedTrueMs = 230.0;
+
+        targetSpec.initial.latitudeDeg = 36.0;
+        targetSpec.initial.longitudeDeg = 122.0 + (7500.0 / (6371000.0 * std::cos(36.0 * 3.14159265358979323846 / 180.0))) * (180.0 / 3.14159265358979323846);
+        targetSpec.initial.altitudeMslM = 6000.0;
+        targetSpec.initial.headingDeg = 0.0; // Broadside beam aspect (tailpipe cavity dot(fwd, ray) == 0!)
+        targetSpec.initial.airspeedTrueMs = 240.0;
+
+        const auto shooter = w.createVehicle(shooterSpec);
+        const auto target = w.createVehicle(targetSpec);
+        REQUIRE(shooter != 0u);
+        REQUIRE(target != 0u);
+        holdLevel(w, shooter, 90.0, 230.0);
+
+        const int stIdx = findPayload(w, shooter, ms::Family::StoreStation);
+        REQUIRE(stIdx >= 0);
+        REQUIRE(w.loadStore(shooter, static_cast<std::uint16_t>(stIdx), 1, "aim-9x") == ms::Reason::None);
+        setOperate(w, shooter, static_cast<std::uint16_t>(stIdx), ms::PayloadState::Operate);
+
+        outAbLevel = 0.0;
+        outSeekerLocked = false;
+        for (int step = 0; step < 180; ++step) { // 6.0 s so FGTurbine spools N2 > 97% and nozzle opens fully in Zone-5 AB
+            control::ActuatorCommand tgtCmd{};
+            tgtCmd.throttle = afterburnerOn ? 1.0 : 0.45;
+            w.command(target, control::Command{tgtCmd});
+            w.step();
+            const auto* ts = w.vehicleState(target);
+            REQUIRE(ts != nullptr);
+            outAbLevel = std::max(outAbLevel, ts->afterburner[0]);
+            if (step >= 35 && w.seekerTarget(shooter, "aim-9x") == target) {
+                outSeekerLocked = true;
+            }
+        }
+    };
+
+    double abOff = 0.0, abOn = 0.0;
+    bool lockedOff = false, lockedOn = false;
+    runBeamSeeker(false, abOff, lockedOff);
+    runBeamSeeker(true, abOn, lockedOn);
+    CHECK(abOff < 0.05);
+    CHECK(abOn > 0.70);
+    // At 7.5 km pure beam aspect, lighting Zone-5 afterburner exposes the hot external plume so AIM-9X locks cleanly.
+    CHECK(lockedOn);
+}
+
+TEST_CASE("Pass 12: SurfaceUnitModel enforces fuel starvation by shutting down propulsion and N2",
+          "[physics][pass12][surface]") {
+    sim::SurfaceUnitModel sam(0.05, std::make_shared<sim::FlatGround>(0.0));
+    sim::AircraftSpec spec;
+    spec.name = "sam_patriot";
+    sim::InitialConditions ic;
+    ic.latitudeDeg = 35.0;
+    ic.longitudeDeg = 120.0;
+    ic.headingDeg = 90.0;
+    ic.airspeedTrueMs = 0.0;
+    ic.fuelFraction = 1.0e-4; // ~0.14 kg -> runs dry in ~3.5 s at 0.04 kg/s road burn
+    REQUIRE(sam.load(spec, ic));
+
+    sim::ControlInputs drive{};
+    drive.throttle[0] = 1.0;
+
+    // Step 2.0 s while fuel remains: SAM accelerates with live engine N2
+    for (int i = 0; i < 40; ++i) sam.step(drive);
+    sim::VehicleState stFueled{};
+    sam.state(stFueled);
+    CHECK_FALSE(sam.energy().starved);
+    CHECK(stFueled.airspeedTrueMs > 1.5);
+    CHECK(stFueled.engineN2[0] > 55.0);
+
+    // Step 12.0 s further: fuel empties, engine starves, N2/throttle drop to 0, and vehicle coasts to stop
+    for (int i = 0; i < 240; ++i) sam.step(drive);
+    sim::VehicleState stStarved{};
+    sam.state(stStarved);
+    const auto en = sam.energy();
+    CHECK(en.starved);
+    CHECK(en.fuelKg == Catch::Approx(0.0).margin(1e-9));
+    CHECK(en.fuelFlowKgS == Catch::Approx(0.0).margin(1e-9));
+    CHECK(stStarved.throttlePosition[0] == Catch::Approx(0.0).margin(1e-9));
+    CHECK(stStarved.engineN2[0] == Catch::Approx(0.0).margin(1e-9));
+    CHECK(stStarved.airspeedTrueMs < stFueled.airspeedTrueMs * 0.5);
+}
+
+TEST_CASE("Pass 12: Lock-free cached World::radarCrossSection matches pre-sense fallback and workers=1 vs workers=4",
+          "[physics][pass12][rcs][perf]") {
+    auto measureRcs = [](unsigned workers, double& outCleanPre, double& outLoadedPre, double& outLoadedPost, double& outSamPost) {
+        auto opts = makeOpts("pass12-rcs-cache", 9621);
+        opts.workers = workers;
+        session::World w(opts);
+
+        session::VehicleSpec obsSpec, tgtSpec, samSpec;
+        obsSpec.type = tgtSpec.type = "jsbsim:f16c";
+        samSpec.type = "surface:sam_patriot";
+        obsSpec.name = "obs"; tgtSpec.name = "tgt"; samSpec.name = "sam";
+        obsSpec.initial.latitudeDeg = 36.0; obsSpec.initial.longitudeDeg = 122.0; obsSpec.initial.altitudeMslM = 6000.0;
+        obsSpec.initial.headingDeg = 90.0; obsSpec.initial.airspeedTrueMs = 220.0;
+        tgtSpec.initial = obsSpec.initial; tgtSpec.initial.longitudeDeg = 122.25; tgtSpec.initial.headingDeg = 270.0;
+        samSpec.initial.latitudeDeg = 36.0; samSpec.initial.longitudeDeg = 122.20; samSpec.initial.headingDeg = 0.0;
+        samSpec.initial.airspeedTrueMs = 0.0;
+
+        const auto obs = w.createVehicle(obsSpec);
+        const auto tgt = w.createVehicle(tgtSpec);
+        const auto sam = w.createVehicle(samSpec);
+        REQUIRE(obs != 0u); REQUIRE(tgt != 0u); REQUIRE(sam != 0u);
+
+        ms::RcsQuery q;
+        q.frequencyHz = 9.86e9;
+        const auto cleanPre = w.radarCrossSection(obs, tgt, q);
+        REQUIRE(cleanPre.has_value());
+        REQUIRE(cleanPre->modelled);
+        outCleanPre = cleanPre->sigmaM2;
+
+        // Load external stores on target before sense() runs (fallback path)
+        const int stIdx = findPayload(w, tgt, ms::Family::StoreStation);
+        REQUIRE(stIdx >= 0);
+        REQUIRE(w.loadStore(tgt, static_cast<std::uint16_t>(stIdx), 2, "aim-120c") == ms::Reason::None);
+        REQUIRE(w.loadStore(tgt, static_cast<std::uint16_t>(stIdx), 8, "aim-120c") == ms::Reason::None);
+        const auto loadedPre = w.radarCrossSection(obs, tgt, q);
+        REQUIRE(loadedPre.has_value());
+        outLoadedPre = loadedPre->sigmaM2;
+
+        // Turn on observer radar and step so sense() populates lock-free store RCS cache & executes parallel dwells
+        const int rdrIdx = findPayload(w, obs, ms::Family::AirRadar);
+        REQUIRE(rdrIdx >= 0);
+        setOperate(w, obs, static_cast<std::uint16_t>(rdrIdx), ms::PayloadState::Operate);
+        w.step(5);
+
+        const auto loadedPost = w.radarCrossSection(obs, tgt, q);
+        const auto samPost = w.radarCrossSection(obs, sam, q);
+        REQUIRE(loadedPost.has_value());
+        REQUIRE(samPost.has_value());
+        outLoadedPost = loadedPost->sigmaM2;
+        outSamPost = samPost->sigmaM2;
+    };
+
+    double c1 = 0.0, lp1 = 0.0, lpost1 = 0.0, s1 = 0.0;
+    double c4 = 0.0, lp4 = 0.0, lpost4 = 0.0, s4 = 0.0;
+    measureRcs(1, c1, lp1, lpost1, s1);
+    measureRcs(4, c4, lp4, lpost4, s4);
+
+    // External stores increase RCS cleanly over clean airframe; SAM broadside RCS is realistic (~48 m^2)
+    CHECK(lp1 > c1);
+    CHECK(lpost1 > c1);
+    CHECK(s1 > 40.0);
+    // Workers=1 and workers=4 must remain bit-exact
+    CHECK(lp1 == Catch::Approx(lp4).margin(1e-12));
+    CHECK(lpost1 == Catch::Approx(lpost4).margin(1e-12));
+    CHECK(s1 == Catch::Approx(s4).margin(1e-12));
 }

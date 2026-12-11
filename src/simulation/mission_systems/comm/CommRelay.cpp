@@ -124,14 +124,15 @@ public:
         }
         active_ = true;
 
-        // Textbook FHSS / spread-spectrum RF jamming link budget:
-        // Compute exact in-band received jammer power P_J_in = P_rx * (overlapHz / B_J) across the active
-        // relay tuning band, evaluate instantaneous jammer PSD across max(channelBwHz_, overlapHz) (so
-        // narrowband spot jammers are not artificially diluted by the entire 990 MHz tuning span and
-        // wideband barrage jammers dilute physically by B_J), then subtract FHSS processingGainDb_ once.
+        // Textbook FHSS / spread-spectrum RF jamming link budget (Torrieri / Poisel):
+        // With channel bandwidth B_ch and spread-spectrum processing gain G_p = W_ss / B_ch,
+        // the effective spread bandwidth is W_ss = B_ch * 10^(G_p/10). Post-despreading effective
+        // jammer PSD is J0_eff = P_J_in / max(W_ss, ovHz), unifying spot, partial-band, and
+        // full-/multi-band barrage jamming without double-discounting processingGainDb_.
         double totalJamPowerW = 0.0;
-        double totalJ0WHz = 0.0;
+        double totalEffJ0WHz = 0.0;
         const double effChannelBwHz = std::max(1.0e5, channelBwHz_);
+        const double spreadBwHz = effChannelBwHz * std::pow(10.0, std::max(0.0, processingGainDb_) / 10.0);
         for (const Emission& e : scene.emissions()) {
             if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
                 e.state->crashed || e.state->diverged ||
@@ -154,17 +155,14 @@ public:
             if (!(rxInBandW > 0.0) || !std::isfinite(rxInBandW)) continue;
 
             totalJamPowerW += rxInBandW;
-            totalJ0WHz += rxInBandW / std::max(effChannelBwHz, ovHz);
+            totalEffJ0WHz += rxInBandW / std::max(spreadBwHz, ovHz);
         }
         const double n0 = kBoltzmannT0 * std::pow(10.0, 5.0 / 10.0);
         jamPowerDbm_ = (totalJamPowerW > 0.0)
                            ? (10.0 * std::log10(totalJamPowerW * 1000.0))
                            : -std::numeric_limits<double>::infinity();
-        const double rawJToNDb = (totalJ0WHz > 0.0)
-                                     ? (10.0 * std::log10(totalJ0WHz / n0))
-                                     : -std::numeric_limits<double>::infinity();
-        effJToNDb_ = std::isfinite(rawJToNDb)
-                         ? (rawJToNDb - processingGainDb_)
+        effJToNDb_ = (totalEffJ0WHz > 0.0)
+                         ? (10.0 * std::log10(totalEffJ0WHz / n0))
                          : -std::numeric_limits<double>::infinity();
         jammed_ = std::isfinite(effJToNDb_) && (effJToNDb_ > jamThresholdJToNDb_);
     }

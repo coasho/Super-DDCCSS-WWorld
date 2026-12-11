@@ -174,7 +174,9 @@ bool SurfaceUnitModel::reset(const InitialConditions& ic) {
     pitchRad_ = 0.0;
     rollRad_ = 0.0;
     yawRateRadS_ = 0.0;
-    fuelKg_ = spec_.fuelCapacityKg;
+    fuelKg_ = (std::isfinite(ic.fuelFraction) && ic.fuelFraction >= 0.0 && ic.fuelFraction <= 1.0)
+                  ? (spec_.fuelCapacityKg * ic.fuelFraction)
+                  : spec_.fuelCapacityKg;
     tiltSign_ = ((seed_ & 1ull) == 0ull) ? 1.0 : -1.0;
 
     // Ground SAM sites remain stationary at 0 m/s unless explicitly given a road relocation speed
@@ -201,7 +203,8 @@ EnergyOnBoard SurfaceUnitModel::energy() const {
     EnergyOnBoard e;
     e.fuelKg = fuelKg_;
     e.fuelCapacityKg = spec_.fuelCapacityKg;
-    e.fuelFlowKgS = (speedMs_ > 0.2 && !engineSeized_) ? 0.04 : 0.01;
+    const bool engineDead = engineSeized_ || damage_.destroyed || !(fuelKg_ > 0.0);
+    e.fuelFlowKgS = engineDead ? 0.0 : (speedMs_ > 0.2 ? 0.04 : 0.01);
     e.massKg = spec_.massKg;
     e.starved = (fuelKg_ <= 0.0);
     return e;
@@ -245,10 +248,11 @@ void SurfaceUnitModel::step(const ControlInputs& inputs) {
     if (!loaded_) return;
     simTime_ += dt_;
 
-    const double maxEffSpeed = engineSeized_ ? 0.0 : spec_.maxSpeedMs * std::clamp(0.25 + 0.75 * damage_.hullIntegrity, 0.0, 1.0);
-    if (inputs.throttle[0] > 0.01 && !engineSeized_) {
+    const bool engineDead = engineSeized_ || damage_.destroyed || !(fuelKg_ > 0.0);
+    const double maxEffSpeed = engineDead ? 0.0 : spec_.maxSpeedMs * std::clamp(0.25 + 0.75 * damage_.hullIntegrity, 0.0, 1.0);
+    if (inputs.throttle[0] > 0.01 && !engineDead) {
         cmdSpeedMs_ = std::clamp(inputs.throttle[0], 0.0, 1.0) * maxEffSpeed;
-    } else if (damage_.destroyed || engineSeized_) {
+    } else if (engineDead) {
         cmdSpeedMs_ = 0.0;
     } else {
         cmdSpeedMs_ = std::min(cmdSpeedMs_, maxEffSpeed);
@@ -318,8 +322,9 @@ void SurfaceUnitModel::rebuildState() noexcept {
     s.crashed = damage_.destroyed;
     s.diverged = false;
     s.engineCount = 1;
-    s.throttlePosition[0] = (!engineSeized_ && spec_.maxSpeedMs > 0.0) ? std::clamp(speedMs_ / spec_.maxSpeedMs, 0.0, 1.0) : 0.0;
-    s.engineN2[0] = engineSeized_ ? 0.0 : (damage_.destroyed ? 0.0 : 55.0 + 40.0 * s.throttlePosition[0]);
+    const bool engineDead = engineSeized_ || damage_.destroyed || !(fuelKg_ > 0.0);
+    s.throttlePosition[0] = (!engineDead && spec_.maxSpeedMs > 0.0) ? std::clamp(speedMs_ / spec_.maxSpeedMs, 0.0, 1.0) : 0.0;
+    s.engineN2[0] = engineDead ? 0.0 : (55.0 + 40.0 * s.throttlePosition[0]);
     cached_ = s;
 }
 
