@@ -49,7 +49,8 @@ void* cpp_realloc_sized(void* old_ptr, size_t old_size, size_t new_size)
 
     if (old_size >= new_size) return old_ptr;
 
-    void* new_ptr = vsg::allocate(new_size);
+    void* new_ptr = vsg::allocate(new_size, vsg::ALLOCATOR_AFFINITY_DATA);
+    if (!new_ptr) return nullptr;
 
     std::memcpy(new_ptr, old_ptr, old_size);
 
@@ -209,16 +210,20 @@ vsg::ref_ptr<vsg::Object> stbi::read(const vsg::Path& filename, vsg::ref_ptr<con
 vsg::ref_ptr<vsg::Object> stbi::read(std::istream& fin, vsg::ref_ptr<const vsg::Options> options) const
 {
     if (!vsg::compatibleExtension(options, _supportedExtensions)) return {};
+    if (!fin.good()) return {};
 
     std::string buffer(1 << 16, 0); // 64kB
     std::string input;
 
-    while (!fin.eof())
+    while (fin)
     {
         fin.read(&buffer[0], buffer.size());
         const auto bytes_readed = fin.gcount();
-        input.append(&buffer[0], bytes_readed);
+        if (bytes_readed > 0) input.append(&buffer[0], static_cast<std::size_t>(bytes_readed));
+        if (bytes_readed == 0) break;
     }
+
+    if (input.empty()) return {};
 
     int width, height, channels;
     const auto pixels = stbi_load_from_memory(reinterpret_cast<stbi_uc*>(input.data()), static_cast<int>(input.size()), &width, &height, &channels, STBI_rgb_alpha);

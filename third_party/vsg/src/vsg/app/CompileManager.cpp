@@ -103,6 +103,7 @@ bool ResourceScavenger::scavenge(ResourceRequirements& /*resourceRequirements*/)
 
         uint32_t targetPagedLOD = ref_databasePager->pagedLODContainer->activeList.count;
         if (ref_databasePager->pagedLODContainer->inactiveList.count > ref_databasePager->numActiveRequests) targetPagedLOD += ref_databasePager->pagedLODContainer->inactiveList.count - ref_databasePager->numActiveRequests;
+        targetPagedLOD = std::max<uint32_t>(targetPagedLOD, 64u);
 
         if (targetPagedLOD < ref_databasePager->targetMaxNumPagedLODWithHighResSubgraphs)
         {

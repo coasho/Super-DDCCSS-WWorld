@@ -202,7 +202,7 @@ void TransferTask::assign(const ImageInfoList& imageInfoList)
 
     for (auto& imageInfo : imageInfoList)
     {
-        if (imageInfo->imageView && imageInfo->imageView && imageInfo->imageView->image->data)
+        if (imageInfo && imageInfo->imageView && imageInfo->imageView->image && imageInfo->imageView->image->data)
         {
             log(level, "    imageInfo ", imageInfo, ", ", imageInfo->imageView, ", ", imageInfo->imageView->image, ", ", imageInfo->imageView->image->data);
             DataToCopy& dataToCopy = (imageInfo->imageView->image->data->properties.dataVariance >= DYNAMIC_DATA_TRANSFER_AFTER_RECORD) ? _lateDataToCopy : _earlyDataToCopy;
@@ -477,14 +477,15 @@ TransferTask::TransferResult TransferTask::_transferData(DataToCopy& dataToCopy)
 
         VkMemoryPropertyFlags stagingMemoryPropertiesFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         staging = vsg::createBufferAndMemory(device, totalSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, stagingMemoryPropertiesFlags);
+        if (!staging) return TransferResult{VK_ERROR_OUT_OF_DEVICE_MEMORY, {}};
 
         auto stagingMemory = staging->getDeviceMemory(deviceID);
+        if (!stagingMemory) return TransferResult{VK_ERROR_OUT_OF_DEVICE_MEMORY, {}};
         buffer_data = nullptr;
         result = stagingMemory->map(staging->getMemoryOffset(deviceID), staging->size, 0, &buffer_data);
+        if (result != VK_SUCCESS || !buffer_data) return TransferResult{result != VK_SUCCESS ? result : VK_ERROR_MEMORY_MAP_FAILED, {}};
 
         log(level, "    TransferTask::transferData() frameIndex = ", dataToCopy.frameIndex, ", previousSize = ", previousSize, ", allocated staging buffer = ", staging, ", totalSize = ", totalSize, ", result = ", result);
-
-        if (result != VK_SUCCESS) return TransferResult{VK_SUCCESS, {}};
     }
 
     log(level, "    totalSize = ", totalSize);

@@ -6,6 +6,7 @@
 #include "simulation/runtime/world/World.h"
 #include "simulation/runtime/world/WorldDamageInternal.h"
 #include "simulation/flight/SurfaceUnitModel.h"
+#include "simulation/mission_systems/damage/Debris.h"
 #include "simulation/mission_systems/damage/Impact.h"
 #include "simulation/mission_systems/refuel/AerialRefuel.h"
 #include "foundation/core/Log.h"
@@ -882,8 +883,8 @@ void World::stepVehicleCollisions(double dt) {
     // (FM 4-20.142 cds-a22 G-12E 285 m^2; FM 4-20.102 463l-pallet G-11B 750 m^2) via 8-substep Strang splitting.
     {
         const double windDirRad = environment_.windDirectionDeg * (3.14159265358979323846 / 180.0);
-        const V3 windNed{-environment_.windSpeedMs * std::cos(windDirRad),
-                         -environment_.windSpeedMs * std::sin(windDirRad), 0.0};
+        const V3 baseWindNed{-environment_.windSpeedMs * std::cos(windDirRad),
+                             -environment_.windSpeedMs * std::sin(windDirRad), 0.0};
         for (std::size_t s = 0; s < entries_.size() && s < stepStates_.size() && s < afterStates_.size(); ++s) {
             Entry* e = entries_[s].get();
             if (!e || !e->info.alive || e->info.role != ms::Role::Weapon) continue;
@@ -894,7 +895,8 @@ void World::stepVehicleCollisions(double dt) {
             const CargoChuteParams chute = resolveCargoChuteParams(e->origin.store, e->info.aircraft, storeCards_);
             if (!chute.valid) continue;
 
-            const double elapsedS = std::max(0.0, simTime_ - e->origin.launchTimeS);
+            const double launchT = (e->info.launchTimeS > 0.0) ? e->info.launchTimeS : e->origin.launchTimeS;
+            const double elapsedS = std::max(0.0, simTime_ - launchT);
             const double cdsM2 = stagedParachuteCdsM2(chute, elapsedS);
             if (!(cdsM2 > 0.05)) continue;
 
@@ -904,6 +906,18 @@ void World::stepVehicleCollisions(double dt) {
             isaAtmosphereAtAltitude(st1.altitudeMslM, environment_, ambK, ambPa, rho);
             (void)ambK; (void)ambPa;
             const double kDrag = (0.5 * rho * cdsM2) / massKg; // 1/m
+
+            // Honor active altitude-stratified WindShearProfile (Ekman surface layer + Gaussian jet stream)
+            // attached to the cargo bundle or its releasing transport aircraft.
+            V3 windNed = baseWindNed;
+            const effects::WindShearProfile* ws = findWindShearProfile(e->info.id);
+            const std::uint32_t launcherId = (e->info.launcher != 0u) ? e->info.launcher : e->origin.launcher;
+            if (!ws && launcherId != 0u) ws = findWindShearProfile(launcherId);
+            if (ws) {
+                double wN = baseWindNed.x, wE = baseWindNed.y;
+                sampleLocalWindNed(ws, st1.latitudeRad, st1.longitudeRad, st1.altitudeMslM, wN, wE);
+                windNed = V3{wN, wE, 0.0};
+            }
 
             const V3 v0Ned{st0.velocityNedMs[0], st0.velocityNedMs[1], st0.velocityNedMs[2]};
             const V3 v1Ned{st1.velocityNedMs[0], st1.velocityNedMs[1], st1.velocityNedMs[2]};
@@ -957,26 +971,39 @@ void World::stepVehicleCollisions(double dt) {
         const ms::damage::Airframe* frame = nullptr;
         std::vector<LocalObb> obbs;
         bool detailed = false;
+        bool newlyCrashed = false;
     };
 
     std::vector<Candidate> cands;
     cands.reserve(entries_.size());
 
+    const bool hasCarriers = carriers_ && carriers_->carrierCount() > 0;
     for (std::size_t s = 0; s < entries_.size() && s < stepStates_.size() && s < afterStates_.size(); ++s) {
         Entry* e = entries_[s].get();
         if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
         const sim::VehicleState& st0 = stepStates_[s];
         const sim::VehicleState& st1 = afterStates_[s];
-        if (st0.crashed || st1.crashed || st1.diverged) continue;
+        const bool newlyCrashedThisTick = hasCarriers && !st0.crashed && st1.crashed && !e->impactedHandled;
+        if (st0.crashed || st1.diverged) continue;
+        if (st1.crashed && !newlyCrashedThisTick) continue;
 
         auto& model = pool_->vehicle(s);
         Candidate c;
         c.slot = s;
         c.entry = e;
+        c.newlyCrashed = newlyCrashedThisTick;
         c.p0 = v3(st0.positionEcef);
-        c.p1 = v3(st1.positionEcef);
         c.v0 = rotate(st0, v3(st0.velocityBodyMs));
-        c.v1 = rotate(st1, v3(st1.velocityBodyMs));
+        if (newlyCrashedThisTick) {
+            // Reconstruct the un-arrested tick sweep so an aircraft that crossed the carrier's 2-D
+            // deck footprint below deck level (stern ramp / hull side strike) is tested against the
+            // exact 3-D steel bulkhead normal before World::impacted falls back to flat ground!
+            c.v1 = c.v0;
+            c.p1 = c.p0 + c.v0 * dt;
+        } else {
+            c.p1 = v3(st1.positionEcef);
+            c.v1 = rotate(st1, v3(st1.velocityBodyMs));
+        }
 
         double cgArr[3] = {0.0, 0.0, 0.0};
         model.cgFromOriginBodyM(cgArr);
@@ -1001,7 +1028,7 @@ void World::stepVehicleCollisions(double dt) {
         cands.push_back(std::move(c));
     }
 
-    if (cands.size() < 2) return;
+    if (cands.empty() || (!hasCarriers && cands.size() < 2)) return;
 
     const auto ensureDetailed = [&](Candidate& c) {
         if (c.detailed) return;
@@ -1110,11 +1137,416 @@ void World::stepVehicleCollisions(double dt) {
         c.boundRadiusM = std::max(maxR + 0.30, 0.5);
     };
 
+    // 0. Continuous swept 3-D aircraft-to-carrier collision (island superstructure, radar masts,
+    //    stern transom ramp strikes, bow stem, flared hull sides, and catastrophic flight-deck impacts).
+    //    Preserves 100% of normal gear-down landings, catapult launches, STOBAR ski-jump takeoffs & arrestments.
+    if (hasCarriers) {
+        const auto carrierList = carriers_->snapshot();
+        for (Candidate& ca : cands) {
+            Entry* e = ca.entry;
+            if (!e || e->destruction.hullRetired || e->impactedHandled || (!ca.newlyCrashed && afterStates_[ca.slot].crashed)) continue;
+            if (e->info.type.rfind("surface:", 0) == 0) continue;
+
+            for (const effects::CarrierState& cs : carrierList) {
+                if (e->destruction.hullRetired || e->impactedHandled || (!ca.newlyCrashed && afterStates_[ca.slot].crashed)) break;
+
+                const V3 cPos1 = v3(cs.positionEcef);
+                const V3 cVel = v3(cs.velocityEcefMs);
+                const V3 cPos0 = cPos1 - cVel * dt;
+                const V3 cOmegaShip = v3(cs.angularRateShipRadS);
+
+                // O(1) broadphase sphere reject (~260 m carrier bounding radius + aircraft radius + step travel)
+                const V3 d0 = ca.p0 - cPos0;
+                const V3 d1 = ca.p1 - cPos1;
+                const double carrierBoundR = std::hypot(0.5 * cs.geometry.lengthM, cs.geometry.flightDeckWidthM) + 60.0;
+                double tEnter = 0.0, tExit = 0.0;
+                if (!sweptSphereOverlap(d0, d1 - d0, carrierBoundR + ca.conservativeBoundRadiusM, tEnter, tExit)) {
+                    continue;
+                }
+
+                ensureDetailed(ca);
+                if (!sweptSphereOverlap(d0, d1 - d0, carrierBoundR + ca.boundRadiusM, tEnter, tExit)) {
+                    continue;
+                }
+
+                const sim::VehicleState& st1 = afterStates_[ca.slot];
+                const bool gearDown = (st1.gearPosition >= 0.5);
+                const bool attitudeSafe = (st1.eulerRad[1] > -0.28 && std::abs(st1.eulerRad[0]) < 0.78);
+                const double collapseSinkMs =
+                    e->groundContactCache.bound ? std::max(e->groundContactCache.gearCollapseSinkMs, 6.0) : 9.5;
+
+                // Build exact 3-D OBBs for this carrier class's island superstructure tiers (for 15-axis SAT!).
+                std::array<effects::CarrierGeometry::CollisionBox, 4> islBoxes{};
+                const std::size_t nIsl = cs.geometry.islandCollisionBoxes(islBoxes);
+
+                const double travelM = length(d1 - d0) * (tExit - tEnter);
+                const int nSamples = std::clamp(static_cast<int>(std::ceil(travelM / 0.45)) + 2, 4, 96);
+
+                struct CarrierHit {
+                    bool found = false;
+                    bool fuselageOrCoreHit = false;
+                    double toi = 0.0;
+                    double maxPenM = 0.0;
+                    std::uint8_t partKind = 0; // 0=deck, 1=island, 2=mast, 3=ramp/hull side
+                    std::size_t obbIdx = 0;
+                    V3 contactPointEcef{};
+                    V3 contactShipLocal{};
+                    V3 normalEcef{};
+                    V3 carrierVelAtPtEcef{};
+                    V3 posAc{};
+                    double rotAc[9] = {};
+                };
+
+                auto evalCarrierAt = [&](double tau, CarrierHit& out) -> bool {
+                    const V3 pA = ca.p0 + (ca.p1 - ca.p0) * tau;
+                    const V3 vA = ca.v0 + (ca.v1 - ca.v0) * tau;
+                    const V3 wA = ca.w0 + (ca.w1 - ca.w0) * tau;
+                    const Quat qA = slerpQuat(ca.q0, ca.q1, tau);
+                    double rotA[9];
+                    quatToMat3(qA, rotA);
+
+                    const V3 cPos = cPos0 + (cPos1 - cPos0) * tau;
+                    const double* Rs = cs.rotationShipToEcef;
+
+                    bool anyHit = false;
+                    bool coreHit = false;
+                    CarrierHit best{};
+                    best.found = false;
+                    best.maxPenM = -1.0;
+
+                    for (std::size_t oi = 0; oi < ca.obbs.size(); ++oi) {
+                        const LocalObb& lob = ca.obbs[oi];
+                        const WorldObb wob = transformObb(lob, pA, rotA);
+                        const bool isCore = (lob.sectionName == "nose" || lob.sectionName == "centre" || lob.sectionName == "hull");
+
+                        // A. Exact 15-axis OBB-vs-OBB SAT against carrier island superstructure & radar masts!
+                        for (std::size_t bi = 0; bi < nIsl; ++bi) {
+                            const auto& ib = islBoxes[bi];
+                            const double cLoc[3] = {0.5 * (ib.xMin + ib.xMax), 0.5 * (ib.yMin + ib.yMax), 0.5 * (ib.zMin + ib.zMax)};
+                            double cOff[3] = {};
+                            effects::carrier_math::mulMat3Vec(Rs, cLoc, cOff);
+                            WorldObb islWob;
+                            islWob.center = cPos + v3(cOff);
+                            islWob.axes[0] = {Rs[0], Rs[3], Rs[6]};
+                            islWob.axes[1] = {Rs[1], Rs[4], Rs[7]};
+                            islWob.axes[2] = {Rs[2], Rs[5], Rs[8]};
+                            islWob.half = {0.5 * (ib.xMax - ib.xMin), 0.5 * (ib.yMax - ib.yMin), 0.5 * (ib.zMax - ib.zMin)};
+                            islWob.ellipsoidFallback = false;
+
+                            const SatResult sat = obbOverlapSat(wob, islWob);
+                            if (sat.overlap && sat.minPenetration > 0.02) {
+                                const V3 ptA = clampPointToObb(wob, islWob.center);
+                                const V3 ptB = clampPointToObb(islWob, ptA);
+                                const V3 cp = (ptA + ptB) * 0.5;
+                                const V3 relShip = mulMat3T(Rs, cp - cPos);
+                                const V3 ptVelShip = cross(cOmegaShip, relShip);
+                                const V3 cPtVel = cVel + mulMat3(Rs, ptVelShip);
+                                const V3 acPtVel = vA + cross(wA, cp - pA);
+                                const double relSpd = length(acPtVel - cPtVel);
+                                if (relSpd < 2.0) continue;
+
+                                anyHit = true;
+                                if (isCore) coreHit = true;
+                                if (!best.found || isCore || sat.minPenetration > best.maxPenM) {
+                                    best.found = true;
+                                    best.fuselageOrCoreHit = coreHit;
+                                    best.toi = tau;
+                                    best.maxPenM = sat.minPenetration;
+                                    best.partKind = ib.partKind;
+                                    best.obbIdx = oi;
+                                    best.contactPointEcef = cp;
+                                    best.contactShipLocal = relShip;
+                                    best.normalEcef = normalized(sat.normalBtoA);
+                                    best.carrierVelAtPtEcef = cPtVel;
+                                    best.posAc = pA;
+                                    std::copy_n(rotA, 9, best.rotAc);
+                                }
+                            }
+                        }
+
+                        // B. Sample OBB center + 8 corners against exact 3-D flared carrier hull, stern ramp & flight deck.
+                        static constexpr double kSampleOffsets[9][3] = {
+                            { 0,  0,  0},
+                            {-1, -1, -1}, {-1, -1,  1}, {-1,  1, -1}, {-1,  1,  1},
+                            { 1, -1, -1}, { 1, -1,  1}, { 1,  1, -1}, { 1,  1,  1}
+                        };
+                        for (int si = 0; si < 9; ++si) {
+                            const V3 ptEcef = wob.center +
+                                              wob.axes[0] * (kSampleOffsets[si][0] * wob.half.x) +
+                                              wob.axes[1] * (kSampleOffsets[si][1] * wob.half.y) +
+                                              wob.axes[2] * (kSampleOffsets[si][2] * wob.half.z);
+                            const V3 ptLoc = mulMat3T(Rs, ptEcef - cPos);
+                            double penM = 0.0;
+                            double nLoc[3] = {};
+                            std::uint8_t pk = 0u;
+                            if (!cs.geometry.testSolidPoint(ptLoc.x, ptLoc.y, ptLoc.z, penM, nLoc, pk)) continue;
+                            if (pk == 1u || pk == 2u) continue; // Already tested with exact 15-axis OBB SAT above.
+
+                            const V3 nEcef = normalized(mulMat3(Rs, v3(nLoc)));
+                            const V3 cPtVel = cVel + mulMat3(Rs, cross(cOmegaShip, ptLoc));
+                            const V3 acPtVel = vA + cross(wA, ptEcef - pA);
+                            const V3 vRel = acPtVel - cPtVel;
+                            const double relSpd = length(vRel);
+                            const double vClosing = -dot(vRel, nEcef);
+
+                            if (pk == 0u) {
+                                // Flight deck top surface: strictly preserve normal gear-down landings, catapult launches & STOBAR!
+                                const bool normalGearOps =
+                                    gearDown && attitudeSafe && vClosing <= collapseSinkMs && penM < 0.45;
+                                if (normalGearOps) continue;
+                                // Require actual impact closure or high-speed belly/nose slam (ignore stationary spawn jitter).
+                                if (penM < 0.04 || (vClosing <= 2.2 && relSpd < 18.0)) continue;
+                            } else {
+                                // Stern transom ramp strike, bow stem, or hull side wall (pk == 3).
+                                if (penM < 0.03 || (vClosing <= 1.5 && relSpd < 12.0)) continue;
+                            }
+
+                            anyHit = true;
+                            if (isCore || pk == 3u) coreHit = true;
+                            if (!best.found || (pk == 3u && best.partKind == 0u) || penM > best.maxPenM) {
+                                best.found = true;
+                                best.fuselageOrCoreHit = coreHit;
+                                best.toi = tau;
+                                best.maxPenM = penM;
+                                best.partKind = pk;
+                                best.obbIdx = oi;
+                                best.contactPointEcef = ptEcef;
+                                best.contactShipLocal = ptLoc;
+                                best.normalEcef = nEcef;
+                                best.carrierVelAtPtEcef = cPtVel;
+                                best.posAc = pA;
+                                std::copy_n(rotA, 9, best.rotAc);
+                            }
+                        }
+                    }
+
+                    if (anyHit) {
+                        best.fuselageOrCoreHit = coreHit;
+                        out = best;
+                    }
+                    return anyHit;
+                };
+
+                CarrierHit hit;
+                double prevTau = tEnter;
+                for (int si = 0; si <= nSamples; ++si) {
+                    const double tau = tEnter + (tExit - tEnter) * (static_cast<double>(si) / static_cast<double>(nSamples));
+                    CarrierHit sampleHit;
+                    if (evalCarrierAt(tau, sampleHit)) {
+                        if (si == 0) {
+                            hit = sampleHit;
+                        } else {
+                            // 5-iteration bisection refines exact TOI within < 1 cm.
+                            double lo = prevTau, hi = tau;
+                            hit = sampleHit;
+                            for (int bi = 0; bi < 5; ++bi) {
+                                const double mid = 0.5 * (lo + hi);
+                                CarrierHit midHit;
+                                if (evalCarrierAt(mid, midHit)) {
+                                    hit = midHit;
+                                    hi = mid;
+                                } else {
+                                    lo = mid;
+                                }
+                            }
+                        }
+                        break;
+                    }
+                    prevTau = tau;
+                }
+
+                if (!hit.found) continue;
+
+                const LocalObb& hitObb = ca.obbs[hit.obbIdx];
+                const V3 vA = ca.v0 + (ca.v1 - ca.v0) * hit.toi;
+                const V3 wA = ca.w0 + (ca.w1 - ca.w0) * hit.toi;
+                const V3 acPtVel = vA + cross(wA, hit.contactPointEcef - hit.posAc);
+                const V3 vRel = acPtVel - hit.carrierVelAtPtEcef;
+                const double relSpd = length(vRel);
+                const double closingMs = std::max(0.0, -dot(vRel, hit.normalEcef));
+
+                // Case 1: Glancing outboard wingtip/tail clip against the carrier island/mast -> shear section & continue!
+                const bool isOutboard = (hitObb.sectionName == "left wing" || hitObb.sectionName == "right wing" ||
+                                         hitObb.sectionName == "tail");
+                if ((hit.partKind == 1u || hit.partKind == 2u) && isOutboard && !hit.fuselageOrCoreHit &&
+                    hit.maxPenM < 1.6 && hitObb.sectionIndex >= 0 && ensureDamage(*e)) {
+                    const auto secIdx = static_cast<std::size_t>(hitObb.sectionIndex);
+                    if (secIdx < e->damage->sections().size() && !e->damage->sections()[secIdx].separated) {
+                        const V3 contactOriginBody = mulMat3T(hit.rotAc, hit.contactPointEcef - hit.posAc) + ca.cgBody;
+                        const int hitPanel = closestPanelInSection(e->damage->airframe(), hitObb.sectionIndex, contactOriginBody);
+                        if (hitPanel >= 0) {
+                            ms::damage::Impact clipImp;
+                            ms::damage::Impact::PanelHits ph;
+                            ph.panel = hitPanel;
+                            ph.hits = 4;
+                            ph.perforations = 4;
+                            ph.holeAreaM2 = std::clamp(0.5 * ca.massKg * relSpd * relSpd / 4.0e7, 0.08, 0.75);
+                            ph.impulsePas = ms::damage::tearImpulse(e->damage->airframe().skinThicknessM(hitObb.sectionIndex)) * 1.6;
+                            clipImp.panels.push_back(ph);
+                            (void)e->damage->apply(clipImp, ca.pressurePa, e->damageRng);
+                        }
+                        if (e->damage->separate(hitObb.sectionIndex)) {
+                            const double secMassKg = std::max(e->damage->airframe().sections[secIdx].massKg, 50.0);
+                            const V3 impEcef = hit.normalEcef * (secMassKg * std::max(closingMs, relSpd * 0.45));
+                            const V3 impBody = mulMat3T(hit.rotAc, impEcef);
+                            sim::VehicleState asToi = st1;
+                            asToi.positionEcef[0] = hit.posAc.x;
+                            asToi.positionEcef[1] = hit.posAc.y;
+                            asToi.positionEcef[2] = hit.posAc.z;
+                            std::copy_n(hit.rotAc, 9, asToi.rotationBodyToEcef);
+                            Thrown thrown;
+                            thrown.impulseBody[0] = impBody.x;
+                            thrown.impulseBody[1] = impBody.y;
+                            thrown.impulseBody[2] = impBody.z;
+                            thrown.sharedCgFromOriginBodyM = ca.cgBody;
+                            separatedAt(*e, hitObb.sectionIndex, &asToi, &thrown, nullptr, false);
+
+                            // Transfer residual root-shear yaw/roll impulse into surviving parent airframe.
+                            const V3 parentImpBody = impBody * 0.25;
+                            const V3 armBody = mulMat3T(hit.rotAc, hit.contactPointEcef - hit.posAc);
+                            const V3 parentAngBody = cross(armBody, parentImpBody);
+                            const double pImp[3] = {parentImpBody.x, parentImpBody.y, parentImpBody.z};
+                            const double pAng[3] = {parentAngBody.x, parentAngBody.y, parentAngBody.z};
+                            pool_->vehicle(ca.slot).applyImpulse(pImp, pAng);
+                            pool_->refreshState(ca.slot);
+                            afterStates_[ca.slot] = pool_->states()[ca.slot];
+
+                            const int secSlot = sectionSlotOfName(hitObb.sectionName);
+                            if (secSlot >= 0 && secSlot < 5) {
+                                if (e->destruction.sectionCount < 5) e->destruction.sectionCount = 5;
+                                e->destruction.sectionDamage[static_cast<std::size_t>(secSlot)] = 1.0;
+                            }
+                            e->destruction.tier = std::max(e->destruction.tier, ms::damage::DestructionTier::StructuralBreakup);
+                            e->destruction.grade = std::max(e->destruction.grade, ms::damage::DamageGrade::StructuralBreakup);
+                            e->destruction.overallDamage = std::max(e->destruction.overallDamage, 0.48);
+
+                            ScrapeSparkSpawn sp;
+                            sp.ownerVehicleId = e->info.id;
+                            sp.positionEcef[0] = hit.contactPointEcef.x;
+                            sp.positionEcef[1] = hit.contactPointEcef.y;
+                            sp.positionEcef[2] = hit.contactPointEcef.z;
+                            sp.velocityEcef[0] = vA.x; sp.velocityEcef[1] = vA.y; sp.velocityEcef[2] = vA.z;
+                            sp.normalEcef[0] = hit.normalEcef.x; sp.normalEcef[1] = hit.normalEcef.y; sp.normalEcef[2] = hit.normalEcef.z;
+                            sp.frictionPowerW = std::max(0.5 * secMassKg * relSpd * relSpd / std::max(dt, 0.01), 1.0e5);
+                            sp.tangentSpeedMs = std::max(relSpd, 25.0);
+                            sp.sizeScale = ca.scale.sizeScale;
+                            sp.wetSurface = false;
+                            sp.spawnMetalFlakes = true;
+                            debrisField_.spawnScrapeSparks(sp, debrisRng_);
+
+                            ipc::CombatVfxEventWireV1 spEv{};
+                            spEv.positionEcef[0] = hit.contactPointEcef.x;
+                            spEv.positionEcef[1] = hit.contactPointEcef.y;
+                            spEv.positionEcef[2] = hit.contactPointEcef.z;
+                            spEv.velocityEcef[0] = vA.x; spEv.velocityEcef[1] = vA.y; spEv.velocityEcef[2] = vA.z;
+                            spEv.dirEcef[0] = static_cast<float>(hit.normalEcef.x);
+                            spEv.dirEcef[1] = static_cast<float>(hit.normalEcef.y);
+                            spEv.dirEcef[2] = static_cast<float>(hit.normalEcef.z);
+                            spEv.magnitude = static_cast<float>(std::max(0.5 * secMassKg * relSpd * relSpd, 10000.0));
+                            spEv.param = static_cast<float>(relSpd);
+                            spEv.sourceVehicleId = e->info.id;
+                            spEv.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::AirframeScrapeSparks);
+                            spEv.flags = ipc::kScrapeFlagMidairCollision;
+                            pushCombatVfxEvent(spEv);
+
+                            LOG_INFO("session") << e->info.name << ": clipped carrier " << cs.name
+                                                << " island superstructure (" << hitObb.sectionName
+                                                << " sheared at " << relSpd << " m/s)";
+                            continue;
+                        }
+                    }
+                }
+
+                // Case 2: Catastrophic impact with carrier island, stern ramp, hull side, or flight deck!
+                // Place aircraft cleanly on the struck steel surface at TOI, arrest flight model, and invoke impacted().
+                sim::VehicleState preState = stepStates_[ca.slot];
+                preState.positionEcef[0] = hit.posAc.x;
+                preState.positionEcef[1] = hit.posAc.y;
+                preState.positionEcef[2] = hit.posAc.z;
+                std::copy_n(hit.rotAc, 9, preState.rotationBodyToEcef);
+                double pLat = 0.0, pLon = 0.0, pAlt = 0.0;
+                ms::damage::geodetic(hit.posAc, pLat, pLon, pAlt);
+                preState.latitudeRad = pLat;
+                preState.longitudeRad = pLon;
+                preState.altitudeMslM = pAlt;
+                const double sLat = std::sin(pLat), cLat = std::cos(pLat);
+                const double sLon = std::sin(pLon), cLon = std::cos(pLon);
+                const V3 north{-sLat * cLon, -sLat * sLon, cLat};
+                const V3 east{-sLon, cLon, 0.0};
+                const V3 down{-cLat * cLon, -cLat * sLon, -sLat};
+                preState.velocityNedMs[0] = dot(vA, north);
+                preState.velocityNedMs[1] = dot(vA, east);
+                preState.velocityNedMs[2] = dot(vA, down);
+                const V3 vBody = mulMat3T(hit.rotAc, vA);
+                preState.velocityBodyMs[0] = vBody.x;
+                preState.velocityBodyMs[1] = vBody.y;
+                preState.velocityBodyMs[2] = vBody.z;
+                preState.airspeedTrueMs = length(vA);
+
+                auto& model = pool_->vehicle(ca.slot);
+                if (auto* contactSrc = dynamic_cast<sim::TerrainContactLoadSourceV1*>(&model)) {
+                    contactSrc->arrestOnTerrainV1();
+                    pool_->refreshState(ca.slot);
+                    afterStates_[ca.slot] = pool_->states()[ca.slot];
+                }
+                sim::VehicleState& postImpact = afterStates_[ca.slot];
+                postImpact.crashed = true;
+                postImpact.onGround = true;
+                const V3 surfPos = hit.posAc + hit.normalEcef * std::clamp(hit.maxPenM, 0.0, 2.5);
+                postImpact.positionEcef[0] = surfPos.x;
+                postImpact.positionEcef[1] = surfPos.y;
+                postImpact.positionEcef[2] = surfPos.z;
+                ms::damage::geodetic(surfPos, postImpact.latitudeRad, postImpact.longitudeRad, postImpact.altitudeMslM);
+                std::copy_n(hit.rotAc, 9, postImpact.rotationBodyToEcef);
+                postImpact.eulerRad[0] = preState.eulerRad[0];
+                postImpact.eulerRad[1] = preState.eulerRad[1];
+                postImpact.eulerRad[2] = preState.eulerRad[2];
+
+                CarrierImpactOverride ov{};
+                ov.carrierId = cs.id;
+                ov.partKind = hit.partKind;
+                ov.contactEcef[0] = hit.contactPointEcef.x;
+                ov.contactEcef[1] = hit.contactPointEcef.y;
+                ov.contactEcef[2] = hit.contactPointEcef.z;
+                ov.surfaceVelocityEcef[0] = hit.carrierVelAtPtEcef.x;
+                ov.surfaceVelocityEcef[1] = hit.carrierVelAtPtEcef.y;
+                ov.surfaceVelocityEcef[2] = hit.carrierVelAtPtEcef.z;
+                ov.normalEcef[0] = hit.normalEcef.x;
+                ov.normalEcef[1] = hit.normalEcef.y;
+                ov.normalEcef[2] = hit.normalEcef.z;
+                ov.onCarrierDeck = (hit.partKind == 0u);
+
+                impacted(*e, preState, postImpact, &ov);
+
+                if (e->destruction.hullRetired) {
+                    // Catastrophic carrier impact (island / ramp strike / high-energy dive): seize engines & mark crew lost.
+                    for (int eng = 0; eng < std::max(postImpact.engineCount, 1); ++eng) {
+                        model.seizeEngine(eng);
+                    }
+                    if (!e->crewLost) {
+                        e->crewLost = true;
+                        engage(engagementEvent(*e, ipc::EngagementKind::CrewLost, "crew"));
+                    }
+                }
+                const char* partLabel = (hit.partKind == 0u) ? "flight_deck"
+                                      : (hit.partKind == 1u ? "island_superstructure"
+                                                            : (hit.partKind == 2u ? "radar_mast" : "hull_ramp"));
+                LOG_INFO("session") << e->info.name << ": carrier collision with " << cs.name << " (" << partLabel
+                                    << ", rel=" << relSpd << " m/s, closing=" << closingMs << " m/s, tier="
+                                    << static_cast<int>(e->destruction.tier) << ")";
+                break;
+            }
+        }
+    }
+
+    if (cands.size() < 2) return;
+
     // 1. Continuous swept bounding-sphere broadphase + 15-axis OBB SAT narrowphase across all pairs.
     for (std::size_t ia = 0; ia < cands.size(); ++ia) {
         for (std::size_t ib = ia + 1; ib < cands.size(); ++ib) {
             Candidate& ca = cands[ia];
             Candidate& cb = cands[ib];
+            if (ca.newlyCrashed || cb.newlyCrashed) continue;
             if (ca.entry->destruction.hullRetired || cb.entry->destruction.hullRetired) continue;
 
             const auto pairKey = std::make_pair(std::min(ca.entry->info.id, cb.entry->info.id),

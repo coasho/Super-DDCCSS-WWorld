@@ -428,6 +428,11 @@ private:
     void interrogateIff(std::uint32_t targetId, double time, const sim::VehicleState& own, const Scene& scene);
     std::unordered_map<std::uint32_t, IffRecord> iffReplies_;
     std::uint64_t iffInterrogations_ = 0;
+    // Reusable per-dwell scratch buffers eliminating steady-state heap alloc/free churn across dwells.
+    std::vector<Detection> dwellFoundBuf_;
+    std::vector<Detection> finishCorrectedBuf_;
+    std::vector<FalseEcho> dwellDrfmBuf_;
+    std::vector<signal::Echo> signalEchoBuf_;
 };
 
 } // namespace fsim::ms::radar

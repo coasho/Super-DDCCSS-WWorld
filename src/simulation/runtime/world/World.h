@@ -88,6 +88,9 @@
 namespace fsim::sim {
 class SurfaceUnitModel;
 }
+namespace fsim::effects {
+class WindShearProfile;
+}
 namespace fsim::control {
 struct PerformanceProfile; // fsim/PerformanceProfile.h
 }
@@ -977,6 +980,12 @@ private:
         double slideMinBellyCgM = 1.55;
         double slideSizeScale = 1.0;
         double slideMassKg = 8500.0;
+        effects::CarrierId wreckCarrierId = effects::kNoCarrier;
+        bool wreckOnCarrierDeck = false;
+        double wreckShipLocalPosM[3] = {};
+        double wreckShipLocalVelMs[3] = {};
+        double wreckShipLocalRot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        bool impactedHandled = false;
         ms::WeaponRecord origin;           ///< a weapon's: the store it was (MS-7; store, station, activity, target, jettisoned)
         std::uint32_t launchSeekerCue = 0; ///< actual on-rail observation, never a designation ID
         std::unique_ptr<ms::components::GuidanceProviderV1> guidance;
@@ -1288,9 +1297,21 @@ private:
     /// A section fails at its root and leaves. `as`: the aircraft's state to launch it from, where the pool's is not
     /// it (a ground strike's wreck is stopped: its pieces leave with what the strike left them).
     void separated(Entry& e, int section, const sim::VehicleState* as = nullptr, const Thrown* thrown = nullptr);
-    /// A vehicle that is no weapon struck the ground this step: what the strike does to it (ms/damage/Impact.h) - its
-    /// sections that break off thrown on, its fuel's fireball and the fire that burns on, the engagement's events.
-    void impacted(Entry& e, const sim::VehicleState& before, const sim::VehicleState& after);
+    /// Optional authoritative surface/carrier override when an impact is resolved by 3-D swept carrier collision
+    /// (flight deck, island superstructure, stern ramp transom, bow stem, or hull side) instead of DEM heightfield.
+    struct CarrierImpactOverride {
+        effects::CarrierId carrierId = effects::kNoCarrier;
+        std::uint8_t partKind = 0; ///< 0=deck, 1=island, 2=mast, 3=ramp/hull side
+        double contactEcef[3] = {0.0, 0.0, 0.0};
+        double surfaceVelocityEcef[3] = {0.0, 0.0, 0.0};
+        double normalEcef[3] = {0.0, 0.0, 1.0};
+        bool onCarrierDeck = false;
+    };
+    /// A vehicle that is no weapon struck the ground or a carrier structure this step: what the strike does to it
+    /// (ms/damage/Impact.h) - its sections that break off thrown on, its fuel's fireball and the fire that burns on,
+    /// the engagement's events.
+    void impacted(Entry& e, const sim::VehicleState& before, const sim::VehicleState& after,
+                  const CarrierImpactOverride* carrierOverride = nullptr);
     void engage(const ipc::EngagementEvent& event); ///< kept for takeEngagementEvents, and recorded (MS-7g, G7)
     void damageFlight(Entry& e, ms::damage::Flight& out);
     ipc::EngagementEvent engagementEvent(const Entry& e, ipc::EngagementKind kind, const std::string& name) const;
@@ -1578,6 +1599,9 @@ private:
     std::map<std::pair<std::uint32_t, std::uint32_t>, double> midairPairCooldownUntilS_;
     void stepGroundContacts(double dt);
     void stepVehicleCollisions(double dt);
+    const effects::WindShearProfile* findWindShearProfile(std::uint32_t vehicleId) const noexcept;
+    void sampleLocalWindNed(const effects::WindShearProfile* ws, double latRad, double lonRad,
+                            double altMslM, double& wNorthOut, double& wEastOut) const noexcept;
     DebrisField debrisField_;
     Rng debrisRng_;
     struct RetiredDestructionRecord {

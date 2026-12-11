@@ -131,7 +131,11 @@ void PacedDatabasePager::start(std::uint32_t numReadThreads) {
             }
 
             ++plod->loadAttempts;
-            vsg::ref_ptr<vsg::Node> subgraph = plod->pending;
+            vsg::ref_ptr<vsg::Node> subgraph;
+            {
+                std::scoped_lock<std::mutex> lock(pager.pendingPagedLODMutex);
+                subgraph = plod->pending;
+            }
             vsg::ref_ptr<vsg::Object> readObj;
             if (!subgraph) {
                 readObj = vsg::read(plod->filename, plod->options);
@@ -143,6 +147,20 @@ void PacedDatabasePager::start(std::uint32_t numReadThreads) {
                     std::scoped_lock<std::mutex> lock(pager.pendingPagedLODMutex);
                     plod->pending = subgraph;
                 }
+                auto discardFailedCompile = [&]() {
+                    vsg::ref_ptr<vsg::Node> failedSubgraph;
+                    {
+                        std::scoped_lock<std::mutex> lock(pager.pendingPagedLODMutex);
+                        failedSubgraph = std::move(plod->pending);
+                        plod->pending = {};
+                    }
+                    if (failedSubgraph && pager.deleteQueue) {
+                        std::list<vsg::ref_ptr<vsg::Object>> failedList;
+                        failedList.push_back(std::move(failedSubgraph));
+                        pager.deleteQueue->add(failedList);
+                    }
+                    pager.requestDiscarded(plod);
+                };
                 try {
                     if (auto result = pager.compileManager->compile(subgraph)) {
                         const std::uint64_t bytes = estimateUploadBytes(result);
@@ -153,10 +171,10 @@ void PacedDatabasePager::start(std::uint32_t numReadThreads) {
                             pager.pendingReadyCount_.store(pager.readyQueue_.size(), std::memory_order_relaxed);
                         }
                     } else {
-                        pager.requestDiscarded(plod);
+                        discardFailedCompile();
                     }
                 } catch (...) {
-                    pager.requestDiscarded(plod);
+                    discardFailedCompile();
                 }
             } else {
                 pager.requestDiscarded(plod);
@@ -221,7 +239,9 @@ void PacedDatabasePager::updateSceneGraph(vsg::ref_ptr<vsg::FrameStamp> frameSta
         auto& item = pending[idx];
         auto& plod = item.plod;
         if (!plod) continue;
-        if (vsg::compare_exchange(plod->requestStatus, vsg::PagedLOD::MergeRequest, vsg::PagedLOD::NoRequest)) {
+        // Hold DeleteRequest until plod->pending and counters are cleared so no concurrent reader
+        // can re-acquire this PagedLOD mid-cleanup.
+        if (vsg::compare_exchange(plod->requestStatus, vsg::PagedLOD::MergeRequest, vsg::PagedLOD::DeleteRequest)) {
             vsg::ref_ptr<vsg::Node> oldPending;
             {
                 std::scoped_lock<std::mutex> lock(pendingPagedLODMutex);
@@ -230,6 +250,7 @@ void PacedDatabasePager::updateSceneGraph(vsg::ref_ptr<vsg::FrameStamp> frameSta
             }
             plod->requestCount.exchange(0);
             plod->frameNextLoadAttempt = 0;
+            plod->requestStatus.exchange(vsg::PagedLOD::NoRequest);
             if (oldPending) deleteList.push_back(oldPending);
             ++discardedCount;
         }
@@ -290,15 +311,20 @@ void PacedDatabasePager::updateSceneGraph(vsg::ref_ptr<vsg::FrameStamp> frameSta
 
                 if (vsg::compare_exchange(element.plod->requestStatus, vsg::PagedLOD::NoRequest, vsg::PagedLOD::DeleteRequest)) {
                     vsg::ref_ptr<vsg::PagedLOD> plod = element.plod;
+                    vsg::ref_ptr<vsg::Node> oldChild = std::move(plod->children[0].node);
                     plod->children[0].node = nullptr;
-                    plod->requestCount.exchange(0);
-                    plod->requestStatus.exchange(vsg::PagedLOD::NoRequest);
+                    if (oldChild) deleteList.push_back(oldChild);
 
+                    vsg::ref_ptr<vsg::Node> oldPending;
                     {
                         std::scoped_lock<std::mutex> lock(pendingPagedLODMutex);
-                        deleteList.push_back(plod->pending);
+                        oldPending = std::move(plod->pending);
                         plod->pending = {};
                     }
+                    if (oldPending) deleteList.push_back(oldPending);
+
+                    plod->requestCount.exchange(0);
+                    plod->requestStatus.exchange(vsg::PagedLOD::NoRequest);
 
                     deleteList.push_back(plod);
                     pagedLODContainer->remove(plod);

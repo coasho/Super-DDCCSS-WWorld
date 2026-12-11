@@ -2058,13 +2058,24 @@ void World::prepareEngagements() {
     const double turbSeverity=std::isfinite(environment_.turbulence)?std::clamp(environment_.turbulence,0.0,1.0):0.0;
     const bool hasGustOrTurb=(gustAmp>0.0||turbSeverity>0.0);
     for (auto* dispenser : activeDispensers) {
+        std::uint32_t cachedOwner = 0u;
+        bool hasCachedOwner = false;
+        const effects::WindShearProfile* cachedWs = nullptr;
         auto trajectories=dispenser->advance(dt,[&](const auto& d) {
             const auto geo=terminal({d.position.x,d.position.y,d.position.z});
             const double sl=std::sin(geo.latitudeRad),cl=std::cos(geo.latitudeRad);
             const double so=std::sin(geo.longitudeRad),co=std::cos(geo.longitudeRad);
             const double rho=ms::countermeasure::isaAirDensityKgM3(
                 geo.heightM,environment_.temperatureSeaLevelK,environment_.pressureSeaLevelPa);
+            if (!hasCachedOwner || d.owner != cachedOwner) {
+                cachedOwner = d.owner;
+                hasCachedOwner = true;
+                cachedWs = findWindShearProfile(d.owner);
+            }
             double north=baseNorth, east=baseEast, down=0.0;
+            if (cachedWs) {
+                sampleLocalWindNed(cachedWs, geo.latitudeRad, geo.longitudeRad, geo.heightM, north, east);
+            }
             if (hasGustOrTurb) {
                 // Deterministic spatially-coherent gust + MIL-F-8785C turbulence eddy field
                 // keyed to simulation time, decoy identity, and local spatial phase (exact 0-ULP

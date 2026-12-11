@@ -16,6 +16,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #include <vsg/vk/DescriptorPool.h>
 #include <vsg/vk/ResourceRequirements.h>
 
+#include <mutex>
+
 namespace vsg
 {
 
@@ -60,6 +62,8 @@ namespace vsg
 
         /// get the maxSets and descriptorPoolSizes to use
         void getDescriptorPoolSizesToUse(uint32_t& maxSets, DescriptorPoolSizes& descriptorPoolSizes);
+
+        mutable std::recursive_mutex _mutex;
     };
     VSG_type_name(vsg::DescriptorPools);
 

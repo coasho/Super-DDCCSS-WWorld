@@ -152,8 +152,9 @@ VkResult Image::allocateAndBindMemory(Device* device, VkMemoryPropertyFlags memo
         if (deviceMemoryBufferPools)
         {
             auto [memory, offset] = deviceMemoryBufferPools->reserveMemory(memRequirements, memoryProperties);
-
-            return bind(memory, offset);
+            VkResult res = bind(memory, offset);
+            if (res == VK_SUCCESS) _vulkanData[device->deviceID].size = memRequirements.size;
+            return res;
         }
     }
 
@@ -164,7 +165,9 @@ VkResult Image::allocateAndBindMemory(Device* device, VkMemoryPropertyFlags memo
         throw Exception{"Error: vsg::Image::allocateAndBindMemory() Failed to allocate DeviceMemory."};
     }
 
-    return bind(memory, offset);
+    VkResult res = bind(memory, offset);
+    if (res == VK_SUCCESS) _vulkanData[device->deviceID].size = memRequirements.size;
+    return res;
 }
 
 VkMemoryRequirements Image::getMemoryRequirements(uint32_t deviceID) const
@@ -233,10 +236,28 @@ VkResult Image::compile(MemoryBufferPools& memoryBufferPools)
     if (deviceMemory)
     {
         vd.requiresDataCopy = data.valid();
-        return bind(deviceMemory, offset);
+        VkResult bindRes = bind(deviceMemory, offset);
+        if (bindRes == VK_SUCCESS)
+        {
+            vd.size = memRequirements.size;
+            return VK_SUCCESS;
+        }
+        // Failed to bind: release reserved slot and destroy unbound VkImage so retries never see a zombie handle.
+        deviceMemory->release(offset, memRequirements.size);
+        vkDestroyImage(*device, vd.image, device->getAllocationCallbacks());
+        vd.image = VK_NULL_HANDLE;
+        vd.device = {};
+        vd.requiresDataCopy = false;
+        return bindRes;
     }
     else
     {
+        // Destroy the unbound VkImage immediately so a subsequent compile retry does not short-circuit
+        // on `vd.image != VK_NULL_HANDLE` with null backing DeviceMemory (which crashes the Vulkan driver).
+        vkDestroyImage(*device, vd.image, device->getAllocationCallbacks());
+        vd.image = VK_NULL_HANDLE;
+        vd.device = {};
+        vd.requiresDataCopy = false;
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
 }

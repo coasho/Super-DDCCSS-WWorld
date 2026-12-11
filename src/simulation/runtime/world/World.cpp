@@ -971,6 +971,11 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     e->lastSyncedHookCmd = false;
     e->slidePoseActive = false;
     e->slideSparkAccumS = 0.0;
+    e->wreckCarrierId = effects::kNoCarrier;
+    e->wreckOnCarrierDeck = false;
+    e->wreckShipLocalPosM[0] = e->wreckShipLocalPosM[1] = e->wreckShipLocalPosM[2] = 0.0;
+    e->wreckShipLocalVelMs[0] = e->wreckShipLocalVelMs[1] = e->wreckShipLocalVelMs[2] = 0.0;
+    e->impactedHandled = false;
     e->engagementCg.clear();
     e->engagementMatterCount = 0;
     // A pose-bound terrain initiation cannot survive teleportation. This
@@ -3045,7 +3050,7 @@ void World::step(unsigned n) {
             // an aircraft, or a piece of one, that struck the ground: what the strike does to it (MS-7g)
             for (std::size_t s = 0; s < entries_.size() && s < after.size() && s < stepStates_.size(); ++s)
                 if (Entry* e = entries_[s].get(); e && e->info.role != ms::Role::Weapon && after[s].crashed && !stepStates_[s].crashed &&
-                    e->info.type.rfind("surface:", 0) != 0)
+                    !e->impactedHandled && e->info.type.rfind("surface:", 0) != 0)
                     impacted(*e, stepStates_[s], after[s]);
             // Enforce physical subsystem kill on damaged ground SAM sites:
             // once radar or launcher is knocked out or site is destroyed, fail those payloads immediately.

@@ -977,36 +977,38 @@ CarrierDeckEffectConfig CarrierDeckEffectConfig::forAircraft(std::string_view ai
     }
     const std::string_view key(buf, n);
     constexpr double kDeg = 3.14159265358979323846 / 180.0;
-    if (key == "fa18c" || key == "ea18g") {
-        cfg.hookPivotBodyM[0] = -4.65; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.56;
+    if (key == "fa18c") {
+        // Synchronized 1:1 with fa18c.glb measured aft keel belly (z=+0.541 m at x=-4.65 m)
+        cfg.hookPivotBodyM[0] = -4.65; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.520;
         cfg.hookLengthM = 2.55;
         cfg.hookMaxDeployRad = 54.0 * kDeg;
-        cfg.referenceMassKg = (key == "ea18g") ? 21500.0 : 16000.0;
-    } else if (key == "su27s" || key == "su33" || key == "j15") {
-        cfg.hookPivotBodyM[0] = -5.50; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.56;
+        cfg.referenceMassKg = 16000.0;
+    } else if (key == "ea18g") {
+        // Synchronized 1:1 with ea18g.glb measured aft keel belly (z=+0.884 m at x=-4.65 m)
+        cfg.hookPivotBodyM[0] = -4.65; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.865;
+        cfg.hookLengthM = 2.55;
+        cfg.hookMaxDeployRad = 54.0 * kDeg;
+        cfg.referenceMassKg = 21500.0;
+    } else if (key == "su33" || key == "j15") {
+        cfg.hookPivotBodyM[0] = -5.50; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.070;
         cfg.hookLengthM = 2.80;
         cfg.hookMaxDeployRad = 55.0 * kDeg;
         cfg.referenceMassKg = 24500.0;
     } else if (key == "f14d") {
-        cfg.hookPivotBodyM[0] = -5.30; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.65;
+        cfg.hookPivotBodyM[0] = -5.30; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.650;
         cfg.hookLengthM = 2.60;
         cfg.hookMaxDeployRad = 55.0 * kDeg;
         cfg.referenceMassKg = 25000.0;
-    } else if (key == "rafale") {
-        cfg.hookPivotBodyM[0] = -4.40; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.58;
+    } else if (key == "rafalem") {
+        cfg.hookPivotBodyM[0] = -4.40; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.455;
         cfg.hookLengthM = 2.20;
         cfg.hookMaxDeployRad = 52.0 * kDeg;
         cfg.referenceMassKg = 15500.0;
-    } else if (key == "f35a" || key == "f35c") {
-        cfg.hookPivotBodyM[0] = -4.50; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.60;
+    } else if (key == "f35c") {
+        cfg.hookPivotBodyM[0] = -4.50; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.365;
         cfg.hookLengthM = 2.35;
         cfg.hookMaxDeployRad = 52.0 * kDeg;
         cfg.referenceMassKg = 22000.0;
-    } else if (key == "j20a") {
-        cfg.hookPivotBodyM[0] = -5.60; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.62;
-        cfg.hookLengthM = 2.55;
-        cfg.hookMaxDeployRad = 52.0 * kDeg;
-        cfg.referenceMassKg = 24000.0;
     }
     return cfg;
 }

@@ -53,7 +53,8 @@ public:
         clutterImprovementDb_ = card.value("clutter_improvement_db", 42.0);
         maxRangeM_ = card.value("range_max_m", 180000.0);
         azLimitRad_ = card.value("azimuth_limit_deg", 60.0) * kDeg;
-        mdvMs_ = minimumDetectableVelocityMs(frequencyHz_, clutterSpreadHz_);
+        mdvBaseMs_ = minimumDetectableVelocityMs(frequencyHz_, clutterSpreadHz_);
+        mdvMs_ = mdvBaseMs_;
     }
 
     Reason begin(const PayloadTask& task, double now) override {
@@ -176,6 +177,23 @@ public:
         const std::size_t n = scene.targets(ids, targets, 512);
         double ownVel[3];
         geom::velocityEcef(own, ownVel);
+        const double ownSpeedMs = geom::norm3(ownVel);
+        // Airborne mainbeam ground-clutter Doppler spread (Skolnik / Richards / Curry):
+        //   V_s = V_p * theta_3dB * |sin(phi_a)| * cos(phi_d)
+        // narrowed by multi-channel STAP/DPCA endo-clutter improvement (clutterImprovementDb_),
+        // plus maritime sea-wave orbital Doppler spread w_v ~= 0.24 * U_10 over ocean (Nathanson / Long).
+        const double slOwn = std::sin(own.latitudeRad), clOwn = std::cos(own.latitudeRad);
+        const double soOwn = std::sin(own.longitudeRad), coOwn = std::cos(own.longitudeRad);
+        const double ownUp[3] = {clOwn * coOwn, clOwn * soOwn, slOwn};
+        const double vUp = geom::dot3(ownVel, ownUp);
+        const double ownVelH[3] = {ownVel[0] - vUp * ownUp[0], ownVel[1] - vUp * ownUp[1], ownVel[2] - vUp * ownUp[2]};
+        const double ownSpeedH = geom::norm3(ownVelH);
+        const double stapFactor = std::clamp(0.45 * std::pow(10.0, -(clutterImprovementDb_ - 30.0) / 40.0), 0.10, 0.75);
+        const double seaWindMs = (std::isfinite(env.windSpeedMs) && env.windSpeedMs > 0.0) ? env.windSpeedMs : 0.0;
+        const double sectorSinAz = std::fabs(std::sin(azCentreRad_));
+        const double sectorPlatformSpread = stapFactor * ownSpeedH * beamwidthRad_ * sectorSinAz * std::cos(elCentreRad_);
+        mdvMs_ = std::hypot(mdvBaseMs_, sectorPlatformSpread);
+        double maxObsMdvMs = mdvMs_;
         for (std::size_t k = 0; k < n; ++k) {
             if (!targets[k]) continue;
             const sim::VehicleState& st = *targets[k];
@@ -190,11 +208,38 @@ public:
             geom::angles(body, az, el);
             if (!geom::within(az, el, azCentreRad_, azHalfRad_, elCentreRad_, elHalfRad_)) continue;
 
+            const double groundH = scene.surfaceHeightM(st.latitudeRad, st.longitudeRad);
+            const bool overSea = std::isfinite(groundH) && groundH <= 0.0;
+
+            // Evaluate dynamic target-LOS MDV: intrinsic foliage/radar base MDV + STAP-reduced
+            // airborne mainbeam clutter Doppler spread + sea-wave orbital motion spread over ocean.
+            double platformSpreadMs = 0.0;
+            if (ownSpeedMs > 1.0) {
+                const double losUp = geom::dot3(los, ownUp);
+                const double cosDep = std::sqrt(std::max(0.0, 1.0 - losUp * losUp));
+                const double losH[3] = {los[0] - losUp * ownUp[0], los[1] - losUp * ownUp[1], los[2] - losUp * ownUp[2]};
+                const double losHNorm = geom::norm3(losH);
+                double sinLookAz = 0.0;
+                if (ownSpeedH > 1.0 && losHNorm > 1e-6) {
+                    const double cosLookAz = std::clamp(geom::dot3(ownVelH, losH) / (ownSpeedH * losHNorm), -1.0, 1.0);
+                    sinLookAz = std::sqrt(std::max(0.0, 1.0 - cosLookAz * cosLookAz));
+                } else {
+                    const double cosCone = std::clamp(geom::dot3(ownVel, los) / ownSpeedMs, -1.0, 1.0);
+                    sinLookAz = std::sqrt(std::max(0.0, 1.0 - cosCone * cosCone));
+                }
+                platformSpreadMs = stapFactor * ownSpeedMs * beamwidthRad_ * sinLookAz * cosDep;
+            }
+            const double seaSpreadMs = overSea ? (0.24 * seaWindMs) : 0.0;
+            const double effMdvMs = std::sqrt(mdvBaseMs_ * mdvBaseMs_ +
+                                              platformSpreadMs * platformSpreadMs +
+                                              seaSpreadMs * seaSpreadMs);
+            maxObsMdvMs = std::max(maxObsMdvMs, effMdvMs);
+
             double tVel[3];
             geom::velocityEcef(st, tVel);
             // Radial speed relative to stationary ground clutter along LOS
             const double groundRadial = std::fabs(geom::dot3(tVel, los));
-            if (groundRadial < mdvMs_) continue;
+            if (groundRadial < effMdvMs) continue;
 
             // Physical RCS query + Swerling fluctuation model (Meyer & Mayer 1973 / Richards Ch. 6)
             double fluct = 2.0; // Swerling 1 default if no RCS table
@@ -207,8 +252,6 @@ public:
                                       (lossOneWayLin * lossOneWayLin * sysLossLin);
 
             // Residual mainlobe ground/sea clutter after STAP/DPCA cancellation using exact 4/3-Earth spherical grazing angle
-            const double groundH = scene.surfaceHeightM(st.latitudeRad, st.longitudeRad);
-            const bool overSea = std::isfinite(groundH) && groundH <= 0.0;
             const double rOwn = kEffEarthR + std::max(0.0, own.altitudeMslM);
             const double rTgt = kEffEarthR + std::max(0.0, st.altitudeMslM);
             const double rawSinPsi = (rOwn * rOwn - rangeM * rangeM - rTgt * rTgt) / (2.0 * rTgt * rangeM);
@@ -271,6 +314,7 @@ public:
             c.truth = ids[k];
             contacts_.push_back(c);
         }
+        mdvMs_ = maxObsMdvMs;
         lastJamDegDb_ = (peakJamJ0 > 0.0) ? (10.0 * std::log10(1.0 + peakJamJ0 / n0)) : 0.0;
     }
 
@@ -308,6 +352,7 @@ public:
 private:
     double frequencyHz_ = 9.5e9;
     double clutterSpreadHz_ = 160.0;
+    double mdvBaseMs_ = 2.5;
     double mdvMs_ = 2.5;
     double powerW_ = 1500.0;
     double peakPowerW_ = 15000.0;

@@ -1232,7 +1232,9 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
     hints->numDatabasePagerReadThreads = 2u;
     hints->dataTransferHint = vsg::COMPILE_TRAVERSAL_USE_TRANSFER_TASK;
     if (memoryBudgetSupported_) {
-        hints->allocatedMemoryLimit = 0.78;
+        // VK_EXT_memory_budget heapBudget already excludes OS/WDDM reservation; 0.90 keeps Earth
+        // tile streaming comfortably within budget without falsely starving 4K 4xMSAA + Flow on 8 GB GPUs.
+        hints->allocatedMemoryLimit = 0.90;
     }
 
     // Scale DatabasePager high-res PagedLOD cache cap to actual GPU DEVICE_LOCAL VRAM so
@@ -1240,7 +1242,7 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
     // and thrash over WDDM PCIe shared memory during long flights, and install PacedDatabasePager
     // BEFORE viewer_->compile() so VSG wires its CompileManager & ResourceScavenger directly to it.
     double vramGiB = 0.0;
-    std::uint32_t maxPagedLods = 320u;
+    std::uint32_t maxPagedLods = 220u;
     TilePacingBudget pacingBudget{};
     {
         auto physical = window_->getOrCreatePhysicalDevice();
@@ -1253,7 +1255,7 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
             }
         }
         vramGiB = static_cast<double>(deviceLocalBytes) / (1024.0 * 1024.0 * 1024.0);
-        maxPagedLods = (vramGiB <= 8.5) ? 320u : ((vramGiB <= 12.5) ? 480u : 720u);
+        maxPagedLods = (vramGiB <= 8.5) ? 220u : ((vramGiB <= 12.5) ? 420u : 720u);
         auto pacedPager = PacedDatabasePager::create(pacingBudget);
         pacedPager->targetMaxNumPagedLODWithHighResSubgraphs = maxPagedLods;
         for (auto& task : viewer_->recordAndSubmitTasks) {
@@ -1282,7 +1284,7 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
                            << ", maxUploadKiB=" << (pacingBudget.maxUploadBytesPerFrame / 1024ull)
                            << ", maxEvictPerFrame=" << pacingBudget.maxEvictionsPerFrame
                            << ", readThreads=" << hints->numDatabasePagerReadThreads
-                           << ", stagingMiB=64, memBudget=" << (memoryBudgetSupported_ ? "0.78" : "off");
+                           << ", stagingMiB=64, memBudget=" << (memoryBudgetSupported_ ? "0.90" : "off");
     }
     lastFrame_ = vsg::clock::now();
     lastPoolPrune_ = lastFrame_;
@@ -1374,6 +1376,26 @@ bool Viewer::compile(vsg::ref_ptr<vsg::Object> object) {
     if (result) {
         vsg::updateViewer(*viewer_, result);
         return true;
+    }
+    // Critical foreground asset compiles (aircraft/missile GLBs, tire shaders, deformed airframes, UI)
+    // must not be starved by the softer Earth-tile streaming budget on 8 GB GPUs. Reclaim empty pools
+    // and retry once with an elevated headroom ceiling before reporting failure.
+    if (result.result == VK_ERROR_OUT_OF_DEVICE_MEMORY && window_) {
+        if (auto dev = window_->getDevice()) {
+            if (auto pools = dev->deviceMemoryBufferPools.ref_ptr()) {
+                pools->releaseUnusedPools();
+                const double prevLimit = pools->allocatedMemoryLimit;
+                if (prevLimit < 0.98) {
+                    pools->allocatedMemoryLimit = 0.98;
+                    result = viewer_->compileManager->compile(object);
+                    pools->allocatedMemoryLimit = prevLimit;
+                    if (result) {
+                        vsg::updateViewer(*viewer_, result);
+                        return true;
+                    }
+                }
+            }
+        }
     }
     LOG_WARN("render") << "vsg::CompileManager::compile failed: result=" << result.result
                        << (result.message.empty() ? "" : (" (" + result.message + ")"));

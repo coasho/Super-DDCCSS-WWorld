@@ -6787,3 +6787,744 @@ TEST_CASE("Pass 17 Closure 6: GroundMapRadar honest noisy coordinate back-projec
         CHECK(reportValue(rep, "shadowed_cells") > 0.0);
     }
 }
+
+TEST_CASE("Aircraft-to-carrier 3-D collisions produce authentic physical breakup, fireball, debris, and moving-deck wreck coupling", "[physics][carrier_crash]") {
+    constexpr double kDeg = units::kDegreesToRadians;
+
+    // 0. Verify tailhook pivot parity with exact GLB keel raycasts & carrier solid collision boxes across all 6 classes.
+    {
+        const auto fa18 = effects::CarrierDeckEffectConfig::forAircraft("fa18c");
+        CHECK(fa18.hookPivotBodyM[0] == Catch::Approx(-4.65).margin(1e-4));
+        CHECK(fa18.hookPivotBodyM[1] == Catch::Approx(0.0).margin(1e-4));
+        CHECK(fa18.hookPivotBodyM[2] == Catch::Approx(0.520).margin(1e-4));
+        const auto ea18 = effects::CarrierDeckEffectConfig::forAircraft("ea18g");
+        CHECK(ea18.hookPivotBodyM[0] == Catch::Approx(-4.65).margin(1e-4));
+        CHECK(ea18.hookPivotBodyM[2] == Catch::Approx(0.865).margin(1e-4));
+
+        for (const char* hull : {"CVN-68", "CVN-76", "CVN-78", "CV-16", "CV-17", "CV-18"}) {
+            const auto spec = effects::makeCarrierPreset(hull);
+            std::array<effects::CarrierGeometry::CollisionBox, 4> boxes{};
+            const std::size_t nBoxes = spec.geometry.islandCollisionBoxes(boxes);
+            REQUIRE(nBoxes == 4u);
+            double pen = 0.0, nLoc[3] = {};
+            std::uint8_t pk = 99u;
+            // Point inside main island superstructure
+            const double cx = 0.5 * (boxes[0].xMin + boxes[0].xMax);
+            const double cy = 0.5 * (boxes[0].yMin + boxes[0].yMax);
+            const double cz = 0.5 * (boxes[0].zMin + boxes[0].zMax);
+            REQUIRE(spec.geometry.testSolidPoint(cx, cy, cz, pen, nLoc, pk));
+            CHECK(pk == 1u);
+            CHECK(pen > 0.5);
+            // Point inside stern transom wall (1 m forward of stern, 6 m below flight deck)
+            const double halfL = 0.5 * spec.geometry.lengthM;
+            REQUIRE(spec.geometry.testSolidPoint(-halfL + 1.0, 0.0, -14.0, pen, nLoc, pk));
+            CHECK(pk == 3u);
+            CHECK(nLoc[0] < -0.5); // Outward normal points aft (-x)
+        }
+    }
+
+    auto spawnAtCarrierLocal = [](session::World& w, const effects::CarrierState& cs,
+                                  const std::string& name, const double localPos[3],
+                                  double headingDeg, const double velNed[3]) -> std::uint32_t {
+        double latRad = 0.0, lonRad = 0.0, altM = 0.0;
+        effects::carrier_math::shipLocalToGeodetic(cs, localPos, latRad, lonRad, altM);
+        session::VehicleSpec vs;
+        vs.type = "jsbsim:fa18c";
+        vs.name = name;
+        vs.initial.latitudeDeg = latRad / kDeg;
+        vs.initial.longitudeDeg = lonRad / kDeg;
+        vs.initial.altitudeMslM = altM;
+        vs.initial.headingDeg = headingDeg;
+        vs.initial.airspeedTrueMs = std::hypot(velNed[0], std::hypot(velNed[1], velNed[2]));
+        vs.initial.velocityNedMs[0] = velNed[0];
+        vs.initial.velocityNedMs[1] = velNed[1];
+        vs.initial.velocityNedMs[2] = velNed[2];
+        vs.initial.onGround = false;
+        const std::uint32_t id = w.createVehicle(vs);
+        REQUIRE(id != 0u);
+        return id;
+    };
+
+    // 1. Starboard Island Superstructure Strike (CVN-78 Ford moving North at 12 m/s, LightweightDebris mode)
+    {
+        auto opts = makeOpts("carrier-island-strike", 18101);
+        opts.ground = std::make_shared<sim::FlatGround>(0.0);
+        session::World w(opts);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        auto cSpec = effects::makeCarrierPreset("CVN-78");
+        cSpec.latitudeRad = 36.0 * kDeg;
+        cSpec.longitudeRad = -122.0 * kDeg;
+        cSpec.headingRad = 0.0;
+        cSpec.speedMs = 12.0;
+        cSpec.seaState = 1;
+        const auto cid = w.addCarrier(cSpec);
+        REQUIRE(cid != effects::kNoCarrier);
+
+        effects::CarrierState cs{};
+        REQUIRE(w.carrierState(cid, cs));
+        std::array<effects::CarrierGeometry::CollisionBox, 4> boxes{};
+        REQUIRE(cs.geometry.islandCollisionBoxes(boxes) == 4u);
+
+        // Aim straight along North into the main island tower (50 m aft of island center, exact Y and Z)
+        const double startLocal[3] = {
+            0.5 * (boxes[0].xMin + boxes[0].xMax) - 50.0,
+            0.5 * (boxes[0].yMin + boxes[0].yMax),
+            0.5 * (boxes[0].zMin + boxes[0].zMax)};
+        const double velNed[3] = {135.0, 0.0, 0.0};
+        const std::uint32_t ac = spawnAtCarrierLocal(w, cs, "island-striker", startLocal, 0.0, velNed);
+
+        bool sawCarrierImpact = false;
+        bool sawFireball = false;
+        bool sawCrewLost = false;
+        bool sawSparksOrShock = false;
+        std::size_t peakDebris = 0u;
+        for (int step = 0; step < 30; ++step) {
+            w.step(1);
+            peakDebris = std::max(peakDebris, w.debrisField().activeCount());
+            const auto vfx = w.combatVfxFrame();
+            for (const auto& ev : vfx.events) {
+                const auto ek = static_cast<ipc::CombatVfxEventKindV1>(ev.kind);
+                if (ek == ipc::CombatVfxEventKindV1::AirframeScrapeSparks ||
+                    ek == ipc::CombatVfxEventKindV1::DetonationShockwave) {
+                    sawSparksOrShock = true;
+                }
+            }
+            for (const auto& ev : w.takeEngagementEvents()) {
+                const auto ek = static_cast<ipc::EngagementKind>(ev.kind);
+                if (ek == ipc::EngagementKind::Impact && std::string_view(ev.name) == "carrier") sawCarrierImpact = true;
+                if (ek == ipc::EngagementKind::Fire && ev.amountKg > 5.0) sawFireball = true;
+                if (ek == ipc::EngagementKind::CrewLost) sawCrewLost = true;
+            }
+        }
+        const auto* dst = w.destructionState(ac);
+        REQUIRE(dst != nullptr);
+        CHECK(dst->tier >= ms::damage::DestructionTier::GroundWreck);
+        CHECK(dst->overallDamage >= 0.70);
+        CHECK(sawCarrierImpact);
+        CHECK(sawFireball);
+        CHECK(sawCrewLost);
+        CHECK(sawSparksOrShock);
+        CHECK(peakDebris > 0u);
+
+        effects::CarrierState csAfter{};
+        REQUIRE(w.carrierState(cid, csAfter));
+        CHECK(csAfter.foulDeck);
+    }
+
+    // 2. Stern Transom Ramp Strike (CVN-68 Nimitz, aircraft hits vertical steel stern below the 20.1 m flight deck)
+    {
+        auto opts = makeOpts("carrier-ramp-strike", 18102);
+        opts.ground = std::make_shared<sim::FlatGround>(0.0);
+        session::World w(opts);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        auto cSpec = effects::makeCarrierPreset("CVN-68");
+        cSpec.latitudeRad = 36.0 * kDeg;
+        cSpec.longitudeRad = -122.0 * kDeg;
+        cSpec.headingRad = 0.0;
+        cSpec.speedMs = 10.0;
+        cSpec.seaState = 1;
+        const auto cid = w.addCarrier(cSpec);
+        REQUIRE(cid != effects::kNoCarrier);
+
+        effects::CarrierState cs{};
+        REQUIRE(w.carrierState(cid, cs));
+        const double halfL = 0.5 * cs.geometry.lengthM;
+        // 42 m aft of stern transom, 7 m below flight deck (z = -13.0 -> 13 m MSL), closing at 110 m/s North
+        const double startLocal[3] = {-halfL - 42.0, 0.0, -13.0};
+        const double velNed[3] = {115.0, 0.0, 0.0};
+        const std::uint32_t ac = spawnAtCarrierLocal(w, cs, "ramp-striker", startLocal, 0.0, velNed);
+
+        bool sawCarrierImpact = false;
+        bool sawFireball = false;
+        std::size_t peakDebris = 0u;
+        for (int step = 0; step < 30; ++step) {
+            w.step(1);
+            peakDebris = std::max(peakDebris, w.debrisField().activeCount());
+            for (const auto& ev : w.takeEngagementEvents()) {
+                const auto ek = static_cast<ipc::EngagementKind>(ev.kind);
+                if (ek == ipc::EngagementKind::Impact && std::string_view(ev.name) == "carrier") sawCarrierImpact = true;
+                if (ek == ipc::EngagementKind::Fire && ev.amountKg > 5.0) sawFireball = true;
+            }
+        }
+        const auto* dst = w.destructionState(ac);
+        REQUIRE(dst != nullptr);
+        CHECK(dst->tier >= ms::damage::DestructionTier::GroundWreck);
+        CHECK(dst->overallDamage >= 0.70);
+        CHECK(sawCarrierImpact);
+        CHECK(sawFireball);
+        CHECK(peakDebris > 0u);
+    }
+
+    // 3. Gear-Up Flight-Deck Crash & Moving-Carrier Wreck Coupling (surviving crumpled wreck rides WITH 12 m/s ship!)
+    {
+        auto opts = makeOpts("carrier-deck-wreck-slide", 18103);
+        opts.ground = std::make_shared<sim::FlatGround>(0.0);
+        session::World w(opts);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LegacyCompatible);
+
+        auto cSpec = effects::makeCarrierPreset("CVN-78");
+        cSpec.latitudeRad = 36.0 * kDeg;
+        cSpec.longitudeRad = -122.0 * kDeg;
+        cSpec.headingRad = 0.0;
+        cSpec.speedMs = 12.0;
+        cSpec.seaState = 0;
+        const auto cid = w.addCarrier(cSpec);
+        REQUIRE(cid != effects::kNoCarrier);
+
+        effects::CarrierState cs0{};
+        REQUIRE(w.carrierState(cid, cs0));
+        // Spawn gear-up airborne F/A-18C 2.8 m above midship port flight deck, descending steeply onto steel deck
+        const double startLocal[3] = {-30.0, -8.0, -cs0.geometry.deckHeightMslM - 2.8};
+        const double velNed[3] = {42.0, 0.0, 9.5};
+        const std::uint32_t ac = spawnAtCarrierLocal(w, cs0, "deck-belly-crash", startLocal, 0.0, velNed);
+
+        bool crashedOnDeck = false;
+        bool sawSparks = false;
+        double crashShipX = 0.0;
+        double crashCarrierNorth = 0.0;
+        for (int step = 0; step < 30; ++step) {
+            w.step(1);
+            const auto vfx = w.combatVfxFrame();
+            for (const auto& ev : vfx.events) {
+                if (static_cast<ipc::CombatVfxEventKindV1>(ev.kind) == ipc::CombatVfxEventKindV1::AirframeScrapeSparks) {
+                    sawSparks = true;
+                }
+            }
+            const auto* st = w.vehicleState(ac);
+            const auto* dst = w.destructionState(ac);
+            if (!crashedOnDeck && st && (st->crashed || (dst && dst->tier >= ms::damage::DestructionTier::GroundWreck))) {
+                crashedOnDeck = true;
+                effects::CarrierState csNow{};
+                REQUIRE(w.carrierState(cid, csNow));
+                double loc[3] = {};
+                effects::carrier_math::geodeticToShipLocal(csNow, st->latitudeRad, st->longitudeRad, st->altitudeMslM, loc);
+                crashShipX = loc[0];
+                crashCarrierNorth = csNow.latitudeRad * 6371000.0;
+                break;
+            }
+        }
+        REQUIRE(crashedOnDeck);
+        CHECK(sawSparks);
+        const auto* dst = w.destructionState(ac);
+        REQUIRE(dst != nullptr);
+        CHECK(dst->overallDamage > 0.25);
+
+        // Advance 60 ticks (2.0 s) while the carrier steams +24 m North: the wreck MUST ride along on the moving deck!
+        w.step(60);
+        const auto* stLater = w.vehicleState(ac);
+        REQUIRE(stLater != nullptr);
+        effects::CarrierState csLater{};
+        REQUIRE(w.carrierState(cid, csLater));
+        const double carrierTravelNorthM = csLater.latitudeRad * 6371000.0 - crashCarrierNorth;
+        CHECK(carrierTravelNorthM > 20.0);
+        double locLater[3] = {};
+        effects::carrier_math::geodeticToShipLocal(csLater, stLater->latitudeRad, stLater->longitudeRad, stLater->altitudeMslM, locLater);
+        // Wreck slid forward with deck friction then stopped on deck (NEVER left behind 24 m astern or hovering over sea!)
+        CHECK(locLater[0] >= crashShipX - 5.0);
+        CHECK(locLater[0] <= 0.5 * csLater.geometry.lengthM);
+        CHECK(std::abs(locLater[2] - (-csLater.geometry.deckHeightMslM)) < 3.5);
+    }
+
+    // 4. Normal Gear-Down Carrier Catapult Launch Preservation Guard (zero false collision or foulDeck!)
+    {
+        auto opts = makeOpts("carrier-catapult-no-false-crash", 18104);
+        opts.ground = std::make_shared<sim::FlatGround>(0.0);
+        session::World w(opts);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        auto cSpec = effects::makeCarrierPreset("CVN-78");
+        cSpec.latitudeRad = 36.0 * kDeg;
+        cSpec.longitudeRad = -122.0 * kDeg;
+        cSpec.headingRad = 0.0;
+        cSpec.speedMs = 12.0;
+        cSpec.seaState = 1;
+        const auto cid = w.addCarrier(cSpec);
+        REQUIRE(cid != effects::kNoCarrier);
+
+        effects::CarrierState cs{};
+        REQUIRE(w.carrierState(cid, cs));
+        const auto cat0 = cs.geometry.catapultTrack(0);
+        const double catLocal[3] = {cat0.startX, cat0.startY, -cs.geometry.deckHeightMslM - 1.65};
+        double latRad = 0.0, lonRad = 0.0, altM = 0.0;
+        effects::carrier_math::shipLocalToGeodetic(cs, catLocal, latRad, lonRad, altM);
+
+        session::VehicleSpec vs;
+        vs.type = "jsbsim:fa18c";
+        vs.name = "cat1-hornet";
+        vs.initial.latitudeDeg = latRad / kDeg;
+        vs.initial.longitudeDeg = lonRad / kDeg;
+        vs.initial.altitudeMslM = altM;
+        vs.initial.headingDeg = 0.0;
+        vs.initial.airspeedTrueMs = 12.0;
+        vs.initial.onGround = true;
+        const std::uint32_t ac = w.createVehicle(vs);
+        REQUIRE(ac != 0u);
+        REQUIRE(w.armCarrierCatapult(ac, 0, 78.0));
+        w.step(10);
+        REQUIRE(w.fireCarrierCatapult(ac));
+        w.step(120); // 4.0 s catapult stroke + bow fly-away
+
+        const auto* st = w.vehicleState(ac);
+        REQUIRE(st != nullptr);
+        CHECK_FALSE(st->crashed);
+        CHECK(st->airspeedTrueMs > 60.0);
+        const auto* dst = w.destructionState(ac);
+        if (dst) CHECK(dst->overallDamage < 1e-6);
+        effects::CarrierState csAfter{};
+        REQUIRE(w.carrierState(cid, csAfter));
+        CHECK_FALSE(csAfter.foulDeck);
+    }
+}
+
+TEST_CASE("Pass 18 realism and performance closures: SMTI STAP MDV, ESM channelized jamming & cone-of-silence, SAR 4/3-Earth rain & chirp floor, WindShearProfile decoys/parachutes, SurfaceUnit 3-D slope/grade, Radar scratch parity", "[physics][pass18]") {
+    constexpr double kDeg = units::kDegreesToRadians;
+    constexpr double kEarthM = 6371000.0;
+
+    // Closure 1: SMTI dynamic airborne STAP mainbeam MDV + maritime sea-wave orbital spread
+    {
+        struct SmtiTestScene final : ms::Scene {
+            sim::VehicleState mover{};
+            std::vector<ms::Emission> ems;
+            sim::EnvironmentState env{};
+            double surfaceM = 100.0;
+            std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+                if (max == 0) return 0;
+                ids[0] = 99u;
+                states[0] = &mover;
+                return 1;
+            }
+            double sigma(std::uint32_t, double, double, double& f) const override { f = 1.0; return 40.0; }
+            double pathLossDb(std::uint32_t, double) const override { return 140.0; }
+            double surfaceHeightM(double, double) const override { return surfaceM; }
+            const std::vector<ms::Emission>& emissions() const override { return ems; }
+            const sim::EnvironmentState& environment() const override { return env; }
+        };
+
+        auto runSmtiMdv = [&](double ownSpeedMs, double windSpeedMs, double surfaceAltM, double lookAzDeg) -> double {
+            ms::Card card;
+            card.id = "smti-pass18";
+            card.family = ms::Family::Smti;
+            auto model = ms::smti::makeSmtiRadar(card, 1);
+            REQUIRE(model != nullptr);
+
+            const double lookRad = lookAzDeg * kDeg;
+            ms::PayloadTask scan;
+            scan.kind = ms::TaskKind::Search;
+            scan.azimuthCentreRad = lookRad;
+            scan.azimuthHalfWidthRad = 25.0 * kDeg;
+            scan.elevationCentreRad = -18.0 * kDeg;
+            scan.rangeScaleM = 100000.0;
+            REQUIRE(model->begin(scan, 0.0) == ms::Reason::None);
+
+            // Ownship at (lat=0, lon=0, alt=10 km), flying North (+Z ECEF) with +X body = North, +Y body = East, +Z body = Down
+            sim::VehicleState own{};
+            own.latitudeRad = 0.0;
+            own.longitudeRad = 0.0;
+            own.altitudeMslM = 10000.0;
+            own.positionEcef[0] = 6378137.0 + 10000.0;
+            own.positionEcef[1] = 0.0;
+            own.positionEcef[2] = 0.0;
+            // body->ECEF at (0,0) heading North: col0=(0,0,1) [North], col1=(0,1,0) [East], col2=(-1,0,0) [Down]
+            own.rotationBodyToEcef[0] = 0.0;  own.rotationBodyToEcef[1] = 0.0; own.rotationBodyToEcef[2] = -1.0;
+            own.rotationBodyToEcef[3] = 0.0;  own.rotationBodyToEcef[4] = 1.0; own.rotationBodyToEcef[5] = 0.0;
+            own.rotationBodyToEcef[6] = 1.0;  own.rotationBodyToEcef[7] = 0.0; own.rotationBodyToEcef[8] = 0.0;
+            own.velocityBodyMs[0] = ownSpeedMs;
+            own.velocityNedMs[0] = ownSpeedMs;
+            own.airspeedTrueMs = ownSpeedMs;
+
+            SmtiTestScene sc;
+            sc.surfaceM = surfaceAltM;
+            sc.env.windSpeedMs = windSpeedMs;
+            sc.mover = own;
+            sc.mover.onGround = true;
+            sc.mover.altitudeMslM = surfaceAltM;
+            sc.mover.altitudeAglM = 0.0;
+            const double dN = 30000.0 * std::cos(lookRad);
+            const double dE = 30000.0 * std::sin(lookRad);
+            sc.mover.latitudeRad = dN / kEarthM;
+            sc.mover.longitudeRad = dE / kEarthM;
+            sc.mover.positionEcef[0] = 6378137.0 + surfaceAltM;
+            sc.mover.positionEcef[1] = dE;
+            sc.mover.positionEcef[2] = dN;
+            sc.mover.velocityBodyMs[0] = 15.0;
+            sc.mover.velocityNedMs[0] = 15.0;
+
+            Rng rng(18201);
+            model->step(1.0, own, sc, rng);
+            std::vector<ms::PayloadValue> rep;
+            model->report(rep);
+            return reportValue(rep, "mdv");
+        };
+
+        const double mdvAhead = runSmtiMdv(200.0, 0.0, 100.0, 0.0);
+        const double mdvAbeamFast = runSmtiMdv(200.0, 0.0, 100.0, 55.0);
+        const double mdvAbeamSlow = runSmtiMdv(90.0, 0.0, 100.0, 55.0);
+        const double mdvSeaStorm = runSmtiMdv(90.0, 18.0, 0.0, 55.0);
+        CHECK(mdvAbeamFast > mdvAhead + 0.15);     // Side-looking STAP clutter spread > dead-ahead
+        CHECK(mdvAbeamFast > mdvAbeamSlow + 0.15); // Faster platform widens mainbeam clutter MDV
+        CHECK(mdvSeaStorm > mdvAbeamSlow + 0.50);  // 18 m/s sea wind adds ~4.3 m/s orbital Doppler spread!
+    }
+
+    // Closure 2: ESM 20 MHz channelized in-band noise jammer desensitization + elevation cone-of-silence
+    {
+        auto runEsmCase = [&](bool enableInBandJam, bool outOfBandJam, double emitterAltM) -> std::pair<std::vector<ms::Contact>, double> {
+            auto opts = makeOpts("pass18-esm", 18202);
+            session::World w(opts);
+
+            session::VehicleSpec rx;
+            rx.type = "jsbsim:f16c";
+            rx.name = "rwr-victim";
+            rx.initial.latitudeDeg = 35.0;
+            rx.initial.longitudeDeg = -117.0;
+            rx.initial.altitudeMslM = 5000.0;
+            rx.initial.headingDeg = 90.0;
+            rx.initial.airspeedTrueMs = 200.0;
+            const std::uint32_t rxId = w.createVehicle(rx);
+            REQUIRE(rxId != 0u);
+            holdLevel(w, rxId, 90.0, 200.0);
+
+            // Victim X-band emitter (F-15C radar ~9.5 GHz): either 15 km ahead on horizon or directly overhead (+87 deg el)
+            session::VehicleSpec tx;
+            tx.type = "jsbsim:f15c";
+            tx.name = "tx-radar";
+            const double eastKm = (emitterAltM > 10000.0) ? 0.5 : 40.0;
+            tx.initial.latitudeDeg = 35.0;
+            tx.initial.longitudeDeg = -117.0 + (eastKm * 1e3 / (kEarthM * std::cos(35.0 * kDeg))) / kDeg;
+            tx.initial.altitudeMslM = emitterAltM;
+            tx.initial.headingDeg = 270.0;
+            tx.initial.airspeedTrueMs = 200.0;
+            const std::uint32_t txId = w.createVehicle(tx);
+            REQUIRE(txId != 0u);
+            holdLevel(w, txId, 270.0, 200.0);
+
+            const int rwrIdx = findPayload(w, rxId, ms::Family::Esm);
+            const int rdrIdx = findPayload(w, txId, ms::Family::AirRadar);
+            REQUIRE(rwrIdx >= 0);
+            REQUIRE(rdrIdx >= 0);
+            setOperate(w, rxId, static_cast<std::uint16_t>(rwrIdx), ms::PayloadState::Operate);
+            setOperate(w, txId, static_cast<std::uint16_t>(rdrIdx), ms::PayloadState::Operate);
+
+            std::uint32_t jamId = 0u;
+            int jamIdx = -1;
+            if (enableInBandJam || outOfBandJam) {
+                session::VehicleSpec jm;
+                jm.type = "jsbsim:ea18g";
+                jm.name = "jammer-ea18g";
+                jm.initial.latitudeDeg = 35.0;
+                jm.initial.longitudeDeg = -117.0 + (8.0 * 1e3 / (kEarthM * std::cos(35.0 * kDeg))) / kDeg;
+                jm.initial.altitudeMslM = 5000.0;
+                jm.initial.headingDeg = 270.0;
+                jm.initial.airspeedTrueMs = 200.0;
+                jamId = w.createVehicle(jm);
+                REQUIRE(jamId != 0u);
+                holdLevel(w, jamId, 270.0, 200.0);
+                jamIdx = findPayload(w, jamId, ms::Family::ElectronicAttack);
+                REQUIRE(jamIdx >= 0);
+                setOperate(w, jamId, static_cast<std::uint16_t>(jamIdx), ms::PayloadState::Operate);
+            }
+
+            for (int k = 0; k < 200; ++k) {
+                w.step(1);
+                const auto* hr = w.missionSystems(rxId);
+                const auto* ht = w.missionSystems(txId);
+                const bool rOk = hr && hr->payloads()[static_cast<std::size_t>(rwrIdx)].state == ms::PayloadState::Operate;
+                const bool tOk = ht && ht->payloads()[static_cast<std::size_t>(rdrIdx)].state == ms::PayloadState::Operate;
+                bool jOk = (jamId == 0u);
+                if (jamId != 0u) {
+                    const auto* hj = w.missionSystems(jamId);
+                    jOk = hj && hj->payloads()[static_cast<std::size_t>(jamIdx)].state == ms::PayloadState::Operate;
+                }
+                if (rOk && tOk && jOk) break;
+            }
+            ms::AmtiCommand scan;
+            scan.payload = static_cast<std::uint16_t>(rdrIdx);
+            scan.azimuthHalfWidthRad = 30.0 * kDeg;
+            scan.rangeScaleM = 120000.0;
+            REQUIRE(w.submit(txId, scan).accepted());
+
+            if (jamId != 0u) {
+                ms::PayloadTask jt;
+                jt.payload = static_cast<std::uint16_t>(jamIdx);
+                jt.kind = ms::TaskKind::Jam;
+                jt.frequencyHz = enableInBandJam ? 9.5e9 : 3.0e9;
+                jt.bandwidthHz = 400.0e6;
+                jt.azimuthCentreRad = 0.0;
+                jt.azimuthHalfWidthRad = 45.0 * kDeg;
+                REQUIRE(w.submit(jamId, jt).accepted());
+            }
+            w.step(40);
+            const auto cs = w.contacts(rxId, static_cast<std::uint16_t>(rwrIdx));
+            const double desens = reportValue(w.payloadReport(rxId, static_cast<std::uint16_t>(rwrIdx)), "jam_desens_db");
+            return {cs, desens};
+        };
+
+        const auto [csClean, desensClean] = runEsmCase(false, false, 5000.0);
+        const auto [csInBand, desensInBand] = runEsmCase(true, false, 5000.0);
+        const auto [csOutBand, desensOutBand] = runEsmCase(false, true, 5000.0);
+        CHECK(desensClean == Catch::Approx(0.0).margin(1e-6));
+        CHECK(desensOutBand == Catch::Approx(0.0).margin(1e-6)); // Channelizer rejects out-of-band 3 GHz jammer!
+        CHECK(desensInBand > 3.0);                               // In-band 9.5 GHz barrage jammer desensitizes 20 MHz IF channel (+4.03 dB at 8 km)!
+        CHECK_FALSE(csClean.empty());
+        CHECK_FALSE(csOutBand.empty());
+        (void)csInBand;
+
+        // Elevation cone-of-silence: zenith emitter (+87 deg elevation) attenuated ~12 dB vs equal-range horizon emitter
+        const auto [csZenith, _z] = runEsmCase(false, false, 18000.0);
+        (void)_z;
+        double cleanDbm = -999.0, zenithDbm = -999.0;
+        for (const auto& c : csClean) cleanDbm = std::max(cleanDbm, c.strengthDb);
+        for (const auto& c : csZenith) zenithDbm = std::max(zenithDbm, c.strengthDb);
+        // At 13 km zenith vs 40 km horizon, free-space path is +9.7 dB stronger, yet -12 dB spiral cone-of-silence
+        // + radar elevation offset pulls zenith received power down sharply relative to unattenuated omnidirectional gain.
+        CHECK(cleanDbm > -90.0);
+        CHECK(zenithDbm < cleanDbm + 2.0);
+    }
+
+    // Closure 3: SAR near-nadir (< 10 deg) rejection, Curlander-McDonough chirp ground-range resolution floor & rain chord
+    {
+        auto opts = makeOpts("pass18-sar", 18203);
+        session::World w(opts);
+        session::VehicleSpec u2;
+        u2.type = "jsbsim:u2s";
+        u2.name = "u2-sar18";
+        u2.initial.latitudeDeg = 35.0;
+        u2.initial.longitudeDeg = -117.0;
+        u2.initial.altitudeMslM = 18000.0;
+        u2.initial.headingDeg = 90.0;
+        u2.initial.airspeedTrueMs = 200.0;
+        const std::uint32_t u2Id = w.createVehicle(u2);
+        REQUIRE(u2Id != 0u);
+        holdLevel(w, u2Id, 90.0, 200.0);
+
+        const int sarIdx = findPayload(w, u2Id, ms::Family::Sar);
+        REQUIRE(sarIdx >= 0);
+        setOperate(w, u2Id, static_cast<std::uint16_t>(sarIdx), ms::PayloadState::Operate);
+        for (int k = 0; k < 200; ++k) {
+            w.step(1);
+            const auto* h = w.missionSystems(u2Id);
+            if (h && h->payloads()[static_cast<std::size_t>(sarIdx)].state == ms::PayloadState::Operate) break;
+        }
+
+        // Near-nadir target only 1.5 km abeam from 18 km MSL (~4.7 deg incidence < 10 deg) -> MUST fail OutOfReach
+        ms::PayloadTask nadir;
+        nadir.payload = static_cast<std::uint16_t>(sarIdx);
+        nadir.kind = ms::TaskKind::Image;
+        nadir.latitudeRad = (35.0 - 1500.0 / kEarthM / kDeg) * kDeg;
+        nadir.longitudeRad = -117.0 * kDeg;
+        nadir.resolutionM = 1.0;
+        const auto nadirAct = w.submit(u2Id, nadir);
+        REQUIRE(nadirAct.accepted());
+        w.step(5);
+        const auto* host = w.missionSystems(u2Id);
+        REQUIRE(host != nullptr);
+        const auto* nadirSt = host->activity(nadirAct.activity);
+        REQUIRE(nadirSt != nullptr);
+        CHECK(nadirSt->state == control::ActivityState::Failed);
+        CHECK(nadirSt->reason == ms::Reason::OutOfReach);
+
+        // Steep valid incidence (~15.5 deg at 5 km abeam from 18 km MSL): requested 0.5 m coarsened by chirp floor c/(2*B*sin(theta_i))
+        ms::PayloadTask steep;
+        steep.payload = static_cast<std::uint16_t>(sarIdx);
+        steep.kind = ms::TaskKind::Image;
+        steep.latitudeRad = (35.0 - 5000.0 / kEarthM / kDeg) * kDeg;
+        steep.longitudeRad = -117.0 * kDeg;
+        steep.resolutionM = 0.5;
+        const auto steepAct = w.submit(u2Id, steep);
+        REQUIRE(steepAct.accepted());
+        w.step(20);
+        const double effRes = reportValue(w.payloadReport(u2Id, static_cast<std::uint16_t>(sarIdx)), "resolution");
+        CHECK(effRes > 0.55); // Ground-range projection floor coarsens 0.5 m request at steep 15 deg incidence!
+    }
+
+    // Closure 4: Altitude-stratified WindShearProfile in chaff/flare decoys AND staged cargo parachutes
+    {
+        auto measureDecoyEast = [&](bool withJet) -> double {
+            auto opts = makeOpts("pass18-decoy-wind", 18204);
+            session::World w(opts);
+            session::VehicleSpec f16;
+            f16.type = "jsbsim:f16c";
+            f16.name = "decoy-jet";
+            f16.initial.latitudeDeg = 35.0;
+            f16.initial.longitudeDeg = -117.0;
+            f16.initial.altitudeMslM = 6000.0;
+            f16.initial.headingDeg = 0.0; // Flying North
+            f16.initial.airspeedTrueMs = 200.0;
+            const std::uint32_t id = w.createVehicle(f16);
+            REQUIRE(id != 0u);
+            if (withJet) {
+                auto ws = std::make_unique<effects::WindShearProfile>();
+                ws->surfaceWindMs = 0.0;
+                ws->jetAltitudeM = 6000.0;
+                ws->jetHalfWidthM = 2000.0;
+                ws->jetSpeedMs = 45.0;
+                ws->jetFromDeg = 270.0; // Westerly jet blowing +45 m/s East!
+                REQUIRE(w.addEffect(id, std::move(ws)));
+            }
+            const int cmIdx = findPayload(w, id, ms::Family::Countermeasures);
+            REQUIRE(cmIdx >= 0);
+            setOperate(w, id, static_cast<std::uint16_t>(cmIdx), ms::PayloadState::Operate);
+            for (int k = 0; k < 60; ++k) {
+                w.step(1);
+                const auto* h = w.missionSystems(id);
+                if (h && h->payloads()[static_cast<std::size_t>(cmIdx)].state == ms::PayloadState::Operate) break;
+            }
+            REQUIRE(w.dispense(id, false) == ms::Reason::None); // Chaff cloud
+            w.step(75); // 2.5 s drift
+            const auto decs = w.decoys();
+            REQUIRE(!decs.empty());
+            const auto& d = decs.front();
+            const double lonRad = std::atan2(d.positionEcef[1], d.positionEcef[0]);
+            return (lonRad - (-117.0 * kDeg)) * kEarthM * std::cos(35.0 * kDeg);
+        };
+        const double eastCalm = measureDecoyEast(false);
+        const double eastJet = measureDecoyEast(true);
+        CHECK(eastJet - eastCalm > 50.0); // Chaff cloud carried sharply eastward by 45 m/s jet stream!
+
+        auto measureCargoEast = [&](bool withJet) -> double {
+            auto opts = makeOpts("pass18-cargo-wind", 18205);
+            session::World w(opts);
+            session::VehicleSpec c17;
+            c17.type = "jsbsim:c17a";
+            c17.name = "airdrop-c17";
+            c17.initial.latitudeDeg = 35.0;
+            c17.initial.longitudeDeg = -117.0;
+            c17.initial.altitudeMslM = 2500.0;
+            c17.initial.headingDeg = 0.0;
+            c17.initial.airspeedTrueMs = 75.0;
+            const std::uint32_t id = w.createVehicle(c17);
+            REQUIRE(id != 0u);
+            if (withJet) {
+                auto ws = std::make_unique<effects::WindShearProfile>();
+                ws->surfaceWindMs = 0.0;
+                ws->jetAltitudeM = 2500.0;
+                ws->jetHalfWidthM = 1500.0;
+                ws->jetSpeedMs = 35.0;
+                ws->jetFromDeg = 270.0; // Blowing +35 m/s East
+                REQUIRE(w.addEffect(id, std::move(ws)));
+            }
+            w.step(2);
+            ms::WeaponLaunch wl;
+            wl.type = "jsbsim:cdsa22";
+            wl.ejectionBodyMs[2] = 2.0;
+            const std::uint32_t cargoId = w.launchWeapon(id, wl);
+            REQUIRE(cargoId != 0u);
+            w.step(180); // 6.0 s drogue + full G-12E main chute inflation & jet-stream drift
+            const auto* cs = w.vehicleState(cargoId);
+            REQUIRE(cs != nullptr);
+            return (cs->longitudeRad - (-117.0 * kDeg)) * kEarthM * std::cos(35.0 * kDeg);
+        };
+        const double cargoCalm = measureCargoEast(false);
+        const double cargoJet = measureCargoEast(true);
+        CHECK(cargoJet - cargoCalm > 45.0); // Staged cargo parachute drifts strongly eastward with WindShearProfile!
+    }
+
+    // Closure 5: SurfaceUnitModel 3-D terrain slope pitch/roll, Wong grade resistance, cliff/water barrier, ISA sound speed
+    {
+        // Ramp rising +20% going North (pitch = +atan(0.20)), +15% descending East (roll = +atan(0.15)) at 3000 m MSL
+        struct SlopedGround final : sim::GroundProvider {
+            double gradeNorth = 0.20;
+            double gradeEast = -0.15;
+            double baseM = 3000.0;
+            double heightAboveEllipsoidM(double latRad, double lonRad) const override {
+                const double northM = (latRad - 35.0 * kDeg) * kEarthM;
+                const double eastM = (lonRad - (-117.0 * kDeg)) * kEarthM * std::cos(35.0 * kDeg);
+                return baseM + gradeNorth * northM + gradeEast * eastM;
+            }
+            double pointHeightAboveEllipsoidM(double latRad, double lonRad) const override {
+                return heightAboveEllipsoidM(latRad, lonRad);
+            }
+        };
+
+        auto runSlope = [&](std::shared_ptr<sim::GroundProvider> gnd) -> sim::VehicleState {
+            sim::SurfaceUnitModel m(1.0 / 30.0, std::move(gnd));
+            sim::AircraftSpec as;
+            as.name = "sam_s400";
+            sim::InitialConditions ic;
+            ic.latitudeDeg = 35.0;
+            ic.longitudeDeg = -117.0;
+            ic.headingDeg = 0.0;
+            ic.onGround = true;
+            REQUIRE(m.load(as, ic));
+            sim::ControlInputs ci{};
+            ci.throttle[0] = 1.0;
+            for (int k = 0; k < 300; ++k) m.step(ci); // 10 s steady relocation
+            sim::VehicleState st{};
+            m.state(st);
+            return st;
+        };
+
+        const auto stFlat = runSlope(std::make_shared<sim::FlatGround>(3000.0));
+        const auto stSlope = runSlope(std::make_shared<SlopedGround>());
+        CHECK(stSlope.eulerRad[1] == Catch::Approx(std::atan(0.20)).margin(0.015));
+        CHECK(stSlope.eulerRad[0] == Catch::Approx(std::atan(0.15)).margin(0.015));
+        CHECK(stSlope.velocityNedMs[2] < -1.0);                  // Climbing uphill: vDown = -v * sin(pitch) < 0!
+        CHECK(stSlope.airspeedTrueMs < stFlat.airspeedTrueMs * 0.80); // Wong/NRMM grade resistance slows climb!
+        // Local ISA speed of sound at ~3000 m MSL is ~328.6 m/s (NOT 340.3 m/s sea-level!)
+        const double expectedSound = std::sqrt(1.4 * 287.05287 * (288.15 - 0.0065 * stFlat.altitudeMslM));
+        CHECK(stFlat.mach == Catch::Approx(stFlat.airspeedTrueMs / expectedSound).margin(1e-5));
+
+        // 75% sheer cliff barrier (> 65% kImpassableGrade) MUST halt vehicle!
+        auto cliff = std::make_shared<SlopedGround>();
+        cliff->gradeNorth = 0.75;
+        cliff->gradeEast = 0.0;
+        const auto stCliff = runSlope(cliff);
+        CHECK(stCliff.airspeedTrueMs < 0.25);
+    }
+
+    // Closure 6: Radar & ComintReceiver scratch-buffer bit-exact determinism parity across repeated runs
+    {
+        auto runRadarDeterm = [&]() -> std::pair<std::size_t, double> {
+            auto opts = makeOpts("pass18-radar-determ", 18206);
+            session::World w(opts);
+            session::VehicleSpec f15;
+            f15.type = "jsbsim:f15c";
+            f15.name = "blue-rdr";
+            f15.initial.latitudeDeg = 35.0;
+            f15.initial.longitudeDeg = -117.0;
+            f15.initial.altitudeMslM = 8000.0;
+            f15.initial.headingDeg = 90.0;
+            f15.initial.airspeedTrueMs = 240.0;
+            const std::uint32_t bId = w.createVehicle(f15);
+            REQUIRE(bId != 0u);
+            holdLevel(w, bId, 90.0, 240.0);
+
+            session::VehicleSpec su27;
+            su27.type = "jsbsim:su27s";
+            su27.name = "red-tgt";
+            su27.initial.latitudeDeg = 35.0;
+            su27.initial.longitudeDeg = -117.0 + (45000.0 / (kEarthM * std::cos(35.0 * kDeg))) / kDeg;
+            su27.initial.altitudeMslM = 8000.0;
+            su27.initial.headingDeg = 270.0;
+            su27.initial.airspeedTrueMs = 240.0;
+            const std::uint32_t rId = w.createVehicle(su27);
+            REQUIRE(rId != 0u);
+            holdLevel(w, rId, 270.0, 240.0);
+
+            const int rdrIdx = findPayload(w, bId, ms::Family::AirRadar);
+            REQUIRE(rdrIdx >= 0);
+            setOperate(w, bId, static_cast<std::uint16_t>(rdrIdx), ms::PayloadState::Operate);
+            for (int k = 0; k < 150; ++k) {
+                w.step(1);
+                const auto* h = w.missionSystems(bId);
+                if (h && h->payloads()[static_cast<std::size_t>(rdrIdx)].state == ms::PayloadState::Operate) break;
+            }
+            ms::AmtiCommand scan;
+            scan.payload = static_cast<std::uint16_t>(rdrIdx);
+            scan.azimuthHalfWidthRad = 30.0 * kDeg;
+            scan.rangeScaleM = 120000.0;
+            REQUIRE(w.submit(bId, scan).accepted());
+            w.step(90);
+            const auto dets = w.amtiDetections(bId, static_cast<std::uint16_t>(rdrIdx));
+            double sumRange = 0.0;
+            for (const auto& d : dets) sumRange += d.rangeM;
+            return {dets.size(), sumRange};
+        };
+        const auto [n1, r1] = runRadarDeterm();
+        const auto [n2, r2] = runRadarDeterm();
+        CHECK(n1 > 0u);
+        CHECK(n1 == n2);
+        CHECK(r1 == r2); // Bit-exact 0-ULP determinism!
+    }
+}

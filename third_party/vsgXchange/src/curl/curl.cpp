@@ -15,9 +15,18 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 #include <curl/curl.h>
 
+#include <atomic>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <thread>
+#ifdef _WIN32
+#    ifndef WIN32_LEAN_AND_MEAN
+#        define WIN32_LEAN_AND_MEAN
+#    endif
+#    include <windows.h>
+#endif
 
 using namespace vsgXchange;
 
@@ -110,10 +119,13 @@ vsg::ref_ptr<vsg::Object> curl::read(const vsg::Path& filename, vsg::ref_ptr<con
                 local_options->extensionHint = vsg::lowerCaseFileExtension(filename);
 
                 std::ifstream fin(fileCachePath, std::ios::in | std::ios::binary);
-                auto object = vsg::read(fin, local_options); // do we need to remove any http URL?
-                if (object)
+                if (fin.is_open() && fin.good())
                 {
-                    return object;
+                    auto object = vsg::read(fin, local_options); // do we need to remove any http URL?
+                    if (object)
+                    {
+                        return object;
+                    }
                 }
             }
         }
@@ -196,14 +208,19 @@ size_t StreamCallback(void* ptr, size_t size, size_t nmemb, void* user_data)
 vsg::ref_ptr<vsg::Object> curl::Implementation::read(const vsg::Path& filename, vsg::ref_ptr<const vsg::Options> options) const
 {
     auto _curl = curl_easy_init();
+    if (!_curl) return {};
 
     curl_easy_setopt(_curl, CURLOPT_USERAGENT, "libcurl-agent/1.0"); // make user controllable?
     curl_easy_setopt(_curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(_curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(_curl, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(_curl, CURLOPT_TIMEOUT, 25L);
     curl_easy_setopt(_curl, CURLOPT_WRITEFUNCTION, StreamCallback);
 
     std::stringstream sstr;
+    const std::string urlStr = filename.string();
 
-    curl_easy_setopt(_curl, CURLOPT_URL, filename.string().c_str());
+    curl_easy_setopt(_curl, CURLOPT_URL, urlStr.c_str());
     curl_easy_setopt(_curl, CURLOPT_WRITEDATA, (void*)&sstr);
 
 #if CURL_AT_LEAST_VERSION(7, 21, 6)
@@ -246,15 +263,53 @@ vsg::ref_ptr<vsg::Object> curl::Implementation::read(const vsg::Path& filename, 
                 auto fileCachePath = getFileCachePath(options->fileCache, filename);
                 if (fileCachePath)
                 {
-                    vsg::makeDirectory(vsg::filePath(fileCachePath));
+                    std::error_code ec;
+                    const std::filesystem::path dstPath(fileCachePath.c_str());
+                    if (dstPath.has_parent_path())
+                    {
+                        std::filesystem::create_directories(dstPath.parent_path(), ec);
+                    }
+
+                    // Atomic write-then-rename so concurrent DatabasePager read threads and
+                    // TerrainTiles loaders never observe a truncated or partially-written tile.
+                    static std::atomic<uint64_t> s_tmpSeq{0};
+                    const auto seq = s_tmpSeq.fetch_add(1, std::memory_order_relaxed);
+                    const auto tidHash = std::hash<std::thread::id>{}(std::this_thread::get_id());
+                    const std::filesystem::path tmpPath =
+                        dstPath.parent_path() /
+                        (dstPath.filename().string() + "." + std::to_string(tidHash) + "." + std::to_string(seq) + ".tmp");
 
                     // reset the stringstream iterator to the beginning so we can copy it to the file cache file.
                     sstr.clear(std::stringstream::goodbit);
                     sstr.seekg(0);
 
-                    std::ofstream fout(fileCachePath, std::ios::out | std::ios::binary);
+                    bool wroteOk = false;
+                    {
+                        std::ofstream fout(tmpPath, std::ios::out | std::ios::binary | std::ios::trunc);
+                        if (fout.is_open())
+                        {
+                            fout << sstr.rdbuf();
+                            fout.flush();
+                            wroteOk = fout.good();
+                        }
+                    }
 
-                    fout << sstr.rdbuf();
+                    if (wroteOk)
+                    {
+#ifdef _WIN32
+                        if (!::MoveFileExW(tmpPath.c_str(), dstPath.c_str(), MOVEFILE_REPLACE_EXISTING))
+                        {
+                            std::filesystem::remove(tmpPath, ec);
+                        }
+#else
+                        std::filesystem::rename(tmpPath, dstPath, ec);
+                        if (ec) std::filesystem::remove(tmpPath, ec);
+#endif
+                    }
+                    else
+                    {
+                        std::filesystem::remove(tmpPath, ec);
+                    }
                 }
             }
         }

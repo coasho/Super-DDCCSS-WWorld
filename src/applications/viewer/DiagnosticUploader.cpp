@@ -447,7 +447,7 @@ void DiagnosticUploader::setAutoUploadEnabled(bool enabled) {
 }
 
 void DiagnosticUploader::checkPreviousCrashAsync() {
-    std::filesystem::path newestDump;
+    std::filesystem::path newestCrash;
     std::filesystem::file_time_type newestTime{};
     bool autoEn = false;
     {
@@ -455,23 +455,35 @@ void DiagnosticUploader::checkPreviousCrashAsync() {
         autoEn = status_.autoUploadEnabled;
         std::error_code ec;
         if (std::filesystem::is_directory(cfg_.crashDir, ec)) {
-            for (const auto& entry : std::filesystem::directory_iterator(cfg_.crashDir, ec)) {
-                if (!entry.is_regular_file(ec) || entry.path().extension() != ".dmp") continue;
-                const auto marker = std::filesystem::path(entry.path().string() + ".uploaded");
-                if (std::filesystem::exists(marker, ec)) continue;
-                const auto mt = entry.last_write_time(ec);
-                if (newestDump.empty() || mt > newestTime) {
-                    newestDump = entry.path();
+            auto consider = [&](const std::filesystem::path& p, std::filesystem::file_time_type mt) {
+                const auto marker = std::filesystem::path(p.string() + ".uploaded");
+                if (std::filesystem::exists(marker, ec)) return;
+                if (newestCrash.empty() || mt > newestTime) {
+                    newestCrash = p;
                     newestTime = mt;
+                }
+            };
+            // Prefer .dmp entries (which carry companion .crash.txt), and also detect standalone .crash.txt.
+            for (const auto& entry : std::filesystem::directory_iterator(cfg_.crashDir, ec)) {
+                if (!entry.is_regular_file(ec)) continue;
+                const std::string fname = entry.path().filename().string();
+                if (entry.path().extension() == ".dmp") {
+                    consider(entry.path(), entry.last_write_time(ec));
+                } else if (fname.size() > 10u && fname.compare(fname.size() - 10u, 10u, ".crash.txt") == 0) {
+                    // Skip if a sibling .dmp exists and will be picked up (or was already uploaded).
+                    auto siblingDmp = entry.path().parent_path() / (fname.substr(0, fname.size() - 10u) + ".dmp");
+                    if (!std::filesystem::exists(siblingDmp, ec)) {
+                        consider(entry.path(), entry.last_write_time(ec));
+                    }
                 }
             }
         }
-        status_.pendingCrashDumpFound = !newestDump.empty();
+        status_.pendingCrashDumpFound = !newestCrash.empty();
     }
 
-    if (!newestDump.empty() && autoEn) {
-        LOG_INFO("diag") << "un-uploaded crash dump detected: " << newestDump.string();
-        uploadBundleAsync("auto_crash", "检测到上次异常崩溃转储，自动上传诊断包", newestDump);
+    if (!newestCrash.empty() && autoEn) {
+        LOG_INFO("diag") << "un-uploaded crash dump detected: " << newestCrash.string();
+        uploadBundleAsync("auto_crash", "检测到上次异常崩溃转储，自动上传诊断包", newestCrash);
     }
 }
 
@@ -744,15 +756,51 @@ void DiagnosticUploader::uploadWorker(std::string trigger, std::string userNote,
     if (std::filesystem::is_regular_file(lastUpdLog, ec)) {
         entries.emplace_back("last_update.log", readTailOfFile(lastUpdLog, 64u * 1024u));
     }
-    if (!crashDumpPath.empty() && std::filesystem::is_regular_file(crashDumpPath, ec)) {
+    std::filesystem::path crashReportPath;
+    if (!crashDumpPath.empty()) {
+        const std::string fname = crashDumpPath.filename().string();
+        if (fname.size() > 10u && fname.compare(fname.size() - 10u, 10u, ".crash.txt") == 0) {
+            crashReportPath = crashDumpPath;
+        } else if (crashDumpPath.extension() == ".dmp") {
+            crashReportPath = crashDumpPath.parent_path() / (crashDumpPath.stem().string() + ".crash.txt");
+        }
+    } else if (!cfgCopy.crashDir.empty() && std::filesystem::is_directory(cfgCopy.crashDir, ec)) {
+        // On manual diagnostic uploads, also attach the most recent native crash text report if present.
+        std::filesystem::file_time_type newestReportTime{};
+        for (const auto& entry : std::filesystem::directory_iterator(cfgCopy.crashDir, ec)) {
+            if (!entry.is_regular_file(ec)) continue;
+            const std::string fname = entry.path().filename().string();
+            if (fname.size() > 10u && fname.compare(fname.size() - 10u, 10u, ".crash.txt") == 0) {
+                const auto mt = entry.last_write_time(ec);
+                if (crashReportPath.empty() || mt > newestReportTime) {
+                    crashReportPath = entry.path();
+                    newestReportTime = mt;
+                }
+            }
+        }
+    }
+    if (!crashReportPath.empty() && std::filesystem::is_regular_file(crashReportPath, ec)) {
+        const std::string rep = readTailOfFile(crashReportPath, 1024u * 1024u);
+        if (!rep.empty()) {
+            entries.emplace_back("crash/" + crashReportPath.filename().string(), rep);
+        }
+    }
+    if (!crashDumpPath.empty() && crashDumpPath.extension() == ".dmp" &&
+        std::filesystem::is_regular_file(crashDumpPath, ec)) {
         const auto dmpSize = std::filesystem::file_size(crashDumpPath, ec);
-        if (!ec && dmpSize > 0 && dmpSize <= 8u * 1024u * 1024u) {
+        constexpr std::uintmax_t kMaxCrashDumpAttachBytes = 12u * 1024u * 1024u;
+        if (!ec && dmpSize > 0 && dmpSize <= kMaxCrashDumpAttachBytes) {
             std::ifstream df(crashDumpPath, std::ios::binary);
             if (df) {
                 std::string bytes(static_cast<std::size_t>(dmpSize), '\0');
                 df.read(bytes.data(), static_cast<std::streamsize>(dmpSize));
                 entries.emplace_back("crash/" + crashDumpPath.filename().string(), std::move(bytes));
             }
+        } else if (!ec && dmpSize > kMaxCrashDumpAttachBytes) {
+            std::ostringstream note;
+            note << "minidump omitted due to upload size cap: file=" << crashDumpPath.filename().string()
+                 << " bytes=" << dmpSize << " limit=" << kMaxCrashDumpAttachBytes << "\n";
+            entries.emplace_back("crash/minidump_omitted.txt", note.str());
         }
     }
 
@@ -824,6 +872,11 @@ void DiagnosticUploader::uploadWorker(std::string trigger, std::string userNote,
         if (!crashDumpPath.empty()) {
             std::ofstream mark(crashDumpPath.string() + ".uploaded", std::ios::binary | std::ios::trunc);
             if (mark) mark << bundleId << "\n";
+            if (!crashReportPath.empty() && crashReportPath != crashDumpPath &&
+                std::filesystem::is_regular_file(crashReportPath, ec)) {
+                std::ofstream rmark(crashReportPath.string() + ".uploaded", std::ios::binary | std::ios::trunc);
+                if (rmark) rmark << bundleId << "\n";
+            }
         }
     }
 

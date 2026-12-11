@@ -638,7 +638,8 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
          std::fabs(std::remainder(az - search_.azimuthCentreRad, 2.0 * kPi)) <= search_.azimuthHalfWidthRad)
             ? spec_.sectorStareBoostDb
             : 0.0;
-    std::vector<Detection> found;
+    auto& found = dwellFoundBuf_;
+    found.clear();
     // a measurement's errors, as its SNR (linear) gives them (range resolution, monopulse beam splitting, Doppler
     // resolution), none below its card's floors (SIM-M01): the same draws scaled, so the floors change no detection
     auto measured = [&](Detection& det, double s, double dwellTime) {
@@ -720,7 +721,8 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
     // Coherent DRFM false targets / RGPO / VGPO repeater echoes (evaluated through the same
     // pulse-Doppler notch, sidelobe clutter, detection probability, and measurement noise).
     {
-        std::vector<FalseEcho> drfm;
+        auto& drfm = dwellDrfmBuf_;
+        drfm.clear();
         scene.deceptionEchoes(spec_.frequencyHz, rxBwHz, spec_.averagePowerW, dwellS_,
                               spec_.noiseFigureDb, spec_.systemLossDb, spec_.classCalibrationDb,
                               az, el, pattern_, spec_.azimuthFaces, spec_.aperture.electronic,
@@ -782,7 +784,9 @@ void Radar::finish(double time, double az, double el, const sim::VehicleState& o
         std::uint32_t ids[512];const sim::VehicleState* targets[512];
         const auto count=scene.targets(ids,targets,512);
         const double up[3]={std::cos(own.latitudeRad)*std::cos(own.longitudeRad),std::cos(own.latitudeRad)*std::sin(own.longitudeRad),std::sin(own.latitudeRad)};
-        std::vector<Detection> corrected;corrected.reserve(found.size());
+        auto& corrected = finishCorrectedBuf_;
+        corrected.clear();
+        corrected.reserve(found.size());
         for(auto det:found) {
             const double extent=det.truth?scene.targetExtentRmsM(det.truth):0;
             const auto bias=errors_.bias(det.azimuthRad,det.elevationRad,det.rangeM,extent);
@@ -862,7 +866,7 @@ void Radar::finish(double time, double az, double el, const sim::VehicleState& o
             det.sigma[0]=std::sqrt(det.sigma[0]*det.sigma[0]+variance);det.sigma[1]=std::sqrt(det.sigma[1]*det.sigma[1]+variance);
             if(valid&&std::isfinite(det.azimuthRad)&&std::isfinite(det.elevationRad)&&std::isfinite(variance))corrected.push_back(det);
         }
-        found=std::move(corrected);
+        found.swap(corrected);
     }
     for (Detection& det : found) {
         det.serial = detectionCount_++;
@@ -910,7 +914,8 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
             : 0.0;
     // the targets as the dwell's samples carry them: their SNR the radar equation's (as the detection level's, without
     // its clutter penalties: the signal level's clutter is its own), their monopulse ratios from their offset
-    std::vector<signal::Echo> echoes;
+    auto& echoes = signalEchoBuf_;
+    echoes.clear();
     const double maxOffRad = 3.0 * std::max(bwAz, bwEl);
     const double cosMaxOff = maxOffRad < kPi ? std::cos(maxOffRad) : -2.0;
     const double invLambda2_4Pi = (4.0 * kPi) / (lambda * lambda);
@@ -964,7 +969,8 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
     }
     // Coherent DRFM deception echoes into signal-level range-Doppler CFAR processing.
     {
-        std::vector<FalseEcho> drfm;
+        auto& drfm = dwellDrfmBuf_;
+        drfm.clear();
         scene.deceptionEchoes(spec_.frequencyHz, rxBwHz, spec_.averagePowerW, dwellS_,
                               spec_.noiseFigureDb, spec_.systemLossDb, spec_.classCalibrationDb,
                               az, el, pattern_, spec_.azimuthFaces, spec_.aperture.electronic,
@@ -1035,7 +1041,8 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
     const auto hits = signal::dwell(waveform_, echoes, set, signalStream_, &signalStats_, &clutter_, &snapshot_);
     snapshotTimeS_ = time;
     // the processor's detections, measured as it measured them
-    std::vector<Detection> found;
+    auto& found = dwellFoundBuf_;
+    found.clear();
     found.reserve(hits.size());
     while(!unfoldLooks_.empty()&&time-unfoldLooks_.front().timeS>spec_.trackMemoryS)unfoldLooks_.pop_front();
     std::vector<UnfoldCandidate> thisLook;

@@ -2140,58 +2140,6 @@ void World::stepGunProjectiles(double dt) {
 
     // Resolve optional active WindShearProfile attached to a shooter so high-altitude cannon
     // projectiles experience the exact same Ekman boundary layer + Gaussian jet stream wind field.
-    auto findWindShear = [&](std::uint32_t shooterId) noexcept -> const effects::WindShearProfile* {
-        for (const auto& entry : entries_) {
-            if (!entry || entry->info.id != shooterId) continue;
-            for (const auto& fx : entry->effects) {
-                if (!fx || !fx->enabled) continue;
-                if (const auto* ws = dynamic_cast<const effects::WindShearProfile*>(fx.get())) {
-                    return ws;
-                }
-            }
-            break;
-        }
-        return nullptr;
-    };
-
-    auto sampleWindNed = [&](const effects::WindShearProfile* ws, double lat, double lon, double altM,
-                             double& wNorthOut, double& wEastOut) noexcept {
-        if (!ws) {
-            wNorthOut = envWindNorthMs;
-            wEastOut = envWindEastMs;
-            return;
-        }
-        const double groundH = ground_ ? ground_->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
-        const double altMsl = std::max(0.0, altM);
-        const double altAgl = std::max(0.0, altM - (std::isfinite(groundH) ? groundH : 0.0));
-        double wNorth = 0.0, wEast = 0.0;
-        if (ws->surfaceWindMs > 0.0) {
-            const double z0 = std::clamp(ws->surfaceRoughnessM, 1e-4, 2.0);
-            const double zEff = std::clamp(altAgl, std::max(1.0, z0 * 2.0), 1000.0);
-            const double logScale = std::log(zEff / z0) / std::max(std::log(10.0 / z0), 0.2);
-            const double speed = ws->surfaceWindMs * std::clamp(logScale, 0.25, 2.2);
-            const double hemiSign = (lat < 0.0) ? -1.0 : 1.0;
-            const double ekmanFrac = std::clamp(altAgl / 1000.0, 0.0, 1.0);
-            const double fromRad = (ws->surfaceFromDeg + hemiSign * ws->ekmanVeerDeg * ekmanFrac) * units::kDegreesToRadians;
-            wNorth += -speed * std::cos(fromRad);
-            wEast += -speed * std::sin(fromRad);
-        } else {
-            wNorth += envWindNorthMs;
-            wEast += envWindEastMs;
-        }
-        if (ws->jetSpeedMs > 0.0 && ws->jetHalfWidthM > 10.0) {
-            const double dz = (altMsl - ws->jetAltitudeM) / ws->jetHalfWidthM;
-            const double jetFrac = std::exp(-0.5 * dz * dz);
-            const double aglMask = std::clamp(altAgl / 500.0, 0.0, 1.0);
-            const double speed = ws->jetSpeedMs * jetFrac * aglMask;
-            const double fromRad = ws->jetFromDeg * units::kDegreesToRadians;
-            wNorth += -speed * std::cos(fromRad);
-            wEast += -speed * std::sin(fromRad);
-        }
-        wNorthOut = wNorth;
-        wEastOut = wEast;
-    };
-
     auto advanceOne = [&](GunProjectile& proj, double stepDt) -> bool {
         if (proj.ageS >= proj.maxAgeS) return false;
         double lat = 0.0, lon = 0.0, altM = 0.0, up[3] = {0.0, 0.0, 1.0};
@@ -2199,7 +2147,9 @@ void World::stepGunProjectiles(double dt) {
 
         // Local NED -> ECEF wind velocity at projectile position (including WindShearProfile if active).
         double windNorthMs = envWindNorthMs, windEastMs = envWindEastMs;
-        sampleWindNed(findWindShear(proj.shooter), lat, lon, altM, windNorthMs, windEastMs);
+        if (const auto* ws = findWindShearProfile(proj.shooter)) {
+            sampleLocalWindNed(ws, lat, lon, altM, windNorthMs, windEastMs);
+        }
         const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
         const double windEcef[3] = {
             -sl * co * windNorthMs - so * windEastMs,
@@ -2576,5 +2526,60 @@ void World::stepGunProjectiles(double dt) {
     }
 }
 
+const effects::WindShearProfile* World::findWindShearProfile(std::uint32_t vehicleId) const noexcept {
+    if (vehicleId == 0u) return nullptr;
+    for (const auto& entry : entries_) {
+        if (!entry || entry->info.id != vehicleId) continue;
+        for (const auto& fx : entry->effects) {
+            if (!fx || !fx->enabled) continue;
+            if (const auto* ws = dynamic_cast<const effects::WindShearProfile*>(fx.get())) {
+                return ws;
+            }
+        }
+        break;
+    }
+    return nullptr;
+}
+
+void World::sampleLocalWindNed(const effects::WindShearProfile* ws, double latRad, double lonRad,
+                               double altMslM, double& wNorthOut, double& wEastOut) const noexcept {
+    const double envWindFromRad = units::degreesToRadians(environment_.windDirectionDeg);
+    const double envWindNorthMs = -environment_.windSpeedMs * std::cos(envWindFromRad);
+    const double envWindEastMs = -environment_.windSpeedMs * std::sin(envWindFromRad);
+    if (!ws) {
+        wNorthOut = envWindNorthMs;
+        wEastOut = envWindEastMs;
+        return;
+    }
+    const double groundH = ground_ ? ground_->pointHeightAboveEllipsoidM(latRad, lonRad) : 0.0;
+    const double altMsl = std::max(0.0, altMslM);
+    const double altAgl = std::max(0.0, altMslM - (std::isfinite(groundH) ? groundH : 0.0));
+    double wNorth = 0.0, wEast = 0.0;
+    if (ws->surfaceWindMs > 0.0) {
+        const double z0 = std::clamp(ws->surfaceRoughnessM, 1e-4, 2.0);
+        const double zEff = std::clamp(altAgl, std::max(1.0, z0 * 2.0), 1000.0);
+        const double logScale = std::log(zEff / z0) / std::max(std::log(10.0 / z0), 0.2);
+        const double speed = ws->surfaceWindMs * std::clamp(logScale, 0.25, 2.2);
+        const double hemiSign = (latRad < 0.0) ? -1.0 : 1.0;
+        const double ekmanFrac = std::clamp(altAgl / 1000.0, 0.0, 1.0);
+        const double fromRad = (ws->surfaceFromDeg + hemiSign * ws->ekmanVeerDeg * ekmanFrac) * units::kDegreesToRadians;
+        wNorth += -speed * std::cos(fromRad);
+        wEast += -speed * std::sin(fromRad);
+    } else {
+        wNorth += envWindNorthMs;
+        wEast += envWindEastMs;
+    }
+    if (ws->jetSpeedMs > 0.0 && ws->jetHalfWidthM > 10.0) {
+        const double dz = (altMsl - ws->jetAltitudeM) / ws->jetHalfWidthM;
+        const double jetFrac = std::exp(-0.5 * dz * dz);
+        const double aglMask = std::clamp(altAgl / 500.0, 0.0, 1.0);
+        const double speed = ws->jetSpeedMs * jetFrac * aglMask;
+        const double fromRad = ws->jetFromDeg * units::kDegreesToRadians;
+        wNorth += -speed * std::cos(fromRad);
+        wEast += -speed * std::sin(fromRad);
+    }
+    wNorthOut = wNorth;
+    wEastOut = wEast;
+}
 
 } // namespace fsim::session

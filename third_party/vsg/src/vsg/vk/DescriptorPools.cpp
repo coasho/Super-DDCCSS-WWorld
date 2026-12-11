@@ -72,6 +72,8 @@ void DescriptorPools::getDescriptorPoolSizesToUse(uint32_t& maxSets, DescriptorP
 
 void DescriptorPools::reserve(const ResourceRequirements& requirements)
 {
+    std::scoped_lock<std::recursive_mutex> lock(_mutex);
+
     auto maxSets = requirements.computeNumDescriptorSets();
     auto descriptorPoolSizes = requirements.computeDescriptorPoolSizes();
 
@@ -137,6 +139,8 @@ void DescriptorPools::reserve(const ResourceRequirements& requirements)
 
 ref_ptr<DescriptorSet::Implementation> DescriptorPools::allocateDescriptorSet(DescriptorSetLayout* descriptorSetLayout)
 {
+    std::scoped_lock<std::recursive_mutex> lock(_mutex);
+
     for (auto itr = descriptorPools.rbegin(); itr != descriptorPools.rend(); ++itr)
     {
         auto dsi = (*itr)->allocateDescriptorSet(descriptorSetLayout);
@@ -158,6 +162,8 @@ ref_ptr<DescriptorSet::Implementation> DescriptorPools::allocateDescriptorSet(De
 
 void DescriptorPools::report(std::ostream& out, indentation indent) const
 {
+    std::scoped_lock<std::recursive_mutex> lock(_mutex);
+
     auto print = [&out, &indent](const std::string_view& name, uint32_t numSets, const DescriptorPoolSizes& descriptorPoolSizes) {
         out << indent << name << " {" << std::endl;
         indent += 4;
@@ -213,6 +219,8 @@ void DescriptorPools::report(std::ostream& out, indentation indent) const
 
 bool DescriptorPools::available(uint32_t& numSets, DescriptorPoolSizes& availableDescriptorPoolSizes) const
 {
+    std::scoped_lock<std::recursive_mutex> lock(_mutex);
+
     bool result = false;
     for (auto& dp : descriptorPools)
     {
@@ -223,6 +231,8 @@ bool DescriptorPools::available(uint32_t& numSets, DescriptorPoolSizes& availabl
 
 bool DescriptorPools::used(uint32_t& numSets, DescriptorPoolSizes& descriptorPoolSizes) const
 {
+    std::scoped_lock<std::recursive_mutex> lock(_mutex);
+
     bool result = false;
     for (auto& dp : descriptorPools)
     {
@@ -233,6 +243,8 @@ bool DescriptorPools::used(uint32_t& numSets, DescriptorPoolSizes& descriptorPoo
 
 bool DescriptorPools::allocated(uint32_t& numSets, DescriptorPoolSizes& descriptorPoolSizes) const
 {
+    std::scoped_lock<std::recursive_mutex> lock(_mutex);
+
     if (descriptorPools.empty()) return false;
 
     for (const auto& dp : descriptorPools)

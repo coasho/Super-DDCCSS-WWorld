@@ -30,7 +30,7 @@ DeviceMemoryList vsg::getActiveDeviceMemoryList(VkMemoryPropertyFlagBits propert
     for (auto& dm : s_DeviceMemoryList)
     {
         auto dm_ref_ptr = dm.ref_ptr();
-        if ((dm_ref_ptr->getMemoryPropertyFlags() & propertyFlags) != 0)
+        if (dm_ref_ptr && (dm_ref_ptr->getMemoryPropertyFlags() & propertyFlags) != 0)
         {
             dml.push_back(dm_ref_ptr);
         }

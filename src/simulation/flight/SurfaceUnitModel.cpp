@@ -153,6 +153,32 @@ double SurfaceUnitModel::sampleSurfaceHeightM(double latRad, double lonRad) cons
     return std::isfinite(h) ? h : 0.0;
 }
 
+void SurfaceUnitModel::computeTerrainSlope(double latRad, double lonRad, double headingRad,
+                                           double& pitchRadOut, double& rollRadOut) const noexcept {
+    pitchRadOut = 0.0;
+    rollRadOut = 0.0;
+    if (!ground_) return;
+    const double halfL = std::max(0.5 * spec_.lengthM, 1.0);
+    const double halfB = std::max(0.5 * spec_.beamM, 1.0);
+    const double ch = std::cos(headingRad);
+    const double sh = std::sin(headingRad);
+    double fLat = latRad, fLon = lonRad, aLat = latRad, aLon = lonRad;
+    double rLat = latRad, rLon = lonRad, lLat = latRad, lLon = lonRad;
+    geo::offsetLatLon(latRad, lonRad, halfL * ch, halfL * sh, fLat, fLon);
+    geo::offsetLatLon(latRad, lonRad, -halfL * ch, -halfL * sh, aLat, aLon);
+    // Starboard (+right) is (-sin(hdg), +cos(hdg)) in (North, East); port (+left) is opposite.
+    geo::offsetLatLon(latRad, lonRad, -halfB * sh, halfB * ch, rLat, rLon);
+    geo::offsetLatLon(latRad, lonRad, halfB * sh, -halfB * ch, lLat, lLon);
+    const double hFwd = sampleSurfaceHeightM(fLat, fLon);
+    const double hAft = sampleSurfaceHeightM(aLat, aLon);
+    const double hRight = sampleSurfaceHeightM(rLat, rLon);
+    const double hLeft = sampleSurfaceHeightM(lLat, lLon);
+    // Positive pitch = nose up (hFwd > hAft); positive roll = starboard down (hLeft > hRight).
+    constexpr double kMaxChassisTiltRad = 35.0 * units::kDegreesToRadians;
+    pitchRadOut = std::clamp(std::atan2(hFwd - hAft, 2.0 * halfL), -kMaxChassisTiltRad, kMaxChassisTiltRad);
+    rollRadOut = std::clamp(std::atan2(hLeft - hRight, 2.0 * halfB), -kMaxChassisTiltRad, kMaxChassisTiltRad);
+}
+
 bool SurfaceUnitModel::load(const AircraftSpec& aircraft, const InitialConditions& ic) {
     if (!SurfaceUnitSpec::lookup(aircraft.name, spec_)) {
         LOG_ERROR("sim") << "SurfaceUnitModel: unknown surface unit '" << aircraft.name << "'";
@@ -189,6 +215,7 @@ bool SurfaceUnitModel::reset(const InitialConditions& ic) {
     cmdSpeedMs_ = speedMs_;
     const double baseH = sampleSurfaceHeightM(latRad_, lonRad_);
     altMslM_ = baseH + spec_.cgAboveSurfaceM;
+    computeTerrainSlope(latRad_, lonRad_, headingRad_, pitchRad_, rollRad_);
 
     rebuildState();
     return true;
@@ -248,8 +275,19 @@ void SurfaceUnitModel::step(const ControlInputs& inputs) {
     if (!loaded_) return;
     simTime_ += dt_;
 
+    // Sample local terrain pitch/roll and enforce Wong (Theory of Ground Vehicles) / NRMM
+    // grade-resistance tractive mobility limits (~58% / 30 deg max gradeability for heavy 8x8 SAM launchers).
+    double terrainPitchRad = 0.0, terrainRollRad = 0.0;
+    computeTerrainSlope(latRad_, lonRad_, headingRad_, terrainPitchRad, terrainRollRad);
+    constexpr double kMaxClimbGrade = 0.58; // ~30 deg hard-ground max gradeability (MAZ-543 / M983 HEMTT)
+    constexpr double kImpassableGrade = 0.65; // ~33 deg cliff barrier
+    const double tanPitch = std::tan(terrainPitchRad);
+    const double gradeScale = (tanPitch > 0.0) ? std::clamp(1.0 - tanPitch / kMaxClimbGrade, 0.0, 1.0) : 1.0;
+
     const bool engineDead = engineSeized_ || damage_.destroyed || !(fuelKg_ > 0.0);
-    const double maxEffSpeed = engineDead ? 0.0 : spec_.maxSpeedMs * std::clamp(0.25 + 0.75 * damage_.hullIntegrity, 0.0, 1.0);
+    const double maxEffSpeed = engineDead
+                                   ? 0.0
+                                   : spec_.maxSpeedMs * std::clamp(0.25 + 0.75 * damage_.hullIntegrity, 0.0, 1.0) * gradeScale;
     if (inputs.throttle[0] > 0.01 && !engineDead) {
         cmdSpeedMs_ = std::clamp(inputs.throttle[0], 0.0, 1.0) * maxEffSpeed;
     } else if (engineDead) {
@@ -270,19 +308,34 @@ void SurfaceUnitModel::step(const ControlInputs& inputs) {
     headingRad_ = geo::wrapTwoPi(headingRad_ + yawRateRadS_ * dt_);
 
     if (speedMs_ > 1e-5) {
-        const double dNorth = speedMs_ * std::cos(headingRad_) * dt_;
-        const double dEast = speedMs_ * std::sin(headingRad_) * dt_;
-        geo::offsetLatLon(latRad_, lonRad_, dNorth, dEast, latRad_, lonRad_);
+        const double curGndH = sampleSurfaceHeightM(latRad_, lonRad_);
+        const double horizStep = speedMs_ * std::cos(terrainPitchRad) * dt_;
+        const double dNorth = horizStep * std::cos(headingRad_);
+        const double dEast = horizStep * std::sin(headingRad_);
+        double nextLat = latRad_, nextLon = lonRad_;
+        geo::offsetLatLon(latRad_, lonRad_, dNorth, dEast, nextLat, nextLon);
+        const double nextGndH = sampleSurfaceHeightM(nextLat, nextLon);
+        const double stepGrade = (horizStep > 1e-6) ? ((nextGndH - curGndH) / horizStep) : 0.0;
+        const bool blockedByCliff = (std::fabs(stepGrade) > kImpassableGrade || std::fabs(tanPitch) > kImpassableGrade);
+        const bool blockedByWater = (curGndH >= -0.05 && nextGndH < -0.5);
+        if (blockedByCliff || blockedByWater) {
+            speedMs_ = 0.0;
+            cmdSpeedMs_ = 0.0;
+        } else {
+            latRad_ = nextLat;
+            lonRad_ = nextLon;
+        }
     }
 
     const double flow = energy().fuelFlowKgS;
     fuelKg_ = std::max(0.0, fuelKg_ - flow * dt_);
 
-    // Ground SAM battery sits strictly on WGS-84 terrain surface from GroundProvider.
+    // Ground SAM battery sits strictly on WGS-84 terrain surface from GroundProvider with true slope attitude.
     const double gndH = sampleSurfaceHeightM(latRad_, lonRad_);
     altMslM_ = gndH + spec_.cgAboveSurfaceM;
-    rollRad_ = damage_.destroyed ? (0.14 * tiltSign_) : 0.0;
-    pitchRad_ = damage_.destroyed ? -0.08 : 0.0;
+    computeTerrainSlope(latRad_, lonRad_, headingRad_, terrainPitchRad, terrainRollRad);
+    rollRad_ = terrainRollRad + (damage_.destroyed ? (0.14 * tiltSign_) : 0.0);
+    pitchRad_ = terrainPitchRad + (damage_.destroyed ? -0.08 : 0.0);
 
     rebuildState();
 }
@@ -303,11 +356,14 @@ void SurfaceUnitModel::rebuildState() noexcept {
     bodyToEcefAndQuatFromEuler(latRad_, lonRad_, rollRad_, pitchRad_, headingRad_,
                                s.rotationBodyToEcef, s.attitudeEcefToBody);
 
-    const double vN = speedMs_ * std::cos(headingRad_);
-    const double vE = speedMs_ * std::sin(headingRad_);
+    const double cp = std::cos(pitchRad_);
+    const double sp = std::sin(pitchRad_);
+    const double vN = speedMs_ * cp * std::cos(headingRad_);
+    const double vE = speedMs_ * cp * std::sin(headingRad_);
+    const double vD = -speedMs_ * sp;
     s.velocityNedMs[0] = vN;
     s.velocityNedMs[1] = vE;
-    s.velocityNedMs[2] = 0.0;
+    s.velocityNedMs[2] = vD;
     s.velocityBodyMs[0] = speedMs_;
     s.velocityBodyMs[1] = 0.0;
     s.velocityBodyMs[2] = 0.0;
@@ -316,7 +372,9 @@ void SurfaceUnitModel::rebuildState() noexcept {
     s.angularRateBodyRadS[2] = yawRateRadS_;
     s.airspeedTrueMs = speedMs_;
     s.airspeedCalibratedMs = speedMs_;
-    s.mach = speedMs_ / 340.29;
+    const double tempK = 288.15 - 0.0065 * std::clamp(altMslM_, 0.0, 11000.0);
+    const double soundMs = std::sqrt(1.4 * 287.05287 * tempK);
+    s.mach = speedMs_ / soundMs;
     s.loadFactor = 1.0;
     s.onGround = true;
     s.crashed = damage_.destroyed;

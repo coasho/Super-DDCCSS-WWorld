@@ -1,5 +1,6 @@
 #include "simulation/mission_systems/esm/ComintReceiver.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -84,6 +85,14 @@ private:
             return;
         }
         const auto& emissions = scene.emissions();
+        // Pre-filter live datalink emissions once per step so non-datalink radars/jammers/seekers
+        // are never scanned inside the per-contact COMINT classification loop.
+        datalinkEmitScratch_.clear();
+        for (const Emission& e : emissions) {
+            if (e.mode == EmitterMode::Datalink && std::isfinite(e.frequencyHz)) {
+                datalinkEmitScratch_.push_back(&e);
+            }
+        }
         double bestStrength = -std::numeric_limits<double>::infinity();
         for (const Contact& c : heldScratch_) {
             if (c.mode != EmitterMode::Datalink) continue;
@@ -91,19 +100,19 @@ private:
             if (!std::isfinite(c.frequencyHz) || c.frequencyHz < bandMinHz_ || c.frequencyHz > bandMaxHz_) continue;
 
             // Resolve observed waveform bandwidth and power from matching live datalink emissions,
-            // preserving the last observed waveform while the contact coasts in ESM memory.
+            // preserving the last observed waveform via O(log N) binary search while coasting in ESM memory.
             ObservedWaveform wf{};
-            for (const auto& prev : observedWaveforms_) {
-                if (prev.first == c.id) {
-                    wf = prev.second;
-                    break;
-                }
+            const auto prevIt = std::lower_bound(
+                observedWaveforms_.begin(), observedWaveforms_.end(), c.id,
+                [](const auto& entry, std::uint64_t id) noexcept { return entry.first < id; });
+            if (prevIt != observedWaveforms_.end() && prevIt->first == c.id) {
+                wf = prevIt->second;
             }
             const double freqTolHz = std::max(1.0e6, 0.02 * c.frequencyHz);
             double bestFreqDiff = std::numeric_limits<double>::infinity();
-            for (const Emission& e : emissions) {
-                if (e.mode != EmitterMode::Datalink || e.entity != c.truth) continue;
-                if (!std::isfinite(e.frequencyHz)) continue;
+            for (const Emission* ep : datalinkEmitScratch_) {
+                const Emission& e = *ep;
+                if (e.entity != c.truth) continue;
                 const double diff = std::fabs(e.frequencyHz - c.frequencyHz);
                 if (diff <= freqTolHz && diff < bestFreqDiff) {
                     bestFreqDiff = diff;
@@ -144,11 +153,14 @@ private:
                 lastStrengthDbm_ = c.strengthDb;
             }
         }
+        std::sort(nextWaveforms_.begin(), nextWaveforms_.end(),
+                  [](const auto& a, const auto& b) noexcept { return a.first < b.first; });
         observedWaveforms_.swap(nextWaveforms_);
     }
 
     std::unique_ptr<Model> base_;
     std::vector<Contact> heldScratch_;
+    std::vector<const Emission*> datalinkEmitScratch_;
     std::vector<std::pair<std::uint64_t, ObservedWaveform>> observedWaveforms_;
     std::vector<std::pair<std::uint64_t, ObservedWaveform>> nextWaveforms_;
     double bandMinHz_ = 30.0e6;

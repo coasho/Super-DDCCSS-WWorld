@@ -2242,3 +2242,170 @@ TEST_CASE("every wheel spins strictly around its geometric tire center and rolls
         }
     }
 }
+
+TEST_CASE("fleet-wide attachment hierarchy prevents floating tailhooks or orphaned joints on breakup", "[render][visuals][attachments]") {
+    const std::filesystem::path dir = FSIM_TEST_AIRCRAFT_DIR;
+    world::VehicleVisuals::Settings settings;
+    settings.modelDirs.push_back(dir);
+    auto opts = vsg::Options::create(vsgXchange::all::create());
+
+    // Discover ALL built aircraft GLB models in aircraft/*/
+    std::vector<std::string> allTypes;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (!entry.is_directory()) continue;
+        const std::string stem = entry.path().filename().string();
+        if (std::filesystem::exists(entry.path() / (stem + ".glb"))) allTypes.push_back(stem);
+    }
+    std::sort(allTypes.begin(), allTypes.end());
+    REQUIRE(allTypes.size() >= 30u);
+
+    // Collect geometry points in body frame to verify tailhook trunnion sits flush inside/against tail belly.
+    struct CollectVerts : public vsg::ConstVisitor {
+        vsg::dmat4 mat;
+        std::vector<vsg::dvec3> pts;
+        void apply(const vsg::Object& o) override { o.traverse(*this); }
+        void apply(const vsg::Transform& t) override {
+            const vsg::dmat4 prev = mat;
+            mat = t.transform(mat);
+            t.traverse(*this);
+            mat = prev;
+        }
+        void addArr(const vsg::BufferInfoList& arrays) {
+            if (arrays.empty() || !arrays[0] || !arrays[0]->data) return;
+            auto v = arrays[0]->data.cast<vsg::vec3Array>();
+            if (!v) return;
+            for (const auto& p : *v) pts.push_back(mat * vsg::dvec3(p.x, p.y, p.z));
+        }
+        void apply(const vsg::VertexIndexDraw& d) override { addArr(d.arrays); }
+        void apply(const vsg::VertexDraw& d) override { addArr(d.arrays); }
+        void apply(const vsg::Geometry& g) override { addArr(g.arrays); }
+    };
+
+    const std::set<std::string> kCarrierArrestedTypes = {"fa18c", "ea18g", "su33", "j15", "f14d", "rafalem", "f35c"};
+    int verifiedCarrierHooks = 0;
+
+    for (const std::string& type : allTypes) {
+        world::VehicleVisuals visuals(1, settings, opts);
+        visuals.setModel(0, {}, "jsbsim:" + type);
+        const auto& pose = visuals.pose(0);
+        const bool hasSections = std::any_of(pose.joints.begin(), pose.joints.end(),
+                                             [](const Joint& j) { return j.kind == Joint::Section; });
+        const bool expectHook = kCarrierArrestedTypes.count(type) > 0u;
+
+        int hookCount = 0;
+        std::size_t hookIdx = 0;
+        for (std::size_t j = 0; j < pose.joints.size(); ++j) {
+            const auto& jt = pose.joints[j];
+            // 1. Every sectioned aircraft MUST parent ALL non-section attachments inside a breakup section
+            //    so combat breakup / section shear NEVER leaves floating detached sub-parts!
+            if (hasSections && jt.kind != Joint::Section && jt.kind != Joint::BreakCap) {
+                int ancestor = jt.parentJoint;
+                bool underSection = false;
+                while (ancestor >= 0 && static_cast<std::size_t>(ancestor) < pose.joints.size()) {
+                    if (pose.joints[static_cast<std::size_t>(ancestor)].kind == Joint::Section) {
+                        underSection = true;
+                        break;
+                    }
+                    ancestor = pose.joints[static_cast<std::size_t>(ancestor)].parentJoint;
+                }
+                INFO("aircraft=" << type << " jointIdx=" << j << " kind=" << static_cast<int>(jt.kind)
+                     << " parentJoint=" << jt.parentJoint);
+                CHECK(underSection);
+            }
+            if (jt.kind == Joint::Tailhook) {
+                ++hookCount;
+                hookIdx = j;
+            }
+        }
+
+        // 2. Land-based fighters (su27s, f35a, rafale, j20a, etc.) MUST NOT have a carrier arresting hook.
+        INFO("aircraft=" << type << " expectHook=" << expectHook << " hookCount=" << hookCount);
+        if (!expectHook) {
+            CHECK(hookCount == 0);
+            continue;
+        }
+        REQUIRE(hookCount == 1);
+        ++verifiedCarrierHooks;
+
+        // 3. Carrier aircraft tailhook MUST be parented strictly under fsim:section:tail
+        //    and seated flush into the tail keel (zero floating gap!).
+        const auto& hookJt = pose.joints[hookIdx];
+        REQUIRE(hookJt.parentJoint >= 0);
+        const auto& parentJt = pose.joints[static_cast<std::size_t>(hookJt.parentJoint)];
+        CHECK(parentJt.kind == Joint::Section);
+        CHECK(parentJt.section == "tail");
+
+        // Verify tailhook hinge pivot in body frame matches calibrated GLB keel coordinates.
+        const vsg::dvec3 pivotBody(hookJt.inModel[3][0], hookJt.inModel[3][1], hookJt.inModel[3][2]);
+        if (type == "fa18c") {
+            CHECK(std::abs(pivotBody.x - (-4.65)) < 1e-3);
+            CHECK(std::abs(pivotBody.y) < 1e-3);
+            CHECK(std::abs(pivotBody.z - 0.520) < 1e-3);
+        } else if (type == "ea18g") {
+            CHECK(std::abs(pivotBody.x - (-4.65)) < 1e-3);
+            CHECK(std::abs(pivotBody.y) < 1e-3);
+            CHECK(std::abs(pivotBody.z - 0.865) < 1e-3);
+        }
+
+        // Verify pivot lies inside the tail section's physical fuselage bounding box (embedded, never floating).
+        CollectVerts tailCv;
+        tailCv.mat = matrixTo(pose.normal, pose.transforms[static_cast<std::size_t>(hookJt.parentJoint)].get());
+        for (const auto& ch : pose.transforms[static_cast<std::size_t>(hookJt.parentJoint)]->children) {
+            if (ch.get() == pose.transforms[hookIdx].get()) continue;
+            if (ch) ch->accept(tailCv);
+        }
+        vsg::dbox tailBox;
+        for (const auto& p : tailCv.pts) tailBox.add(p);
+        INFO("aircraft=" << type << " pivot=(" << pivotBody.x << "," << pivotBody.y << "," << pivotBody.z
+             << ") tailBox.min=(" << tailBox.min.x << "," << tailBox.min.y << "," << tailBox.min.z
+             << ") tailBox.max=(" << tailBox.max.x << "," << tailBox.max.y << "," << tailBox.max.z << ")");
+        CHECK(pivotBody.x >= tailBox.min.x - 0.05);
+        CHECK(pivotBody.x <= tailBox.max.x + 0.05);
+        CHECK(pivotBody.z >= tailBox.min.z - 0.05);
+        CHECK(pivotBody.z <= tailBox.max.z + 0.02);
+
+        // 4. Verify hiding the tail section on combat breakup collapses the tailhook subtree to zero scale!
+        sim::VehicleState st{};
+        st.simTime = 1.0;
+        visuals.setTailhookPosition(0, 1.0);
+        visuals.hideSection(0, "tail");
+        visuals.update(Span<const sim::VehicleState>(&st, 1));
+        const vsg::dmat4 tailMat = pose.transforms[static_cast<std::size_t>(hookJt.parentJoint)]->matrix;
+        const double tailScale = std::hypot(tailMat[0][0], std::hypot(tailMat[0][1], tailMat[0][2]));
+        CHECK(tailScale < 1e-9);
+    }
+
+    CHECK(verifiedCarrierHooks >= 2); // fa18c & ea18g verified
+}
+
+TEST_CASE("VehicleVisuals defers replaced GPU subgraph destruction for 4 frames so in-flight frames never alias freed resources",
+          "[render][visuals][gpu_lifetime]") {
+    const std::filesystem::path dir = FSIM_TEST_AIRCRAFT_DIR;
+    REQUIRE(std::filesystem::exists(dir / "f22a" / "f22a.glb"));
+    REQUIRE(std::filesystem::exists(dir / "j20a" / "j20a.glb"));
+
+    world::VehicleVisuals::Settings settings;
+    settings.modelDirs.push_back(dir);
+    auto opts = vsg::Options::create(vsgXchange::all::create());
+    world::VehicleVisuals visuals(2, settings, opts);
+
+    visuals.setModel(0, {}, "jsbsim:f22a");
+    vsg::observer_ptr<vsg::Node> oldNormal(visuals.pose(0).normal);
+    REQUIRE(oldNormal.valid());
+
+    // Swapping models on a live slot must NOT immediately destroy the previous pose's subgraph
+    // (Vulkan command buffers from previous swapchain frames may still reference its buffers/sets).
+    visuals.setModel(0, {}, "jsbsim:j20a");
+    CHECK(oldNormal.valid());
+
+    sim::VehicleState st[2]{};
+    // Frames 1..3: still held in the 4-frame retirement ring.
+    for (int frame = 1; frame <= 3; ++frame) {
+        visuals.update(Span<const sim::VehicleState>(st, 2));
+        INFO("frame=" << frame);
+        CHECK(oldNormal.valid());
+    }
+    // Frame 4: ring wraps around and releases the retired subgraph cleanly.
+    visuals.update(Span<const sim::VehicleState>(st, 2));
+    CHECK_FALSE(oldNormal.valid());
+}

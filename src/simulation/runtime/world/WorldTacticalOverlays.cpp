@@ -1066,15 +1066,29 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
 
         const std::uint8_t nEng = haveExt ? static_cast<std::uint8_t>(std::clamp(ext.engineCount, 0, static_cast<int>(ipc::kTacticalMaxEnginesV1)))
                                           : static_cast<std::uint8_t>(std::clamp(own.engineCount, 0, sim::VehicleState::kMaxEngines));
-        const bool hasActiveRefuelProbe = (e->refuelProbePos01 > 0.004 || e->refuelProbeCommanded || e->refuelProbeDamaged);
+        // Suppress probe / UARRSI visual emission if the airframe section carrying it has separated in combat
+        // (prevents floating detached probes/slipways when nose or fuselage shears off).
+        bool probeSectionIntact = !e->destruction.hullRetired;
+        if (probeSectionIntact && e->damage) {
+            const auto& af = e->damage->airframe();
+            const auto& secs = e->damage->sections();
+            const bool spineReceptacle = (ac == "f15c" || ac == "f16c" || ac == "f22a" || ac == "f35a");
+            const int secIdx = af.section(spineReceptacle ? "centre" : "nose");
+            if (secIdx >= 0 && static_cast<std::size_t>(secIdx) < secs.size() && secs[static_cast<std::size_t>(secIdx)].separated) {
+                probeSectionIntact = false;
+            }
+        }
+        const bool hasActiveRefuelProbe = probeSectionIntact && (e->refuelProbePos01 > 0.004 || e->refuelProbeCommanded || e->refuelProbeDamaged);
         if (nEng <= sim::VehicleState::kMaxEngines && !isRotor && !isProp && !hasActiveRefuelProbe) continue;
 
         ipc::TacticalPropulsionExtWireV1 pr{};
         pr.slot = static_cast<std::uint32_t>(s);
         pr.vehicleId = e->info.id;
         pr.engineCount = nEng;
-        pr.refuelProbePos255 = static_cast<std::uint8_t>(std::clamp(std::lround(std::clamp(e->refuelProbePos01, 0.0, 1.0) * 255.0), 0L, 255L));
-        if (e->refuelProbeDamaged) pr.flags |= ipc::kTactPropRefuelProbeDamaged;
+        pr.refuelProbePos255 = probeSectionIntact
+            ? static_cast<std::uint8_t>(std::clamp(std::lround(std::clamp(e->refuelProbePos01, 0.0, 1.0) * 255.0), 0L, 255L))
+            : 0u;
+        if (probeSectionIntact && e->refuelProbeDamaged) pr.flags |= ipc::kTactPropRefuelProbeDamaged;
         if (haveExt) {
             for (std::uint32_t k = 0; k < nEng; ++k) {
                 pr.throttle[k] = static_cast<float>(std::isfinite(ext.throttlePosition[k]) ? ext.throttlePosition[k] : 0.0);
@@ -1122,7 +1136,15 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
     for (std::size_t s = 0; s < entries_.size() && s < states.size(); ++s) {
         if (out.refuels.size() >= ipc::kMaxTacticalRefuelsV1) break;
         const Entry* e = entries_[s].get();
-        if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || states[s].crashed) continue;
+        if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || states[s].crashed || e->destruction.hullRetired) continue;
+        // Suppress tanker boom/drogue emission if the aft tailcone section has sheared off (zero floating boom!).
+        if (e->damage) {
+            const int tailIdx = e->damage->airframe().section("tail");
+            if (tailIdx >= 0 && static_cast<std::size_t>(tailIdx) < e->damage->sections().size() &&
+                e->damage->sections()[static_cast<std::size_t>(tailIdx)].separated) {
+                continue;
+            }
+        }
         const sim::VehicleState& own = states[s];
 
         std::uint16_t demandPayload = 0;

@@ -633,6 +633,15 @@ private:
     std::vector<vsg::ref_ptr<vsg::MatrixTransform>> segTransforms_;
     std::vector<vsg::ref_ptr<vsg::Switch>> segSwitch_;
     std::vector<vsg::ref_ptr<vsg::StateGroup>> segState_;
+
+    // 4-frame deferred GPU retirement ring: replaced vehicle subgraphs, store groups, wheel UBOs,
+    // and deformed meshes stay alive for 4 complete frames (> 3-frame swapchain/command-buffer depth)
+    // so live VkBuffer/VkDescriptorSet handles are never destroyed or recycled while still in flight.
+    static constexpr std::size_t kRetireFrames = 4u;
+    std::array<std::vector<vsg::ref_ptr<vsg::Object>>, kRetireFrames> retireRing_{};
+    std::size_t retireSlot_ = 0u;
+    void retireObject(vsg::ref_ptr<vsg::Object> obj);
+    void advanceRetireRing();
 };
 
 } // namespace fsim::world

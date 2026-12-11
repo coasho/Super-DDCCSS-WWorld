@@ -314,26 +314,98 @@ public:
             idle(now);
             return;
         }
-        for (const Emission& e : scene.emissions()) {
+        // Cavity-backed quadrant spiral elevation pattern (Adamy EW 101/102 Ch. 5):
+        // flat 0 dB across [-45, +45] deg horizon coverage, smooth raised-cosine roll-off
+        // to -12 dB zenith/nadir cone of silence directly above/below fuselage poles.
+        auto spiralElevationGainDb = [](double elRad) noexcept -> double {
+            const double absEl = std::fabs(elRad);
+            constexpr double kFlatLimitRad = 45.0 * kDeg;
+            if (absEl <= kFlatLimitRad) return 0.0;
+            const double u = std::clamp((absEl - kFlatLimitRad) / (0.5 * kPi - kFlatLimitRad), 0.0, 1.0);
+            return -12.0 * (0.5 * (1.0 - std::cos(kPi * u)));
+        };
+
+        // Pre-collect active in-band RF noise jammers once per step (zero heap allocation)
+        // so channelized ESM receiver desensitization degrades detection threshold and DF SNR
+        // for emitters falling inside an active barrage jammer's passband (Adamy / Wiley).
+        struct JammerNoise {
+            double loHz = 0.0;
+            double hiHz = 0.0;
+            double rxPsdWHz = 0.0;
+        };
+        constexpr double kEsmChannelBwHz = 20.0e6; // Superheterodyne / digital channelizer IF bin
+        constexpr double kCaptureMarginDb = 6.0;   // Minimum signal-over-noise capture margin (dB)
+        std::array<JammerNoise, 64> noiseJammers{};
+        std::size_t noiseJammerCount = 0;
+        const auto& emissions = scene.emissions();
+        for (const Emission& je : emissions) {
+            if (noiseJammerCount >= noiseJammers.size()) break;
+            if (je.mode != EmitterMode::Jammer || je.deceptionMode != EaDeceptionModeV1::Noise) continue;
+            if (!je.state || je.state == &own || je.state->crashed || je.state->diverged) continue;
+            if (!(je.powerW > 0.0)) continue;
+            const double jBw = std::max(1.0e6, je.bandwidthHz);
+            const double jLo = je.frequencyHz - 0.5 * jBw;
+            const double jHi = je.frequencyHz + 0.5 * jBw;
+            if (jHi < bandMinHz_ || jLo > bandMaxHz_) continue;
+            double jLos[3];
+            if (!(geom::lineOfSight(own, je.state->positionEcef, jLos) > 0.0)) continue;
+            double jBody[3], jAz = 0.0, jEl = 0.0;
+            geom::toBody(own, jLos, jBody);
+            geom::angles(jBody, jAz, jEl);
+            const double jTxGainDbi = je.gainTowardsDbi(own.positionEcef);
+            const double jLossDb = scene.pathLossDb(je.entity, je.frequencyHz);
+            if (!std::isfinite(jLossDb)) continue;
+            const double jRxGainDbi = antennaGainDbi_ + spiralElevationGainDb(jEl);
+            const double jRxW = je.powerW * std::pow(10.0, (jTxGainDbi + jRxGainDbi - jLossDb) / 10.0);
+            const double jPsdWHz = jRxW / jBw;
+            if (jPsdWHz > 0.0 && std::isfinite(jPsdWHz)) {
+                noiseJammers[noiseJammerCount++] = {jLo, jHi, jPsdWHz};
+            }
+        }
+
+        double maxDesensDb = 0.0;
+        for (const Emission& e : emissions) {
             if (!e.state || e.state == &own || e.state->crashed || e.state->diverged) continue; // (own carrier blanked; crashed emitters silent)
             if (e.frequencyHz < bandMinHz_ || e.frequencyHz > bandMaxHz_) continue;
             if (e.mode == EmitterMode::Datalink && !comint_) continue;
             double los[3];
             if (!(geom::lineOfSight(own, e.state->positionEcef, los) > 0.0)) continue;
+            double body[3], azimuth = 0.0, elevation = 0.0;
+            geom::toBody(own, los, body);
+            geom::angles(body, azimuth, elevation);
+            const double rxGainDbi = antennaGainDbi_ + spiralElevationGainDb(elevation);
             // Compute transmitter antenna gain toward ownship once (reused for both received power and main-beam lock test).
             const double txGainDbi = e.gainTowardsDbi(own.positionEcef);
             const double watts = e.peakPowerW > 0.0 ? e.peakPowerW : e.powerW;
             const double dbm = 10.0 * std::log10(std::max(watts, 1e-12) * 1000.0) + txGainDbi -
-                               scene.pathLossDb(e.entity, e.frequencyHz) + antennaGainDbi_;
-            if (!(dbm >= sensitivityDbm_)) continue;
+                               scene.pathLossDb(e.entity, e.frequencyHz) + rxGainDbi;
+
+            // Channelized in-band noise jammer desensitization against non-jammer emitters
+            // (active jamming strobes themselves remain detectable for ESM strobe reporting).
+            double effSensDbm = sensitivityDbm_;
+            if (noiseJammerCount > 0 && e.mode != EmitterMode::Jammer) {
+                const double chLo = e.frequencyHz - 0.5 * kEsmChannelBwHz;
+                const double chHi = e.frequencyHz + 0.5 * kEsmChannelBwHz;
+                double jamChW = 0.0;
+                for (std::size_t ji = 0; ji < noiseJammerCount; ++ji) {
+                    const double ovHz = std::min(noiseJammers[ji].hiHz, chHi) - std::max(noiseJammers[ji].loHz, chLo);
+                    if (ovHz > 0.0) jamChW += noiseJammers[ji].rxPsdWHz * ovHz;
+                }
+                if (jamChW > 0.0) {
+                    const double jamFloorDbm = 10.0 * std::log10(jamChW * 1000.0);
+                    effSensDbm = std::max(sensitivityDbm_, jamFloorDbm + kCaptureMarginDb);
+                    maxDesensDb = std::max(maxDesensDb, effSensDbm - sensitivityDbm_);
+                }
+            }
+            if (!(dbm >= effSensDbm)) continue;
             Held* h = held(e, now);
             if (!h) continue;
 
             const bool newMeasurement = (now - h->measuredS >= measureS_);
             if (newMeasurement) { // a new measurement: a new error
-                // SNR-dependent DF standard deviation: at sensitivity threshold equals
+                // SNR-dependent DF standard deviation: at effective sensitivity threshold equals
                 // bearingSigmaRad_, tightening with excess SNR down to bearingFloorRad_.
-                const double excessDb = std::max(0.0, dbm - sensitivityDbm_);
+                const double excessDb = std::max(0.0, dbm - effSensDbm);
                 const double snrFactor = std::sqrt(std::pow(10.0, excessDb / 10.0));
                 const double sigmaEff = std::clamp(bearingSigmaRad_ / std::max(1.0, snrFactor),
                                                    bearingFloorRad_, bearingSigmaRad_);
@@ -343,9 +415,6 @@ public:
                 h->elevationError = sigmaEff * rng.normal();
             }
 
-            double body[3], azimuth = 0.0, elevation = 0.0;
-            geom::toBody(own, los, body);
-            geom::angles(body, azimuth, elevation);
             Contact& c = h->contact;
             c.timeS = now;
             c.azimuthRad = std::remainder(azimuth + h->azimuthError, 2.0 * kPi);
@@ -418,10 +487,14 @@ public:
                 }
             }
         }
+        lastJamDesensDb_ = maxDesensDb;
         held_.erase(std::remove_if(held_.begin(), held_.end(), [&](const Held& h) { return now - h.contact.timeS > memoryS_; }), held_.end());
     }
 
-    void idle(double) override { held_.clear(); }
+    void idle(double) override {
+        held_.clear();
+        lastJamDesensDb_ = 0.0;
+    }
 
     void contacts(std::vector<Contact>& out) const override {
         for (const Held& h : held_) out.push_back(h.contact);
@@ -451,6 +524,7 @@ public:
         out.push_back({"geolocated", geolocated, ""});
         out.push_back({"geo_cep_min", std::isfinite(minCepM) ? minCepM : std::numeric_limits<double>::quiet_NaN(), "m"});
         out.push_back({"sensitivity", sensitivityDbm_, "dBm"});
+        out.push_back({"jam_desens_db", lastJamDesensDb_, "dB"});
     }
 
 private:
@@ -495,6 +569,7 @@ private:
     double memoryS_ = kMemoryS;
     bool geolocation_ = false;
     bool comint_ = false;
+    double lastJamDesensDb_ = 0.0;
     std::vector<Held> held_;
     std::uint64_t serial_ = 0;
 };

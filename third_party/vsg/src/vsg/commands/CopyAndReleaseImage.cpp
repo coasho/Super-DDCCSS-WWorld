@@ -93,6 +93,7 @@ void CopyAndReleaseImage::copy(ref_ptr<Data> data, ref_ptr<ImageInfo> dest, uint
         VkDeviceSize alignment = std::max(VkDeviceSize(4), VkDeviceSize(targetTraits.size));
 
         auto stagingBufferInfo = stagingMemoryBufferPools->reserveBuffer(imageTotalSize, alignment, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, memoryPropertyFlags);
+        if (!stagingBufferInfo || !stagingBufferInfo->buffer) return;
 
         auto deviceID = stagingMemoryBufferPools->device->deviceID;
         ref_ptr<Buffer> imageStagingBuffer(stagingBufferInfo->buffer);
@@ -149,6 +150,7 @@ void CopyAndReleaseImage::_copyDirectly(ref_ptr<Data> data, ref_ptr<ImageInfo> d
 
     VkMemoryPropertyFlags memoryPropertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     auto stagingBufferInfo = stagingMemoryBufferPools->reserveBuffer(imageTotalSize, alignment, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, memoryPropertyFlags);
+    if (!stagingBufferInfo || !stagingBufferInfo->buffer) return;
     stagingBufferInfo->data = data;
 
     auto deviceID = stagingMemoryBufferPools->device->deviceID;

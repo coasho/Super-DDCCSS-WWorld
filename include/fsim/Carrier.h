@@ -292,90 +292,280 @@ struct CarrierGeometry {
         z = -deckHeightMslM;
     }
 
-    /// True when ship-body (x, y) lies inside this carrier class's flight-deck planform.
-    /// Accounts for class-specific tapered bow/ski-jump, starboard deck edge, port angled sponson, and stern transom.
-    bool isPointOnDeck(double x, double y) const noexcept {
+    /// Ship-body port and starboard flight-deck edge coordinates (yPort < 0 < yStbd) at longitudinal station x.
+    /// Synchronized 1:1 with CarrierVisuals.cpp deckEdgesForClass() across all 6 USN & PLAN classes.
+    bool deckEdgesAtX(double x, double& yPort, double& yStbd) const noexcept {
         const double halfLen = 0.5 * lengthM;
-        if (x < -halfLen || x > halfLen) return false;
+        if (x < -halfLen || x > halfLen) {
+            yPort = 0.0;
+            yStbd = 0.0;
+            return false;
+        }
         if (carrierClass == CarrierClass::Type001LiaoningCv16 ||
             carrierClass == CarrierClass::Type002ShandongCv17) {
             // PLAN Type 001/002: 75.0 m beam (+33.5 stbd / -41.5 port), tapering to +/-16.5 m at curved bow ski-jump lip.
-            double yStbd = (carrierClass == CarrierClass::Type002ShandongCv17 && x < -40.0) ? 34.5 : 33.5;
+            yStbd = (carrierClass == CarrierClass::Type002ShandongCv17 && x < -40.0) ? 34.5 : 33.5;
             if (x > 62.0) {
-                const double t = std::clamp((x - 62.0) / (halfLen - 62.0), 0.0, 1.0);
+                const double t = std::clamp((x - 62.0) / std::max(halfLen - 62.0, 1.0), 0.0, 1.0);
                 yStbd = 33.5 + t * (16.5 - 33.5);
             } else if (x < -112.0) {
-                const double t = std::clamp((-112.0 - x) / (halfLen - 112.0), 0.0, 1.0);
+                const double t = std::clamp((-112.0 - x) / std::max(halfLen - 112.0, 1.0), 0.0, 1.0);
                 yStbd = yStbd + t * (25.0 - yStbd);
             }
-            double yPort = -41.5;
+            yPort = -41.5;
             if (x > 48.0) {
-                const double t = std::clamp((x - 48.0) / (halfLen - 48.0), 0.0, 1.0);
+                const double t = std::clamp((x - 48.0) / std::max(halfLen - 48.0, 1.0), 0.0, 1.0);
                 yPort = -41.5 + t * (-16.5 - (-41.5));
             } else if (x < -72.0) {
-                const double t = std::clamp((-72.0 - x) / (halfLen - 72.0), 0.0, 1.0);
+                const double t = std::clamp((-72.0 - x) / std::max(halfLen - 72.0, 1.0), 0.0, 1.0);
                 yPort = -41.5 + t * (-24.5 - (-41.5));
             }
-            return y >= yPort && y <= yStbd;
+            return true;
         }
         if (carrierClass == CarrierClass::Type003FujianCv18) {
             // PLAN Type 003 Fujian (CV-18): 316.0 m x 76.5 m flat CATOBAR supercarrier deck.
-            double yStbd = 34.5;
+            yStbd = 34.5;
             if (x > 78.0) {
-                const double t = std::clamp((x - 78.0) / (halfLen - 78.0), 0.0, 1.0);
+                const double t = std::clamp((x - 78.0) / std::max(halfLen - 78.0, 1.0), 0.0, 1.0);
                 yStbd = 34.5 + t * (20.0 - 34.5);
             } else if (x < -115.0) {
-                const double t = std::clamp((-115.0 - x) / (halfLen - 115.0), 0.0, 1.0);
+                const double t = std::clamp((-115.0 - x) / std::max(halfLen - 115.0, 1.0), 0.0, 1.0);
                 yStbd = 34.5 + t * (27.0 - 34.5);
             }
-            double yPort = -42.0;
+            yPort = -42.0;
             if (x > 68.0) {
-                const double t = std::clamp((x - 68.0) / (halfLen - 68.0), 0.0, 1.0);
+                const double t = std::clamp((x - 68.0) / std::max(halfLen - 68.0, 1.0), 0.0, 1.0);
                 yPort = -42.0 + t * (-20.0 - (-42.0));
             } else if (x < -72.0) {
-                const double t = std::clamp((-72.0 - x) / (halfLen - 72.0), 0.0, 1.0);
+                const double t = std::clamp((-72.0 - x) / std::max(halfLen - 72.0, 1.0), 0.0, 1.0);
                 yPort = -42.0 + t * (-26.0 - (-42.0));
             }
-            return y >= yPort && y <= yStbd;
+            return true;
         }
         if (carrierClass == CarrierClass::FordCvn78) {
             // USN Gerald R. Ford-class (CVN-78/79): 337.0 m x 78.0 m (+35.0 stbd / -43.0 port).
-            double yStbd = 35.0;
+            yStbd = 35.0;
             if (x > 92.0) {
-                const double t = std::clamp((x - 92.0) / (halfLen - 92.0), 0.0, 1.0);
+                const double t = std::clamp((x - 92.0) / std::max(halfLen - 92.0, 1.0), 0.0, 1.0);
                 yStbd = 35.0 + t * (20.5 - 35.0);
             } else if (x < -126.0) {
-                const double t = std::clamp((-126.0 - x) / (halfLen - 126.0), 0.0, 1.0);
+                const double t = std::clamp((-126.0 - x) / std::max(halfLen - 126.0, 1.0), 0.0, 1.0);
                 yStbd = 35.0 + t * (28.5 - 35.0);
             }
-            double yPort = -43.0;
+            yPort = -43.0;
             if (x > 80.0) {
-                const double t = std::clamp((x - 80.0) / (halfLen - 80.0), 0.0, 1.0);
+                const double t = std::clamp((x - 80.0) / std::max(halfLen - 80.0, 1.0), 0.0, 1.0);
                 yPort = -43.0 + t * (-20.5 - (-43.0));
             } else if (x < -76.0) {
-                const double t = std::clamp((-76.0 - x) / (halfLen - 76.0), 0.0, 1.0);
+                const double t = std::clamp((-76.0 - x) / std::max(halfLen - 76.0, 1.0), 0.0, 1.0);
                 yPort = -43.0 + t * (-27.5 - (-43.0));
             }
-            return y >= yPort && y <= yStbd;
+            return true;
         }
         // USN Nimitz-class (CVN-68..CVN-77): 332.8 m x 76.8 m (+34.3 stbd / -42.5 port).
-        double yStbd = 34.3;
+        yStbd = 34.3;
         if (x > 85.0) {
-            const double t = std::clamp((x - 85.0) / (halfLen - 85.0), 0.0, 1.0);
+            const double t = std::clamp((x - 85.0) / std::max(halfLen - 85.0, 1.0), 0.0, 1.0);
             yStbd = 34.3 + t * (19.5 - 34.3);
         } else if (x < -125.0) {
-            const double t = std::clamp((-125.0 - x) / (halfLen - 125.0), 0.0, 1.0);
+            const double t = std::clamp((-125.0 - x) / std::max(halfLen - 125.0, 1.0), 0.0, 1.0);
             yStbd = 34.3 + t * (28.0 - 34.3);
         }
-        double yPort = -42.5;
+        yPort = -42.5;
         if (x > 72.0) {
-            const double t = std::clamp((x - 72.0) / (halfLen - 72.0), 0.0, 1.0);
+            const double t = std::clamp((x - 72.0) / std::max(halfLen - 72.0, 1.0), 0.0, 1.0);
             yPort = -42.5 + t * (-19.5 - (-42.5));
         } else if (x < -75.0) {
-            const double t = std::clamp((-75.0 - x) / (halfLen - 75.0), 0.0, 1.0);
+            const double t = std::clamp((-75.0 - x) / std::max(halfLen - 75.0, 1.0), 0.0, 1.0);
             yPort = -42.5 + t * (-26.5 - (-42.5));
         }
+        return true;
+    }
+
+    /// True when ship-body (x, y) lies inside this carrier class's flight-deck planform.
+    /// Accounts for class-specific tapered bow/ski-jump, starboard deck edge, port angled sponson, and stern transom.
+    bool isPointOnDeck(double x, double y) const noexcept {
+        double yPort = 0.0, yStbd = 0.0;
+        if (!deckEdgesAtX(x, yPort, yStbd)) return false;
         return y >= yPort && y <= yStbd;
+    }
+
+    /// Waterline hull half-beam at longitudinal station x (synchronized 1:1 with CarrierVisuals.cpp hullHalfBeamForClass).
+    double hullHalfBeamAtX(double x) const noexcept {
+        const double halfLen = 0.5 * lengthM;
+        const double halfW = 0.5 * hullWaterlineWidthM;
+        const double fwdKnee = halfLen * 0.57;
+        const double aftKnee = -halfLen * 0.69;
+        if (x > fwdKnee) {
+            const double t = std::clamp((x - fwdKnee) / std::max(halfLen - fwdKnee, 1.0), 0.0, 1.0);
+            return halfW * (1.0 - 0.90 * t * t);
+        }
+        if (x < aftKnee) {
+            const double t = std::clamp((aftKnee - x) / std::max(halfLen + aftKnee, 1.0), 0.0, 1.0);
+            return halfW * (1.0 - 0.30 * t);
+        }
+        return halfW;
+    }
+
+    /// Ship-body 3-D axis-aligned solid collision box (+x bow, +y starboard, +z down).
+    struct CollisionBox {
+        double xMin = 0.0, xMax = 0.0;
+        double yMin = 0.0, yMax = 0.0;
+        double zMin = 0.0, zMax = 0.0;
+        std::uint8_t partKind = 0; ///< 0 = hull/deck, 1 = island superstructure, 2 = upper mast/radar tower
+    };
+
+    /// Class-accurate starboard island superstructure & radar-mast collision volumes (m, ship-body frame).
+    /// Synchronized 1:1 with CarrierVisuals.cpp islandLayoutForClass() across all 6 USN & PLAN classes.
+    std::size_t islandCollisionBoxes(std::array<CollisionBox, 4>& out) const noexcept {
+        const double zDeck = -deckHeightMslM;
+        switch (carrierClass) {
+        case CarrierClass::NimitzCvn68:
+            out[0] = {-64.0, -20.0, 22.2, 34.0, zDeck - 15.0, zDeck,        1};
+            out[1] = {-56.0, -24.0, 20.0, 33.6, zDeck - 22.5, zDeck - 14.5, 1};
+            out[2] = {-46.0, -32.0, 24.5, 31.2, zDeck - 43.0, zDeck - 22.0, 2};
+            out[3] = {-63.0, -55.5, 26.2, 30.8, zDeck - 40.0, zDeck - 15.0, 2};
+            return 4u;
+        case CarrierClass::NimitzReaganCvn76:
+            out[0] = {-72.0, -30.0, 22.4, 34.0, zDeck - 14.8, zDeck,        1};
+            out[1] = {-64.0, -34.0, 20.2, 33.4, zDeck - 22.0, zDeck - 14.5, 1};
+            out[2] = {-56.0, -42.0, 24.4, 31.4, zDeck - 43.5, zDeck - 21.5, 2};
+            out[3] = {-68.5, -64.0, 26.8, 30.0, zDeck - 37.0, zDeck - 15.0, 2};
+            return 4u;
+        case CarrierClass::Type001LiaoningCv16:
+            out[0] = {-44.0, +14.0, 21.5, 32.5, zDeck - 14.5, zDeck,        1};
+            out[1] = {-36.0, +10.0, 20.5, 32.0, zDeck - 23.0, zDeck - 14.0, 1};
+            out[2] = {-28.0, -10.0, 23.5, 31.2, zDeck - 36.0, zDeck - 22.0, 2};
+            out[3] = { -6.0,  +6.0, 24.5, 30.2, zDeck - 44.0, zDeck - 22.0, 2};
+            return 4u;
+        case CarrierClass::Type002ShandongCv17:
+            out[0] = {-40.0,  +8.0, 21.8, 32.6, zDeck - 15.0, zDeck,        1};
+            out[1] = {-33.0,  +5.0, 20.6, 32.0, zDeck - 25.0, zDeck - 14.5, 1};
+            out[2] = {-26.0, -10.0, 24.0, 31.2, zDeck - 36.5, zDeck - 24.0, 2};
+            out[3] = { -6.0,  +3.5, 25.0, 30.2, zDeck - 43.5, zDeck - 24.0, 2};
+            return 4u;
+        case CarrierClass::Type003FujianCv18:
+            out[0] = {-64.0, -28.0, 22.2, 33.4, zDeck - 14.2, zDeck,        1};
+            out[1] = {-58.0, -31.0, 20.6, 32.8, zDeck - 20.5, zDeck - 14.0, 1};
+            out[2] = {-53.0, -35.0, 23.6, 31.6, zDeck - 31.5, zDeck - 20.0, 2};
+            out[3] = {-47.0, -38.0, 25.4, 30.2, zDeck - 45.0, zDeck - 31.0, 2};
+            return 4u;
+        case CarrierClass::FordCvn78:
+        default:
+            out[0] = {-103.0, -60.0, 22.6, 34.4, zDeck - 14.2, zDeck,        1};
+            out[1] = { -96.0, -63.0, 20.0, 33.8, zDeck - 19.6, zDeck - 14.0, 1};
+            out[2] = { -90.0, -67.0, 23.4, 32.8, zDeck - 29.0, zDeck - 19.5, 2};
+            out[3] = { -81.5, -73.5, 25.8, 31.0, zDeck - 46.8, zDeck - 28.5, 2};
+            return 4u;
+        }
+    }
+
+    /// Exact hull lateral span [yPort, yStbd] at ship-body (x, z) matching flared sponsons down to waterline hull.
+    bool hullLateralSpanAtXZ(double x, double z, double& yPort, double& yStbd) const noexcept {
+        double ydPort = 0.0, ydStbd = 0.0;
+        if (!deckEdgesAtX(x, ydPort, ydStbd)) return false;
+        const double zDeck = -deckSurfaceHeightLocalM(x, 0.0);
+        if (z < zDeck || z > 2.0) return false;
+        const double zGal = zDeck + 4.9;
+        const double zMid = zGal + 4.8;
+        const double zBel = -2.6;
+        const double hb = hullHalfBeamAtX(x);
+        if (z <= zGal) {
+            yPort = ydPort;
+            yStbd = ydStbd;
+        } else if (z <= zMid) {
+            const double u = std::clamp((z - zGal) / std::max(zMid - zGal, 0.5), 0.0, 1.0);
+            const double midStbd = hb + (ydStbd - hb) * 0.42;
+            const double midPort = -hb + (ydPort + hb) * 0.42;
+            yStbd = ydStbd + (midStbd - ydStbd) * u;
+            yPort = ydPort + (midPort - ydPort) * u;
+        } else if (z <= zBel) {
+            const double u = std::clamp((z - zMid) / std::max(zBel - zMid, 0.5), 0.0, 1.0);
+            const double midStbd = hb + (ydStbd - hb) * 0.42;
+            const double midPort = -hb + (ydPort + hb) * 0.42;
+            yStbd = midStbd + (hb - midStbd) * u;
+            yPort = midPort + (-hb - midPort) * u;
+        } else {
+            yPort = -hb;
+            yStbd = hb;
+        }
+        return true;
+    }
+
+    /// Test a ship-body point (x, y, z) against solid carrier island superstructure & hull/flight-deck geometry.
+    /// Returns true if inside solid steel volume, providing outward face normal (ship frame), penetration depth (m),
+    /// and partKind (0=deck top, 1=island superstructure, 2=mast/radar tower, 3=stern ramp/bow/hull side wall).
+    bool testSolidPoint(double x, double y, double z, double& penetrationM,
+                        double normalLocalOut[3], std::uint8_t& partKindOut) const noexcept {
+        penetrationM = 0.0;
+        normalLocalOut[0] = 0.0; normalLocalOut[1] = 0.0; normalLocalOut[2] = -1.0;
+        partKindOut = 0u;
+
+        // 1. Check starboard island superstructure & upper mast boxes (above flight deck, z <= zDeck).
+        if (z <= -deckHeightMslM + 0.5) {
+            std::array<CollisionBox, 4> boxes{};
+            const std::size_t nb = islandCollisionBoxes(boxes);
+            for (std::size_t i = 0; i < nb; ++i) {
+                const auto& b = boxes[i];
+                if (x >= b.xMin && x <= b.xMax && y >= b.yMin && y <= b.yMax && z >= b.zMin && z <= b.zMax) {
+                    const double dXLo = x - b.xMin, dXHi = b.xMax - x;
+                    const double dYLo = y - b.yMin, dYHi = b.yMax - y;
+                    const double dZLo = z - b.zMin; // roof upward (-z)
+                    double minD = dXLo;
+                    normalLocalOut[0] = -1.0; normalLocalOut[1] = 0.0; normalLocalOut[2] = 0.0;
+                    if (dXHi < minD) { minD = dXHi; normalLocalOut[0] = +1.0; normalLocalOut[1] = 0.0; normalLocalOut[2] = 0.0; }
+                    if (dYLo < minD) { minD = dYLo; normalLocalOut[0] = 0.0; normalLocalOut[1] = -1.0; normalLocalOut[2] = 0.0; }
+                    if (dYHi < minD) { minD = dYHi; normalLocalOut[0] = 0.0; normalLocalOut[1] = +1.0; normalLocalOut[2] = 0.0; }
+                    if (dZLo < minD) { minD = dZLo; normalLocalOut[0] = 0.0; normalLocalOut[1] = 0.0; normalLocalOut[2] = -1.0; }
+                    penetrationM = minD;
+                    partKindOut = b.partKind;
+                    return true;
+                }
+            }
+        }
+
+        // 2. Check solid steel flight deck, stern transom (ramp), bow stem, and flared hull sides.
+        double yPort = 0.0, yStbd = 0.0;
+        if (!hullLateralSpanAtXZ(x, z, yPort, yStbd)) return false;
+        if (y < yPort || y > yStbd) return false;
+
+        const double halfLen = 0.5 * lengthM;
+        const double zDeck = -deckSurfaceHeightLocalM(x, y);
+        const double slp = deckSurfaceSlopePitchRad(x, y);
+        const double dDeck = (z - zDeck) * std::cos(slp);
+        const double dStern = x - (-halfLen);
+        const double dBow = halfLen - x;
+        const double dPort = y - yPort;
+        const double dStbd = yStbd - y;
+
+        double minD = dDeck;
+        normalLocalOut[0] = -std::sin(slp);
+        normalLocalOut[1] = 0.0;
+        normalLocalOut[2] = -std::cos(slp);
+        partKindOut = 0u; // Flight deck top surface
+
+        if (dStern < minD) {
+            minD = dStern;
+            normalLocalOut[0] = -1.0; normalLocalOut[1] = 0.0; normalLocalOut[2] = 0.0;
+            partKindOut = 3u; // Stern transom / ramp strike!
+        }
+        if (dBow < minD) {
+            minD = dBow;
+            normalLocalOut[0] = +1.0; normalLocalOut[1] = 0.0; normalLocalOut[2] = 0.0;
+            partKindOut = 3u; // Bow stem strike
+        }
+        if (dPort < minD) {
+            minD = dPort;
+            normalLocalOut[0] = 0.0; normalLocalOut[1] = -1.0; normalLocalOut[2] = 0.0;
+            partKindOut = 3u; // Port hull/sponson side wall
+        }
+        if (dStbd < minD) {
+            minD = dStbd;
+            normalLocalOut[0] = 0.0; normalLocalOut[1] = +1.0; normalLocalOut[2] = 0.0;
+            partKindOut = 3u; // Starboard hull/sponson side wall
+        }
+        penetrationM = minD;
+        return true;
     }
 };
 

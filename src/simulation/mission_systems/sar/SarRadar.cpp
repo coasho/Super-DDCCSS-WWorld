@@ -25,6 +25,39 @@ double twoWayGasAttenuationDb(double frequencyHz, double slantRangeM, double h1M
     return 2.0 * ntia::p676SlantIntegralDb(frequencyHz * 1e-9, slantRangeM * 1e-3, h1M * 1e-3, h2M * 1e-3);
 }
 
+/// Exact 4/3-Earth convex-parabola fraction of a slant path lying below `rainHeightM`
+/// (ITU-R P.618 / P.838-3; Doviak & Zrnic Eq. 2.28), matching `rf/Path.cpp`.
+double curvedRayRainFraction(double h1M, double h2M, double groundDistM, double rainHeightM) noexcept {
+    const double lowH = std::min(h1M, h2M);
+    const double highH = std::max(h1M, h2M);
+    if (!(groundDistM > 1.0)) {
+        if (highH <= rainHeightM) return 1.0;
+        if (lowH < rainHeightM) return std::clamp((rainHeightM - lowH) / std::max(highH - lowH, 1e-9), 0.0, 1.0);
+        return 0.0;
+    }
+    constexpr double kEffEarthR = (4.0 / 3.0) * 6371000.0;
+    const double A = 1.0 / (2.0 * kEffEarthR);
+    const double B = (highH - lowH) / groundDistM - A * groundDistM;
+    const double C = lowH - rainHeightM;
+    const double disc = B * B - 4.0 * A * C;
+    if (!(disc > 0.0)) return 0.0;
+    const double sqrtD = std::sqrt(disc);
+    double s1 = 0.0, s2 = 0.0;
+    if (B == 0.0) {
+        s1 = -0.5 * sqrtD / A;
+        s2 = 0.5 * sqrtD / A;
+    } else {
+        const double q = -0.5 * (B + std::copysign(sqrtD, B));
+        const double r1 = q / A;
+        const double r2 = (q != 0.0) ? (C / q) : 0.0;
+        s1 = std::min(r1, r2);
+        s2 = std::max(r1, r2);
+    }
+    const double loS = std::clamp(s1, 0.0, groundDistM);
+    const double hiS = std::clamp(s2, 0.0, groundDistM);
+    return std::clamp((hiS - loS) / groundDistM, 0.0, 1.0);
+}
+
 void geodeticToEcef(double latRad, double lonRad, double heightM, double out[3]) noexcept {
     const double sl = std::sin(latRad), cl = std::cos(latRad);
     const double so = std::sin(lonRad), co = std::cos(lonRad);
@@ -85,8 +118,12 @@ public:
         targetLatRad_ = task.latitudeRad;
         targetLonRad_ = task.longitudeRad;
         resolutionM_ = res;
+        effResM_ = res;
         requiredIntS_ = 1.0;
         accumIntS_ = 0.0;
+        accumNeszLinDt_ = 0.0;
+        accumJamDegLinDt_ = 0.0;
+        accumNoiseTimeS_ = 0.0;
         lastNeszDb_ = std::numeric_limits<double>::quiet_NaN();
         lastJamDegDb_ = 0.0;
         return Reason::None;
@@ -96,6 +133,9 @@ public:
         collecting_ = false;
         geometryChecked_ = false;
         finished_ = Reason::None;
+        accumNeszLinDt_ = 0.0;
+        accumJamDegLinDt_ = 0.0;
+        accumNoiseTimeS_ = 0.0;
     }
 
     Reason finished() const override { return finished_; }
@@ -205,8 +245,17 @@ public:
         const double rTgt = kEffEarthR + std::max(0.0, targetH);
         const double rawSinGrazing = (rOwn * rOwn - slantRangeM * slantRangeM - rTgt * rTgt) /
                                      (2.0 * rTgt * std::max(slantRangeM, 1.0));
-        const double sinGrazing = std::clamp(rawSinGrazing, 0.05, 0.99);
+        const double sinGrazing = std::clamp(rawSinGrazing, 0.05, 0.995);
         const double incidenceRad = std::acos(sinGrazing);
+        // Reject near-nadir incidence (< 10 deg) where SAR ground-range resolution c/(2*B*sin(theta_i)) collapses.
+        if (incidenceRad < 10.0 * kDeg) {
+            collecting_ = false;
+            finished_ = Reason::OutOfReach;
+            return;
+        }
+        // Physical chirp ground-range resolution floor (Curlander & McDonough 1991): delta_rg = c / (2 * B * sin(theta_i)).
+        const double minGroundRangeResM = kLight / (2.0 * std::max(bandwidthHz_, 1.0e6) * std::sin(incidenceRad));
+        effResM_ = std::max(resolutionM_, minGroundRangeResM);
 
         // Compute in-band RF noise jamming degradation against SAR receiver (exclude DRFM repeaters & crashed jammers),
         // coupling each jammer through the steered spotlight antenna's true mainlobe (+antennaGainDbi_, +/-3 deg 3 dB beam)
@@ -230,9 +279,9 @@ public:
             totalJ0 += ea::receivedJammerDensityWHz(e.powerW, txGain, rxGain, lossDb, e.bandwidthHz, overlap);
         }
         const double n0 = kBoltzmannT0 * std::pow(10.0, noiseFigureDb_ / 10.0);
-        lastJamDegDb_ = (totalJ0 > 0.0) ? (10.0 * std::log10(1.0 + totalJ0 / n0)) : 0.0;
+        const double stepJamDegDb = (totalJ0 > 0.0) ? (10.0 * std::log10(1.0 + totalJ0 / n0)) : 0.0;
 
-        // Two-way ITU-R P.838-3 rain attenuation along the slant path below rainHeightM
+        // Two-way ITU-R P.838-3 rain attenuation along the 4/3-Earth curved slant path below rainHeightM
         double rainTwoWayDb = 0.0;
         const auto& env = scene.environment();
         if (std::isfinite(env.precipitation) && env.precipitation > 0.0) {
@@ -240,14 +289,9 @@ public:
             const double rainRateMmH = 50.0 * std::pow(p, 1.6);
             const double cloudBaseM = std::isfinite(env.cloudBaseM) ? env.cloudBaseM : 2000.0;
             const double rainHeightM = std::clamp(cloudBaseM + 1500.0, 1000.0, 8000.0);
-            const double hLow = std::min(own.altitudeMslM, targetH);
-            const double hHigh = std::max(own.altitudeMslM, targetH);
-            double rainFrac = 0.0;
-            if (hHigh <= rainHeightM) {
-                rainFrac = 1.0;
-            } else if (hLow < rainHeightM) {
-                rainFrac = std::clamp((rainHeightM - hLow) / std::max(hHigh - hLow, 1.0), 0.0, 1.0);
-            }
+            const double dhAbs = std::fabs(own.altitudeMslM - targetH);
+            const double groundDistM = std::sqrt(std::max(slantRangeM * slantRangeM - dhAbs * dhAbs, 0.0));
+            const double rainFrac = curvedRayRainFraction(own.altitudeMslM, targetH, groundDistM, rainHeightM);
             if (rainFrac > 0.0) {
                 const double grazingRad = std::asin(sinGrazing);
                 const double gammaDbKm =
@@ -259,9 +303,23 @@ public:
         // Two-way ITU-R P.676 atmospheric O2/H2O gaseous absorption along the slant path
         const double gasTwoWayDb = twoWayGasAttenuationDb(frequencyHz_, slantRangeM, own.altitudeMslM, targetH);
 
-        lastNeszDb_ = neszDb(slantRangeM, speedMs, incidenceRad, avgPowerW_, antennaGainDbi_,
-                             frequencyHz_, resolutionM_, noiseFigureDb_, systemLossDb_,
-                             lastJamDegDb_ + rainTwoWayDb + gasTwoWayDb);
+        const double stepNeszDb = neszDb(slantRangeM, speedMs, incidenceRad, avgPowerW_, antennaGainDbi_,
+                                         frequencyHz_, effResM_, noiseFigureDb_, systemLossDb_,
+                                         stepJamDegDb + rainTwoWayDb + gasTwoWayDb);
+        // Integrate effective radiometric noise power across the entire coherent synthetic aperture dwell
+        // so transient mid-dwell jamming or heavy rain honestly degrades final image NESZ.
+        if (dt > 0.0 && std::isfinite(stepNeszDb)) {
+            accumNeszLinDt_ += dt * std::pow(10.0, std::clamp(stepNeszDb, -120.0, 120.0) / 10.0);
+            accumJamDegLinDt_ += dt * std::pow(10.0, std::clamp(stepJamDegDb, 0.0, 120.0) / 10.0);
+            accumNoiseTimeS_ += dt;
+        }
+        if (accumNoiseTimeS_ > 0.0) {
+            lastNeszDb_ = 10.0 * std::log10(std::max(accumNeszLinDt_ / accumNoiseTimeS_, 1e-30));
+            lastJamDegDb_ = 10.0 * std::log10(std::max(accumJamDegLinDt_ / accumNoiseTimeS_, 1.0));
+        } else {
+            lastNeszDb_ = stepNeszDb;
+            lastJamDegDb_ = stepJamDegDb;
+        }
         accumIntS_ += dt;
 
         if (accumIntS_ + 1e-9 >= requiredIntS_) {
@@ -278,7 +336,7 @@ public:
             img.longitudeRad = targetLonRad_;
             img.heightM = targetH;
             img.strengthDb = lastNeszDb_;
-            img.sizeM = resolutionM_;
+            img.sizeM = effResM_;
             images_.push_back(img);
             if (images_.size() > 32) images_.erase(images_.begin());
             collecting_ = false;
@@ -313,7 +371,7 @@ public:
         out.push_back({"collecting", collecting_ ? 1.0 : 0.0, ""});
         out.push_back({"images", static_cast<double>(images_.size()), ""});
         out.push_back({"nesz", lastNeszDb_, "dB"});
-        out.push_back({"resolution", resolutionM_, "m"});
+        out.push_back({"resolution", effResM_, "m"});
         out.push_back({"integration_time", requiredIntS_, "s"});
         out.push_back({"jam_degradation", lastJamDegDb_, "dB"});
         out.push_back({"frequency", frequencyHz_, "Hz"});
@@ -339,8 +397,12 @@ private:
     double targetLatRad_ = 0.0;
     double targetLonRad_ = 0.0;
     double resolutionM_ = 1.0;
+    double effResM_ = 1.0;
     double requiredIntS_ = 1.0;
     double accumIntS_ = 0.0;
+    double accumNeszLinDt_ = 0.0;
+    double accumJamDegLinDt_ = 0.0;
+    double accumNoiseTimeS_ = 0.0;
     double beamAzRad_ = 0.0;
     double beamElRad_ = 0.0;
     double lastNeszDb_ = std::numeric_limits<double>::quiet_NaN();

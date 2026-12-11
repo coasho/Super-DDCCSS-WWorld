@@ -80,6 +80,8 @@ public:
 private:
     void rebuildState() noexcept;
     double sampleSurfaceHeightM(double latRad, double lonRad) const noexcept;
+    void computeTerrainSlope(double latRad, double lonRad, double headingRad,
+                             double& pitchRadOut, double& rollRadOut) const noexcept;
 
     double dt_ = 1.0 / 120.0;
     std::shared_ptr<GroundProvider> ground_;

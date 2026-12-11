@@ -114,30 +114,38 @@ struct TailhookGeomSpec {
 };
 
 TailhookGeomSpec resolveTailhookGeomSpec(const std::string& stem) {
+    // Strictly aligned 1:1 with authoritative <property>fsim/applicability/carrier</property> XML metadata
+    // (value=2 CatapultArrested ONLY) and exact .glb aft-belly triangle raycasts (0.00 mm floating gap!).
+    // Land-based fighters (su27s, f35a, rafale-C, j20a, f15c, f16c, f22a) NEVER mount an exposed carrier hook.
     TailhookGeomSpec s{};
-    if (stem == "fa18c" || stem == "ea18g") {
-        s = {vsg::dvec3(-4.65, 0.0, 0.56), 2.55, 54.0, true};
-    } else if (stem == "su27s" || stem == "su33" || stem == "j15") {
-        s = {vsg::dvec3(-5.50, 0.0, 0.56), 2.80, 55.0, true};
+    if (stem == "fa18c") {
+        // Measured fa18c.glb tail belly at x=-4.65, y=0 is z=+0.541 m -> trunnion seated +2.1 cm flush into keel.
+        s = {vsg::dvec3(-4.65, 0.0, 0.520), 2.55, 54.0, true};
+    } else if (stem == "ea18g") {
+        // Measured ea18g.glb tail belly at x=-4.65, y=0 is z=+0.884 m -> trunnion seated +1.9 cm flush into keel.
+        s = {vsg::dvec3(-4.65, 0.0, 0.865), 2.55, 54.0, true};
+    } else if (stem == "su33" || stem == "j15") {
+        // Future navalized Flanker variants (distinct from land-based su27s).
+        s = {vsg::dvec3(-5.50, 0.0, 0.070), 2.80, 55.0, true};
     } else if (stem == "f14d") {
-        s = {vsg::dvec3(-5.30, 0.0, 0.65), 2.60, 55.0, true};
-    } else if (stem == "rafale") {
-        s = {vsg::dvec3(-4.40, 0.0, 0.58), 2.20, 52.0, true};
-    } else if (stem == "f35a" || stem == "f35c") {
-        s = {vsg::dvec3(-4.50, 0.0, 0.60), 2.35, 52.0, true};
-    } else if (stem == "j20a") {
-        s = {vsg::dvec3(-5.60, 0.0, 0.62), 2.55, 52.0, true};
+        s = {vsg::dvec3(-5.30, 0.0, 0.650), 2.60, 55.0, true};
+    } else if (stem == "rafalem") {
+        s = {vsg::dvec3(-4.40, 0.0, 0.455), 2.20, 52.0, true};
+    } else if (stem == "f35c") {
+        s = {vsg::dvec3(-4.50, 0.0, 0.365), 2.35, 52.0, true};
     }
     return s;
 }
 
 /// Build an articulated 3-D forged-steel arresting tailhook matching CarrierDeckEffectConfig::forAircraft
-/// (A-frame hinge yoke + hydraulic damper rod + zebra-striped steel shank + forged J-hook shoe).
+/// (keel-embedded trunnion mounting boss + A-frame hinge yoke + hydraulic damper collar + zebra-striped steel
+/// shank + forged J-hook shoe).
 /// Local joint frame: +X = body +Y (hinge axis), +Y = body -X (aft along shank), +Z = body +Z (down).
 /// Rotating by +angle about local +X swings the shoe along (-L*cos(a), 0, +L*sin(a)) — bit-exact with
 /// carrier_math::tailhookTipBodyM!
+/// Parented strictly under fsim:section:tail (via parentInModel) so tail separation removes the hook cleanly.
 vsg::ref_ptr<vsg::MatrixTransform> buildArticulatedTailhookNode(
-    const TailhookGeomSpec& spec, const vsg::dmat4& rootMatrix) {
+    const TailhookGeomSpec& spec, const vsg::dmat4& parentInModel) {
     vsg::Builder builder;
     auto hookMt = vsg::MatrixTransform::create();
     std::ostringstream nm;
@@ -150,7 +158,7 @@ vsg::ref_ptr<vsg::MatrixTransform> buildArticulatedTailhookNode(
        -1.0,  0.0, 0.0, 0.0,
         0.0,  0.0, 1.0, 0.0,
         spec.pivotBodyM.x, spec.pivotBodyM.y, spec.pivotBodyM.z, 1.0);
-    hookMt->matrix = vsg::inverse(rootMatrix) * localToBody;
+    hookMt->matrix = vsg::inverse(parentInModel) * localToBody;
 
     const float L = static_cast<float>(spec.lengthM);
     const vsg::vec4 gunmetal(0.14f, 0.15f, 0.17f, 1.0f);
@@ -158,7 +166,9 @@ vsg::ref_ptr<vsg::MatrixTransform> buildArticulatedTailhookNode(
     const vsg::vec4 stripeWhite(0.76f, 0.78f, 0.80f, 1.0f);
     const vsg::vec4 stripeBlack(0.04f, 0.045f, 0.05f, 1.0f);
 
-    // 1. A-frame pivot yoke & hinge trunnion crossbar at origin
+    // 1. Keel-embedded trunnion mounting boss (extends -14 cm upward into aft fuselage keel: zero air gap!)
+    //    + A-frame pivot yoke & hinge trunnion crossbar at origin
+    hookMt->addChild(box(builder, vsg::vec3(0.0f, 0.04f, -0.07f), vsg::vec3(0.32f, 0.22f, 0.14f), darkSteel));
     hookMt->addChild(box(builder, vsg::vec3(0.0f, 0.04f, 0.0f), vsg::vec3(0.38f, 0.10f, 0.08f), gunmetal));
     hookMt->addChild(box(builder, vsg::vec3(-0.14f, 0.24f, 0.0f), vsg::vec3(0.055f, 0.44f, 0.06f), gunmetal));
     hookMt->addChild(box(builder, vsg::vec3( 0.14f, 0.24f, 0.0f), vsg::vec3(0.055f, 0.44f, 0.06f), gunmetal));
@@ -2372,6 +2382,8 @@ const VehicleVisuals::Model& VehicleVisuals::modelFor(const std::string& key) {
             if (m.aircraftStem.empty()) m.aircraftStem = extractAircraftStem(key);
             // Attach a real articulated 3-D forged-steel arresting tailhook on carrier-capable aircraft
             // when the GLB lacks a native fsim:tailhook joint so Rig::find / Rig::copy drives it live.
+            // ALWAYS parent under fsim:section:tail (fallback fsim:section:centre, fallback rootMt only
+            // for unsectioned models) so tail separation never leaves an orphaned floating hook!
             if (auto rootMt = m.normal.cast<vsg::MatrixTransform>()) {
                 const TailhookGeomSpec hookSpec = resolveTailhookGeomSpec(m.aircraftStem);
                 if (hookSpec.carrierCapable) {
@@ -2379,7 +2391,23 @@ const VehicleVisuals::Model& VehicleVisuals::modelFor(const std::string& key) {
                     const bool hasHook = std::any_of(preRig.joints.begin(), preRig.joints.end(),
                                                      [](const Joint& j) { return j.kind == Joint::Tailhook; });
                     if (!hasHook) {
-                        rootMt->addChild(buildArticulatedTailhookNode(hookSpec, rootMt->matrix));
+                        vsg::MatrixTransform* attachParent = rootMt;
+                        vsg::dmat4 parentInModel = rootMt->matrix;
+                        const Joint* tailSec = nullptr;
+                        const Joint* centreSec = nullptr;
+                        for (const auto& j : preRig.joints) {
+                            if (j.kind != Joint::Section || !j.node) continue;
+                            if (j.section == "tail") tailSec = &j;
+                            else if (j.section == "centre") centreSec = &j;
+                        }
+                        if (tailSec && tailSec->node) {
+                            attachParent = const_cast<vsg::MatrixTransform*>(tailSec->node);
+                            parentInModel = tailSec->inModel;
+                        } else if (centreSec && centreSec->node) {
+                            attachParent = const_cast<vsg::MatrixTransform*>(centreSec->node);
+                            parentInModel = centreSec->inModel;
+                        }
+                        attachParent->addChild(buildArticulatedTailhookNode(hookSpec, parentInModel));
                     }
                 }
             }
@@ -2743,11 +2771,16 @@ void VehicleVisuals::applyPlasticMeshDeformation(std::size_t index) {
     }
     for (auto& [j, tf] : pendingXf) pose.transforms[j] = std::move(tf);
     for (auto& [j, sw] : pendingSw) pose.flameSwitches[j] = std::move(sw);
+    retireObject(pose.normal);
     pose.normal = deformed;
     auto& hChildren = highlight_[index]->children;
     const bool sharedHighlight = (hChildren.size() >= 2 && hChildren[1].node == hChildren[0].node);
+    retireObject(hChildren[0].node);
     hChildren[0].node = deformed;
-    if (sharedHighlight) hChildren[1].node = deformed;
+    if (sharedHighlight) {
+        retireObject(hChildren[1].node);
+        hChildren[1].node = deformed;
+    }
     deform_[index].meshDeformed = true;
     deform_[index].appliedDeform = saved.overallDamage;
 }
@@ -2831,12 +2864,24 @@ std::string VehicleVisuals::storeType(const std::string& card) {
     return name.empty() ? std::string() : "jsbsim:" + name;
 }
 
+void VehicleVisuals::retireObject(vsg::ref_ptr<vsg::Object> obj) {
+    if (obj) retireRing_[retireSlot_].push_back(std::move(obj));
+}
+
+void VehicleVisuals::advanceRetireRing() {
+    retireSlot_ = (retireSlot_ + 1u) % kRetireFrames;
+    retireRing_[retireSlot_].clear();
+}
+
 void VehicleVisuals::resetCarriage(std::size_t index) {
     if (index >= carried_.size()) return;
     carried_[index].clear();
     stationsShown_[index].clear();
     bayOpen_[index].clear();
-    storeSwitch_[index]->children[0].node = vsg::Group::create();
+    if (!storeSwitch_[index]->children.empty()) {
+        retireObject(storeSwitch_[index]->children[0].node);
+        storeSwitch_[index]->children[0].node = vsg::Group::create();
+    }
 }
 
 void VehicleVisuals::setStores(std::size_t index, const std::vector<Carried>& stores) {
@@ -2859,7 +2904,10 @@ void VehicleVisuals::setStores(std::size_t index, const std::vector<Carried>& st
         xf->addChild(m.normal);
         group->addChild(xf);
     }
-    storeSwitch_[index]->children[0].node = group;
+    if (!storeSwitch_[index]->children.empty()) {
+        retireObject(storeSwitch_[index]->children[0].node);
+        storeSwitch_[index]->children[0].node = group;
+    }
 }
 
 void VehicleVisuals::setTailhookPosition(std::size_t index, double deployed01) {
@@ -2887,6 +2935,18 @@ void VehicleVisuals::setBayDoors(std::size_t index, const std::vector<std::pair<
 
 void VehicleVisuals::assign(std::size_t index, const Model& m) {
     Pose& pose = poses_[index];
+    // Defer destruction of any GPU subgraphs/UBOs still referenced by in-flight command buffers.
+    retireObject(pose.normal);
+    retireObject(pose.geometry);
+    retireObject(pose.tacviewNode);
+    retireObject(pose.tacviewState);
+    for (auto& ubo : pose.wheelUbos) retireObject(ubo);
+    if (index < highlight_.size() && highlight_[index]) {
+        for (auto& ch : highlight_[index]->children) retireObject(ch.node);
+    }
+    if (index < segState_.size() && segState_[index]) {
+        for (auto& ch : segState_[index]->children) retireObject(ch);
+    }
     pose = Pose{};
     if (index < deform_.size()) deform_[index] = DeformState{};
     if (index < cgGroundOffsetM_.size()) cgGroundOffsetM_[index] = 0.0;
@@ -2946,12 +3006,19 @@ void VehicleVisuals::assign(std::size_t index, const Model& m) {
             // made after the scene was compiled: compiled now (once; without a
             // compiler it is compiled with the scene it is part of)
             const std::size_t f = index * Exhaust::kPerSlot + k;
+            bool flameReady = true;
             if (compiler_ && f < flameCompiled_.size() && !flameCompiled_[f]) {
                 auto flameGrp = flame.cast<vsg::Group>();
                 if (!flameGrp || !flameGrp->children.empty()) {
-                    if (!compiler_(flame)) LOG_WARN("world") << "could not compile an engine's exhaust";
+                    if (!compiler_(flame)) {
+                        LOG_WARN("world") << "could not compile an engine's exhaust";
+                        flameReady = false;
+                    }
                 }
-                flameCompiled_[f] = 1;
+                if (flameReady) flameCompiled_[f] = 1;
+            }
+            if (!flameReady) {
+                sw->children[1].node = vsg::Group::create();
             }
             // B-57: legacy 8-engine GLBs (e.g. b52h.glb) repeat fsim:afterburner:0..3 for engines 4..7;
             // map the second occurrence of engine index e to logical engine e + 4 so all 8 engines operate independently.
@@ -2964,7 +3031,7 @@ void VehicleVisuals::assign(std::size_t index, const Model& m) {
                 if (logicalEngine < static_cast<int>(seenEngine.size()))
                     ++seenEngine[static_cast<std::size_t>(logicalEngine)];
             }
-            pose.flames[j] = static_cast<int>(k);
+            pose.flames[j] = flameReady ? static_cast<int>(k) : -1;
             pose.flameEngines[j] = logicalEngine;
             pose.flameSwitches[j] = sw;
             ++k;
@@ -3139,6 +3206,7 @@ void VehicleVisuals::clearWeaponControls() {
 }
 
 void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::TacticalOverlayFrameV1* tactical) {
+    advanceRetireRing();
     const std::size_t n = std::min(states.size(), transforms_.size());
     double clock = std::numeric_limits<double>::quiet_NaN();
     shownFlames_.clear();
@@ -3699,6 +3767,8 @@ TacviewForce VehicleVisuals::classifyTacviewForce(const std::string& faction,
 void VehicleVisuals::buildSlotTacviewNode(std::size_t index, const Model& m) {
     if (index >= poses_.size() || index >= highlight_.size()) return;
     Pose& pose = poses_[index];
+    retireObject(pose.tacviewNode);
+    retireObject(pose.tacviewState);
     pose.tacviewNode.reset();
     pose.tacviewState.reset();
     pose.tacviewUbo.reset();
@@ -3708,6 +3778,7 @@ void VehicleVisuals::buildSlotTacviewNode(std::size_t index, const Model& m) {
 
     auto& children = highlight_[index]->children;
     while (children.size() < 3) highlight_[index]->addChild(false, children[0].node);
+    retireObject(children[2].node);
 
     vsg::ref_ptr<vsg::Node> geom = m.tacviewGeometry ? m.tacviewGeometry : default_.tacviewGeometry;
     const Rig& rig = m.tacviewGeometry ? m.tacviewRig : default_.tacviewRig;
@@ -3725,6 +3796,7 @@ void VehicleVisuals::buildSlotTacviewNode(std::size_t index, const Model& m) {
         if (index < slotTacviewState_.size() && slotTacviewState_[index] && slotTacviewUbo_[index]) {
             // Reuse the slot's precompiled StateGroup + UBO descriptor set (compiled once at startup)
             // so spawning missiles or swapping already-loaded models never triggers runtime viewer.compile().
+            for (auto& oldCh : slotTacviewState_[index]->children) retireObject(oldCh);
             slotTacviewState_[index]->children.assign(1, slotGeom);
             TacviewEntityShaderLibrary::writeEntityUbo(*slotTacviewUbo_[index], force, isSel, scale);
             pose.tacviewState = slotTacviewState_[index];

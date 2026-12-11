@@ -1031,9 +1031,11 @@ void World::stepGroundContacts(double dt) {
         gc.maxSinkSpeedMs = std::max(gc.maxSinkSpeedMs, effectiveSinkMs);
         gc.scraping = !activeProbes.empty();
 
-        // 5a. Catastrophic impact -> trigger authoritative terrain arrest in LightweightDebris mode.
+        // 5a. Catastrophic impact -> trigger authoritative terrain/carrier-deck arrest.
         if (grade == ms::damage::GroundContactGrade::CatastrophicImpact) {
-            if (destructionMode_ == DestructionModeV1::LightweightDebris && contactSrc) {
+            const bool allowArrest = (destructionMode_ == DestructionModeV1::LightweightDebris) ||
+                                     (surfaceKind == ContactSurfaceKind::CarrierDeck);
+            if (allowArrest && contactSrc) {
                 contactSrc->arrestOnTerrainV1();
                 pool_->refreshState(s);
                 afterStates_[s] = pool_->states()[s];
