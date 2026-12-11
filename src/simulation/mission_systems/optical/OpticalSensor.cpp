@@ -407,7 +407,8 @@ public:
         geom::velocityEcef(own, ownVelEcef);
         const std::uint32_t ownId = scene.ownEntity();
 
-        // Hoist astronomical Sun ephemeris & upward solar path transmittance once per sensor step.
+        // Hoist astronomical Sun ephemeris, upward solar path transmittance, and supersonic
+        // aerodynamic IR window/dome thermal self-emission BLIP noise factor once per sensor step.
         double sunDirStep[3] = {};
         double tauSunStep = 0.0;
         if (!uvOnly_ && std::isfinite(env.epochUtcSeconds) && env.epochUtcSeconds > 0.0) {
@@ -419,6 +420,9 @@ public:
                 }
             }
         }
+        const double domeNoiseStep =
+            uvOnly_ ? 1.0
+                    : aeroDomeNoiseFactor(own.mach, own.altitudeMslM, bandMinUm_, bandMaxUm_, env.temperatureSeaLevelK);
 
         laserRanged_ = false;
         hasLaserSpot_ = false;
@@ -494,7 +498,7 @@ public:
             const double sunGlare = (tauSunStep > 1e-6)
                                         ? solarGlareFromPrecomputed(los, sunDirStep, tauSunStep, bandMinUm_, bandMaxUm_)
                                         : 1.0;
-            const double neiEff = neiWm2_ * (lookDown ? lookdownFactor_ : 1.0) * sunGlare;
+            const double neiEff = neiWm2_ * (lookDown ? lookdownFactor_ : 1.0) * sunGlare * domeNoiseStep;
             const double snr = irradiance / std::max(neiEff, 1e-24);
             if (!(snr >= 1.0)) return;
 
@@ -913,6 +917,50 @@ double kineticSkinTemperatureK(double ambientK, double mach, double recoveryFact
     const double m = std::max(0.0, std::isfinite(mach) ? mach : 0.0);
     const double r = std::clamp(std::isfinite(recoveryFactor) ? recoveryFactor : 0.85, 0.0, 1.0);
     return ambientK * (1.0 + r * 0.2 * m * m);
+}
+
+double aeroDomeSelfRadianceWm2Sr(double mach, double altitudeMslM, double lowUm, double highUm,
+                                 double ambientSeaLevelK) noexcept {
+    if (!std::isfinite(mach) || !(mach > 0.0) || !std::isfinite(lowUm) || !std::isfinite(highUm) ||
+        !(highUm > lowUm) || !(lowUm > 0.0) || highUm < 0.4) {
+        return 0.0;
+    }
+    const double ambK = isaTemperatureK(altitudeMslM, ambientSeaLevelK);
+    const double domeK = kineticSkinTemperatureK(ambK, mach, 0.85);
+    constexpr double kRefDomeK = 310.0; // Subsonic/ambient window floor (no aero-heating veil below 37 deg C)
+    if (!(domeK > kRefDomeK)) return 0.0;
+
+    // Temperature-dependent IR window/dome emissivity (Harris, Materials for Infrared Windows and Domes,
+    // SPIE Press 1999; Klein SPIE 1993): sapphire multiphonon absorption rises sharply above 400 K in MWIR;
+    // ZnS/Ge windows exhibit higher thermal self-emission in LWIR.
+    const double midUm = 0.5 * (lowUm + highUm);
+    const double dT = domeK - kRefDomeK;
+    double eps = 0.0;
+    if (midUm <= 2.2) {
+        eps = std::clamp(0.015 * std::exp(0.0035 * dT), 0.015, 0.30);
+    } else if (midUm <= 6.5) {
+        eps = std::clamp(0.025 * std::exp(0.0048 * dT), 0.025, 0.45);
+    } else {
+        eps = std::clamp(0.035 * std::exp(0.0052 * dT), 0.035, 0.55);
+    }
+    const double radDome = std::pow(domeK, 4) * planckBandFraction(domeK, lowUm, highUm);
+    const double radRef = std::pow(kRefDomeK, 4) * planckBandFraction(kRefDomeK, lowUm, highUm);
+    const double excess = (eps * kStefanBoltzmann / kPi) * std::max(0.0, radDome - radRef);
+    return (std::isfinite(excess) && excess > 0.0) ? excess : 0.0;
+}
+
+double aeroDomeNoiseFactor(double mach, double altitudeMslM, double lowUm, double highUm,
+                           double ambientSeaLevelK) noexcept {
+    const double domeRad = aeroDomeSelfRadianceWm2Sr(mach, altitudeMslM, lowUm, highUm, ambientSeaLevelK);
+    if (!(domeRad > 0.0)) return 1.0;
+    // Background-Limited Infrared Photodetector (BLIP) photon shot-noise scaling:
+    // NEI_eff / NEI_0 = sqrt(1 + L_dome / L_sky_ref), where L_sky_ref is nominal 260 K sky/window background.
+    const double midUm = 0.5 * (lowUm + highUm);
+    const double skyFloor = (midUm <= 2.2) ? 0.02 : ((midUm <= 6.5) ? 0.05 : 2.0);
+    const double skyRef = std::max(
+        skyFloor, (kStefanBoltzmann / kPi) * std::pow(260.0, 4) * planckBandFraction(260.0, lowUm, highUm));
+    const double factor = std::sqrt(1.0 + domeRad / skyRef);
+    return (std::isfinite(factor) && factor >= 1.0) ? factor : 1.0;
 }
 
 double weatherOpticalTransmittance(double rangeM, double hSensorM, double hTargetM,

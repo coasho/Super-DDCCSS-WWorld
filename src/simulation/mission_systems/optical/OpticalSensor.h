@@ -22,6 +22,19 @@ double isaTemperatureK(double altitudeM, double seaLevelK = 288.15) noexcept;
 /// T_skin = T_amb * (1 + r * 0.2 * M^2), default turbulent recovery factor r = 0.85.
 double kineticSkinTemperatureK(double ambientK, double mach, double recoveryFactor = 0.85) noexcept;
 
+/// Supersonic aerodynamic IR window/dome thermal self-emission veil radiance (W / (m^2 sr))
+/// over passband [lowUm, highUm] (Harris, Materials for Infrared Windows and Domes, SPIE 1999;
+/// Klein 1993). Returns exact 0.0 for solar-blind UV (`highUm < 0.4`) or subsonic/cool domes
+/// (`T_dome <= 310 K`).
+double aeroDomeSelfRadianceWm2Sr(double mach, double altitudeMslM, double lowUm, double highUm,
+                                 double ambientSeaLevelK = 288.15) noexcept;
+
+/// Multiplicative BLIP shot-noise NEI factor (>= 1.0) caused by supersonic aerodynamic heating
+/// of the sensor's sapphire/ZnS optical window/dome. Returns exact 1.0 for UV or cool domes
+/// (`T_dome <= 310 K`), preserving all subsonic IRST/DAS baselines bit-for-bit.
+double aeroDomeNoiseFactor(double mach, double altitudeMslM, double lowUm, double highUm,
+                           double ambientSeaLevelK = 288.15) noexcept;
+
 /// Altitude-stratified Beer-Lambert + Kruse visibility + cloud/precipitation optical
 /// transmittance in [0, 1] over passband [lowUm, highUm] along slant path `rangeM`.
 double atmosphericTransmittance(double rangeM, double hSensorM, double hTargetM,

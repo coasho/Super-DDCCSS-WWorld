@@ -1029,6 +1029,7 @@ void World::sense() {
             double lastBaseDensityWHz = 0.0;
         };
         mutable std::vector<CachedNoiseJammer> cachedJammers_;
+        mutable std::vector<ms::ea::DrfmGhost> deceptionGhostsBuf_;
         mutable bool cachedJammersInit_ = false;
         Scene(const World& w, Span<const sim::VehicleState> s) : world(w), states(s) {}
         std::size_t targets(std::uint32_t* ids, const sim::VehicleState** out, std::size_t max) const override {
@@ -1239,7 +1240,7 @@ void World::sense() {
             const double cb = std::cos(beamElevationRad);
             const double beamBody[3] = {cb * std::cos(beamAzimuthRad), cb * std::sin(beamAzimuthRad), -std::sin(beamElevationRad)};
             const double sy = beamBody[1], sz = beamBody[2];
-            std::vector<ms::ea::DrfmGhost> ghosts;
+            auto& ghosts = deceptionGhostsBuf_;
             for (const ms::Emission& e : world.deceptionJammers_) {
                 if (!e.state || e.entity == own) continue;
                 const double overlap = ms::ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, frequencyHz, bandwidthHz);
@@ -1323,6 +1324,12 @@ void World::sense() {
                                  ? world.environment_.windGustMs
                                  : 0.0;
             return w + 0.4 * g;
+        }
+        double surfaceRefractivityN() const override {
+            return ms::radar::MeasurementErrors::surfaceRefractivityN(
+                world.environment_.temperatureSeaLevelK,
+                world.environment_.pressureSeaLevelPa,
+                world.environment_.humidity);
         }
         const std::vector<ms::Emission>& emissions() const override { return world.emissions_; }
         const sim::EnvironmentState& environment() const override { return world.environment_; }
@@ -1488,8 +1495,6 @@ void World::sense() {
             const double ageS = std::max(0.0, simTime_ - d.launchTimeS);
             if (ageS >= d.lifeS) continue;
             if (d.kind == ms::countermeasure::Kind::Flare) {
-                const double intensity = ms::countermeasure::flareIntensityWSr(d, ageS);
-                if (!(intensity > 0.0)) continue;
                 ms::Decoy flare;
                 flare.id = d.id;
                 flare.kind = ms::Decoy::Kind::Flare;
@@ -1503,6 +1508,17 @@ void World::sense() {
                 flare.state.latitudeRad = lat;
                 flare.state.longitudeRad = lon;
                 flare.state.altitudeMslM = std::max(0.0, alt);
+                const double pRatio = ms::countermeasure::isaPressureRatio(
+                    flare.state.altitudeMslM, environment_.temperatureSeaLevelK, environment_.pressureSeaLevelPa);
+                const double windFromRad = units::degreesToRadians(environment_.windDirectionDeg);
+                const double wN = -environment_.windSpeedMs * std::cos(windFromRad);
+                const double wE = -environment_.windSpeedMs * std::sin(windFromRad);
+                const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
+                const double wEcef[3] = {-sl * co * wN - so * wE, -sl * so * wN + co * wE, cl * wN};
+                const double relAirspeedMs = std::hypot(
+                    std::hypot(d.velocity.x - wEcef[0], d.velocity.y - wEcef[1]), d.velocity.z - wEcef[2]);
+                const double intensity = ms::countermeasure::flareIntensityWSr(d, ageS, pRatio, relAirspeedMs);
+                if (!(intensity > 0.0)) continue;
                 flare.intensityWSr = intensity;
                 activeFlares_.push_back(flare);
             } else {
@@ -1862,8 +1878,12 @@ std::optional<ms::RadioPath> World::radioPath(std::uint32_t from, std::uint32_t 
     o.frequencyHz = options.frequencyHz;
     o.polarization = options.polarization;
     o.timePercent = options.timePercent;
-    o.rainRateMmH = options.rainRateMmH;
-    o.rainHeightM = options.rainHeightM;
+    if (options.rainRateMmH > 0.0) {
+        o.rainRateMmH = options.rainRateMmH;
+        o.rainHeightM = options.rainHeightM;
+    } else {
+        applyEnvironmentRain(o);
+    }
     o.model = options.itm ? ms::rf::PathModel::Itm : ms::rf::PathModel::Auto;
     o.ground = ground_.get();
     const auto p = ms::rf::computePath({sa.latitudeRad, sa.longitudeRad, sa.altitudeMslM}, {sb.latitudeRad, sb.longitudeRad, sb.altitudeMslM}, o);
@@ -2090,6 +2110,21 @@ void World::stepGunProjectiles(double dt) {
                 proj.tracer = ((gunRoundsFiredCount_++ % 3ull) == 0ull);
                 const double subDt = dt * (1.0 - (static_cast<double>(r) + 0.5) / static_cast<double>(b.rounds));
                 spawned.emplace_back(proj, std::max(subDt, 1e-4));
+            }
+            // Newton's 3rd Law cannon recoil impulse with propellant gas jet blowdown factor
+            // (US Army Ballistics / GDOTS GAU-8/A ~44 kN & M61A1 ~15 kN datasheets: K_gas ~= 1.55).
+            constexpr double kPropellantGasRecoilFactor = 1.55;
+            const double totalImpulseNs =
+                static_cast<double>(b.rounds) * kPropellantGasRecoilFactor * b.projectileKg * b.muzzleMs;
+            if (totalImpulseNs > 0.0 && std::isfinite(totalImpulseNs)) {
+                const double ceRec = std::cos(b.elevationRad);
+                const double seRec = std::sin(b.elevationRad);
+                const double recoilBodyNs[3] = {
+                    -totalImpulseNs * ceRec,
+                    0.0,
+                    totalImpulseNs * seRec};
+                const double zeroMoment[3] = {0.0, 0.0, 0.0};
+                pool_->vehicle(s).applyImpulse(recoilBodyNs, zeroMoment);
             }
         }
     }

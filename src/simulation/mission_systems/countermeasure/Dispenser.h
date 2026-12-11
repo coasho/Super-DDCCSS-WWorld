@@ -76,14 +76,26 @@ double isaTemperatureK(double altitudeMslM, double seaLevelTempK = 288.15) noexc
 /// U.S. Standard Atmosphere 1976 / ICAO troposphere+stratosphere air density (kg/m^3) from altitude MSL and sea-level reference.
 double isaAirDensityKgM3(double altitudeMslM, double seaLevelTempK = 288.15, double seaLevelPressurePa = 101325.0) noexcept;
 
+/// U.S. Standard Atmosphere 1976 / ICAO ambient pressure ratio P(h) / 101325 Pa from altitude MSL and sea-level reference.
+double isaPressureRatio(double altitudeMslM, double seaLevelTempK = 288.15, double seaLevelPressurePa = 101325.0) noexcept;
+
+/// MTV pyrotechnic flare altitude-pressure (Vieille P^n + O2 afterburning, Koch 2012) and
+/// relative-airflow convective quenching factor (Pollock SPIE Vol. 7) in [0.08, 1.15].
+/// Returns exact 1.0 at standard sea-level static conditions (`pressureRatio = 1.0, relAirspeedMs = 0.0`).
+double flareEnvironmentFactor(double pressureRatio, double relAirspeedMs) noexcept;
+
 /// 3-phase MTV pyrotechnic flare burn factor in [0, 1]: ignition rise -> combustion plateau -> burnout tail.
 double flareBurnFactor(const Spec& spec, double ageS) noexcept;
 
-/// Instantaneous 3-5 um MWIR radiant intensity (W/sr) of a flare decoy at `ageS`.
-double flareIntensityWSr(const Decoy& decoy, double ageS) noexcept;
+/// Instantaneous 3-5 um MWIR radiant intensity (W/sr) of a flare decoy at `ageS`,
+/// scaled by live ambient pressure ratio `pressureRatio` and flare-relative airspeed `relAirspeedMs`.
+double flareIntensityWSr(const Decoy& decoy, double ageS,
+                         double pressureRatio = 1.0, double relAirspeedMs = 0.0) noexcept;
 
-/// Instantaneous effective MTV combustion temperature (K) at `ageS`.
-double flareTemperatureK(const Decoy& decoy, double ageS, double ambientK = 250.0) noexcept;
+/// Instantaneous effective MTV combustion temperature (K) at `ageS`,
+/// accounting for altitude pressure and wind-stream convective combustion degradation.
+double flareTemperatureK(const Decoy& decoy, double ageS, double ambientK = 250.0,
+                         double pressureRatio = 1.0, double relAirspeedMs = 0.0) noexcept;
 
 /// Instantaneous physical flare combustion envelope radius (m) at `ageS`.
 double flareCoreRadiusM(const Decoy& decoy, double ageS) noexcept;

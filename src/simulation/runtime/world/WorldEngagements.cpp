@@ -237,6 +237,13 @@ ms::components::ThermalSceneFrameV1 thermalBackground(const ms::components::Rece
     frame.groundHorizonCosine=-std::sqrt(std::max(0.,1-ratio*ratio));
     frame.skyRadianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(policy.skyTemperatureK,1,policy.lowUm,policy.highUm);
     frame.groundRadianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(policy.groundTemperatureK,1,policy.lowUm,policy.highUm);
+    // Supersonic aerodynamic IR dome thermal self-emission veil (Harris SPIE 1999; 0.0 below T_dome <= 310 K).
+    const double domeVeilRad = ms::optical::aeroDomeSelfRadianceWm2Sr(
+        own.mach, own.altitudeMslM, policy.lowUm, policy.highUm, env.temperatureSeaLevelK);
+    if (domeVeilRad > 0.0) {
+        frame.skyRadianceWm2Sr += domeVeilRad;
+        frame.groundRadianceWm2Sr += domeVeilRad;
+    }
 
     // Astronomical Solar Disc (5778 K Planck blackbody, 0.533 deg diameter) + optical dome veiling glare.
     // Strictly inactive when env.epochUtcSeconds <= 0, nighttime, attenuated by overhead clouds, or >98 deg behind seeker boresight.
@@ -311,9 +318,17 @@ void appendThermalFlare(ms::components::ThermalSceneFrameV1& frame,const ms::com
     // Equal-area square half-width sqrt(pi)/2 * R_core so (2*radius)^2 == pi * R_core^2 preserves exact Stefan-Boltzmann W/sr.
     const double radius=std::max(0.04,ms::countermeasure::flareCoreRadiusM(decoy,age)*0.886226925452758);
     flare.widthRad=flare.heightRad=2*std::atan2(radius,range);
-    const double temperature=ms::countermeasure::flareTemperatureK(decoy,age,policy.groundTemperatureK);
+    const auto decoyTerm=terminal(V{decoy.position.x,decoy.position.y,decoy.position.z});
+    const double decoyAltM=decoyTerm.heightM;
+    const double pRatio=ms::countermeasure::isaPressureRatio(decoyAltM,env.temperatureSeaLevelK,env.pressureSeaLevelPa);
+    const double wFrom=env.windDirectionDeg*(units::kPi/180.0);
+    const double wN=-env.windSpeedMs*std::cos(wFrom),wE=-env.windSpeedMs*std::sin(wFrom);
+    const double dSl=std::sin(decoyTerm.latitudeRad),dCl=std::cos(decoyTerm.latitudeRad);
+    const double dSo=std::sin(decoyTerm.longitudeRad),dCo=std::cos(decoyTerm.longitudeRad);
+    const double wEcefX=-dSl*dCo*wN-dSo*wE,wEcefY=-dSl*dSo*wN+dCo*wE,wEcefZ=dCl*wN;
+    const double relSpdMs=std::hypot(std::hypot(decoy.velocity.x-wEcefX,decoy.velocity.y-wEcefY),decoy.velocity.z-wEcefZ);
+    const double temperature=ms::countermeasure::flareTemperatureK(decoy,age,policy.groundTemperatureK,pRatio,relSpdMs);
     flare.radianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(temperature,policy.flareEmissivity,policy.lowUm,policy.highUm);
-    const double decoyAltM=terminal(V{decoy.position.x,decoy.position.y,decoy.position.z}).heightM;
     const double weatherTau=ms::optical::weatherOpticalTransmittance(range,ownAltM,decoyAltM,env,policy.lowUm,policy.highUm);
     flare.transmission=atmosphericIrTransmission(policy.extinctionPerM,range,ownAltM,decoyAltM,env,policy.lowUm,policy.highUm);
     if (weatherTau < 0.999) {

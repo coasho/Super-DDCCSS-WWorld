@@ -70,7 +70,30 @@ ipc::CombatVfxFrameV1 World::collectCombatVfxFrame() const {
             w.lifeS = static_cast<float>(std::max(d.lifeS, 0.1));
             if (d.kind == ms::countermeasure::Kind::Flare) {
                 w.kind = static_cast<std::uint8_t>(ipc::DecoyKindV1::Flare);
-                w.intensityOrSigma = static_cast<float>(ms::countermeasure::flareIntensityWSr(d, ageS));
+                constexpr double kWgsA = 6378137.0, kWgsE2 = 0.0066943799901413165;
+                const double pHoriz = std::hypot(d.position.x, d.position.y);
+                const double fLon = std::atan2(d.position.y, d.position.x);
+                double fLat = std::atan2(d.position.z, pHoriz * (1.0 - kWgsE2));
+                for (int it = 0; it < 5; ++it) {
+                    const double sLat = std::sin(fLat);
+                    const double nRad = kWgsA / std::sqrt(1.0 - kWgsE2 * sLat * sLat);
+                    fLat = std::atan2(d.position.z + kWgsE2 * nRad * sLat, pHoriz);
+                }
+                const double fSl = std::sin(fLat), fCl = std::cos(fLat);
+                const double nRad = kWgsA / std::sqrt(1.0 - kWgsE2 * fSl * fSl);
+                const double fAlt = pHoriz * fCl + (d.position.z + kWgsE2 * nRad * fSl) * fSl - nRad;
+                const double pRatio = ms::countermeasure::isaPressureRatio(
+                    std::max(0.0, fAlt), environment_.temperatureSeaLevelK, environment_.pressureSeaLevelPa);
+                const double wFrom = units::degreesToRadians(environment_.windDirectionDeg);
+                const double wN = -environment_.windSpeedMs * std::cos(wFrom);
+                const double wE = -environment_.windSpeedMs * std::sin(wFrom);
+                const double fSo = std::sin(fLon), fCo = std::cos(fLon);
+                const double wEx = -fSl * fCo * wN - fSo * wE;
+                const double wEy = -fSl * fSo * wN + fCo * wE;
+                const double wEz = fCl * wN;
+                const double relSpdMs = std::hypot(
+                    std::hypot(d.velocity.x - wEx, d.velocity.y - wEy), d.velocity.z - wEz);
+                w.intensityOrSigma = static_cast<float>(ms::countermeasure::flareIntensityWSr(d, ageS, pRatio, relSpdMs));
                 w.bloomRadiusM = static_cast<float>(ms::countermeasure::flareCoreRadiusM(d, ageS));
             } else {
                 w.kind = static_cast<std::uint8_t>(ipc::DecoyKindV1::Chaff);

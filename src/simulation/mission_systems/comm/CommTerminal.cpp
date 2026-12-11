@@ -2,6 +2,7 @@
 #include "simulation/mission_systems/ea/Jammer.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -111,6 +112,22 @@ public:
                                                : 0.0;
             iffJammed_ = ownJamDeg1090Db > 15.0;
 
+            // Pre-collect active 1030 MHz noise jammers once outside the target loop (O(E + N*J_1030) instead of O(N*E)).
+            struct Jammer1030 {
+                const Emission* em = nullptr;
+                double overlap = 0.0;
+            };
+            std::array<Jammer1030, 32> jammers1030{};
+            std::size_t jammer1030Count = 0;
+            for (const Emission& e : scene.emissions()) {
+                if (jammer1030Count >= jammers1030.size()) break;
+                if (e.mode != EmitterMode::Jammer || !e.state ||
+                    e.state->crashed || e.state->diverged ||
+                    e.deceptionMode != EaDeceptionModeV1::Noise) continue;
+                const double ov1030 = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, kIffInterrogateHz, kIffBwHz);
+                if (ov1030 > 0.0) jammers1030[jammer1030Count++] = {&e, ov1030};
+            }
+
             std::uint32_t ids[512];
             const sim::VehicleState* targets[512];
             const std::size_t n = scene.targets(ids, targets, 512);
@@ -123,12 +140,9 @@ public:
 
                 // Evaluate 1030 MHz noise jamming at the target transponder using full terrain/horizon + rain path loss
                 double tgtJ01030 = 0.0;
-                for (const Emission& e : scene.emissions()) {
-                    if (e.mode != EmitterMode::Jammer || !e.state || e.entity == ids[k] ||
-                        e.state->crashed || e.state->diverged ||
-                        e.deceptionMode != EaDeceptionModeV1::Noise) continue;
-                    const double ov1030 = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, kIffInterrogateHz, kIffBwHz);
-                    if (!(ov1030 > 0.0)) continue;
+                for (std::size_t ji = 0; ji < jammer1030Count; ++ji) {
+                    const Emission& e = *jammers1030[ji].em;
+                    if (e.entity == ids[k]) continue;
                     double loss1030JamDb = scene.pairPathLossDb(e.entity, ids[k], kIffInterrogateHz);
                     if (!std::isfinite(loss1030JamDb)) {
                         const double dx = targets[k]->positionEcef[0] - e.state->positionEcef[0];
@@ -138,7 +152,7 @@ public:
                         loss1030JamDb = 20.0 * std::log10(4.0 * kPi * jr * kIffInterrogateHz / kLight);
                     }
                     const double txGain = e.gainTowardsDbi(targets[k]->positionEcef);
-                    tgtJ01030 += ea::receivedJammerDensityWHz(e.powerW, txGain, 0.0, loss1030JamDb, e.bandwidthHz, ov1030);
+                    tgtJ01030 += ea::receivedJammerDensityWHz(e.powerW, txGain, 0.0, loss1030JamDb, e.bandwidthHz, jammers1030[ji].overlap);
                 }
                 const double tgtJamDeg1030Db = (tgtJ01030 > 0.0)
                                                    ? (10.0 * std::log10(1.0 + tgtJ01030 / (n0 * iffAjLin)))

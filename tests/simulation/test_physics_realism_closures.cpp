@@ -7872,3 +7872,458 @@ TEST_CASE("Pass 19 physics realism & performance closures: Miller-Brown rough se
         CHECK(maxManeuverProb > 0.65); // IMM-JPDA decisively detects the 7g maneuver and updates mode probabilities!
     }
 }
+
+TEST_CASE("Pass 20: Cannon recoil impulse, MTV flare altitude/wind quenching, supersonic IR dome BLIP noise, weapon datalink thermal/aft-antenna budget, and ITU-R P.453 tropospheric refraction",
+          "[physics][pass20]") {
+    using namespace fsim;
+
+    auto setParam = [](ms::Card& card, const char* key, double val, const char* unit) {
+        ms::Parameter p{};
+        p.value = val;
+        p.unit = unit;
+        card.parameters[key] = p;
+    };
+
+    // 1. Closure 1: Cannon firing recoil impulse & propellant gas momentum conservation (A-10C GAU-8/A).
+    {
+        auto makeWorld = [](const char* name) {
+            session::WorldOptions opt;
+            opt.name = name;
+            opt.seed = 20001;
+            opt.terrain = false;
+            opt.publish = false;
+            opt.dt = 1.0 / 120.0;
+            opt.frameSkip = 4;
+            return std::make_unique<session::World>(opt);
+        };
+        auto wFire = makeWorld("pass20-recoil-fire");
+        auto wSilent = makeWorld("pass20-recoil-silent");
+
+        session::VehicleSpec specFire;
+        specFire.name = "a10-fire";
+        specFire.type = "jsbsim:a10c";
+        specFire.initial.latitudeDeg = 37.5;
+        specFire.initial.longitudeDeg = -122.0;
+        specFire.initial.altitudeMslM = 2000.0;
+        specFire.initial.airspeedTrueMs = 175.0;
+        specFire.initial.headingDeg = 90.0;
+
+        session::VehicleSpec specSilent = specFire;
+        specSilent.name = "a10-silent";
+
+        const std::uint32_t idFire = wFire->createVehicle(specFire);
+        const std::uint32_t idSilent = wSilent->createVehicle(specSilent);
+        REQUIRE(idFire != 0u);
+        REQUIRE(idSilent != 0u);
+
+        int gunIdx = -1;
+        const auto* host = wFire->missionSystems(idFire);
+        REQUIRE(host != nullptr);
+        for (std::size_t i = 0; i < host->payloads().size(); ++i) {
+            if (host->payloads()[i].family == ms::Family::Gun) {
+                gunIdx = static_cast<int>(i);
+                break;
+            }
+        }
+        REQUIRE(gunIdx >= 0);
+
+        ms::StateCommand opGun{};
+        opGun.payload = static_cast<std::uint16_t>(gunIdx);
+        opGun.state = ms::PayloadState::Operate;
+        REQUIRE(wFire->submit(idFire, opGun).accepted());
+
+        // Step 2.0 s to let both A-10Cs settle identically and bring GAU-8 to Operate state
+        wFire->step(60);
+        wSilent->step(60);
+
+        ms::PayloadTask fireTask{};
+        fireTask.payload = static_cast<std::uint16_t>(gunIdx);
+        fireTask.kind = ms::TaskKind::Fire;
+        fireTask.rounds = 90; // ~1.4 s GAU-8/A 30 mm burst (~40 kN continuous recoil!)
+        REQUIRE(wFire->submit(idFire, fireTask).accepted());
+
+        wFire->step(45); // 1.5 s
+        wSilent->step(45);
+
+        const sim::VehicleState* stFire = wFire->vehicleState(idFire);
+        const sim::VehicleState* stSilent = wSilent->vehicleState(idSilent);
+        REQUIRE(stFire != nullptr);
+        REQUIRE(stSilent != nullptr);
+        REQUIRE_FALSE(stFire->crashed);
+        REQUIRE_FALSE(stFire->diverged);
+        const double dvRecoilMs = stSilent->airspeedTrueMs - stFire->airspeedTrueMs;
+        // 90 rounds * 1.55 * 0.395 kg * 1010 m/s ~= 55.6 kN*s on ~16-19 t A-10C -> ~2.0..4.5 m/s deceleration!
+        CHECK(dvRecoilMs > 1.2);
+        CHECK(dvRecoilMs < 8.0);
+    }
+
+    // 2. Closure 2: MTV pyrotechnic flare altitude pressure (P^n) and relative-airflow convective quenching.
+    {
+        CHECK(ms::countermeasure::flareEnvironmentFactor(1.0, 0.0) == Catch::Approx(1.0));
+        const double pSl = ms::countermeasure::isaPressureRatio(0.0);
+        const double p10k = ms::countermeasure::isaPressureRatio(10000.0);
+        const double p15k = ms::countermeasure::isaPressureRatio(15000.0);
+        CHECK(pSl == Catch::Approx(1.0).margin(1e-4));
+        CHECK(p10k == Catch::Approx(0.2615).margin(0.01));
+        CHECK(p15k < p10k);
+
+        ms::countermeasure::Decoy flare{};
+        flare.kind = ms::countermeasure::Kind::Flare;
+        flare.lifeS = flare.spec.flareLifeS;
+        const double iSlStatic = ms::countermeasure::flareIntensityWSr(flare, 0.8, pSl, 0.0);
+        const double i10kStatic = ms::countermeasure::flareIntensityWSr(flare, 0.8, p10k, 0.0);
+        const double i15kStatic = ms::countermeasure::flareIntensityWSr(flare, 0.8, p15k, 0.0);
+        const double iSlFast = ms::countermeasure::flareIntensityWSr(flare, 0.8, pSl, 300.0);
+        const double i10kFast = ms::countermeasure::flareIntensityWSr(flare, 0.8, p10k, 300.0);
+
+        CHECK(i10kStatic < iSlStatic * 0.72);
+        CHECK(i10kStatic > iSlStatic * 0.45);
+        CHECK(i15kStatic < i10kStatic);
+        CHECK(iSlFast < iSlStatic * 0.78);
+        CHECK(i10kFast < i10kStatic);
+
+        const double tSl = ms::countermeasure::flareTemperatureK(flare, 0.8, 250.0, pSl, 0.0);
+        const double t10kFast = ms::countermeasure::flareTemperatureK(flare, 0.8, 223.0, p10k, 300.0);
+        CHECK(t10kFast < tSl - 120.0);
+    }
+
+    // 3. Closure 3: Supersonic aerodynamic IR window/dome thermal self-emission BLIP noise floor.
+    {
+        CHECK(ms::optical::aeroDomeSelfRadianceWm2Sr(2.5, 10000.0, 0.25, 0.28) == 0.0);
+        CHECK(ms::optical::aeroDomeNoiseFactor(2.5, 10000.0, 0.25, 0.28) == 1.0);
+        CHECK(ms::optical::aeroDomeSelfRadianceWm2Sr(0.85, 10000.0, 3.0, 5.0) == 0.0);
+        CHECK(ms::optical::aeroDomeNoiseFactor(0.85, 10000.0, 3.0, 5.0) == 1.0);
+
+        const double radM20 = ms::optical::aeroDomeSelfRadianceWm2Sr(2.0, 10000.0, 3.0, 5.0);
+        const double radM30 = ms::optical::aeroDomeSelfRadianceWm2Sr(3.0, 10000.0, 3.0, 5.0);
+        const double nfM20 = ms::optical::aeroDomeNoiseFactor(2.0, 10000.0, 3.0, 5.0);
+        const double nfM30 = ms::optical::aeroDomeNoiseFactor(3.0, 10000.0, 3.0, 5.0);
+        CHECK(radM20 > 0.05);
+        CHECK(radM30 > radM20 * 10.0);
+        CHECK(nfM20 > 1.3);
+        CHECK(nfM30 > nfM20 * 2.0);
+
+        ms::Card irstCard;
+        irstCard.id = "pass20_irst";
+        irstCard.family = ms::Family::PassiveOptical;
+        setParam(irstCard, "wavelength_min_um", 3.0, "um");
+        setParam(irstCard, "wavelength_max_um", 5.0, "um");
+        setParam(irstCard, "nei_w_m2", 2.0e-11, "W/m^2");
+        setParam(irstCard, "detection_snr", 5.0, "1");
+        setParam(irstCard, "continuous", 1.0, "1");
+        setParam(irstCard, "all_round", 1.0, "1");
+        auto sensorSub = ms::optical::makeOpticalSensor(irstCard, 1);
+        auto sensorSup = ms::optical::makeOpticalSensor(irstCard, 1);
+        REQUIRE(sensorSub != nullptr);
+        REQUIRE(sensorSup != nullptr);
+
+        sim::VehicleState ownSub{}, ownSup{}, tgt{};
+        ownSub.latitudeRad = 0.0;
+        ownSub.longitudeRad = 0.0;
+        ownSub.altitudeMslM = 10000.0;
+        ownSub.positionEcef[0] = 6378137.0 + 10000.0;
+        ownSub.rotationBodyToEcef[0] = 1.0;
+        ownSub.rotationBodyToEcef[4] = 1.0;
+        ownSub.rotationBodyToEcef[8] = 1.0;
+        ownSub.mach = 0.85;
+        ownSub.airspeedTrueMs = 255.0;
+        ownSup = ownSub;
+        ownSup.mach = 2.4;
+        ownSup.airspeedTrueMs = 718.0;
+
+        tgt = ownSub;
+        tgt.positionEcef[0] = 6378137.0 + 10000.0 + 25000.0;
+        tgt.engineCount = 1;
+        tgt.throttlePosition[0] = 0.9;
+        tgt.afterburner[0] = 1.0;
+        tgt.thrustN[0] = 100000.0;
+
+        struct MiniOptScene final : ms::Scene {
+            const sim::VehicleState* targetPtr = nullptr;
+            std::vector<ms::Emission> ems;
+            sim::EnvironmentState env{};
+            std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+                if (max == 0 || !targetPtr) return 0;
+                ids[0] = 2u;
+                states[0] = targetPtr;
+                return 1;
+            }
+            double sigma(std::uint32_t, double, double, double&) const override { return 5.0; }
+            double pathLossDb(std::uint32_t, double) const override { return 100.0; }
+            const std::vector<ms::Emission>& emissions() const override { return ems; }
+            const sim::EnvironmentState& environment() const override { return env; }
+        } optScene;
+        optScene.targetPtr = &tgt;
+
+        Rng rngSub(777), rngSup(777);
+        sensorSub->step(1.0, ownSub, optScene, rngSub);
+        sensorSup->step(1.0, ownSup, optScene, rngSup);
+        std::vector<ms::Contact> cSub, cSup;
+        sensorSub->contacts(cSub);
+        sensorSup->contacts(cSup);
+        REQUIRE(cSub.size() == 1u);
+        REQUIRE(cSup.size() == 1u);
+        CHECK(cSub[0].strengthDb > cSup[0].strengthDb + 3.0);
+    }
+
+    // 4. Closure 4: Weapon midcourse datalink unjammed thermal-noise rain fade & aft-hemisphere antenna shielding.
+    {
+        auto testRadioExcess = [](double precip, double latSepDeg) {
+            session::WorldOptions opt;
+            opt.name = "pass20-wlink-rain";
+            opt.seed = 20005;
+            opt.terrain = false;
+            opt.publish = false;
+            opt.dt = 1.0 / 120.0;
+            opt.frameSkip = 4;
+            session::World w(opt);
+            sim::EnvironmentState env = w.environment();
+            env.precipitation = precip;
+            env.cloudCover = (precip > 0.0) ? 1.0 : 0.0;
+            env.cloudBaseM = 800.0;
+            w.setEnvironment(env);
+
+            session::VehicleSpec sp1;
+            sp1.name = "blue-1";
+            sp1.type = "jsbsim:f16c";
+            sp1.initial.latitudeDeg = 35.0;
+            sp1.initial.longitudeDeg = -117.0;
+            sp1.initial.altitudeMslM = 1500.0;
+            sp1.initial.airspeedTrueMs = 240.0;
+            sp1.initial.headingDeg = 0.0;
+            session::VehicleSpec sp2 = sp1;
+            sp2.name = "blue-2";
+            sp2.initial.latitudeDeg = 35.0 + latSepDeg;
+            const std::uint32_t s = w.createVehicle(sp1);
+            const std::uint32_t r = w.createVehicle(sp2);
+            REQUIRE(s != 0u);
+            REQUIRE(r != 0u);
+            ms::RadioPathOptions ro{};
+            ro.frequencyHz = 15.0e9;
+            const auto path = w.radioPath(s, r, ro);
+            REQUIRE(path.has_value());
+            return path->totalDb - path->freeSpaceDb;
+        };
+        const double exClear = testRadioExcess(0.0, 0.55);
+        const double exRain = testRadioExcess(1.0, 0.55);
+        CHECK(exRain > exClear + 40.0);
+
+        // End-to-end AIM-120D two-way datalink capability & live uplink in clear air
+        session::WorldOptions opt;
+        opt.name = "pass20-wlink-live";
+        opt.seed = 20004;
+        opt.terrain = false;
+        opt.publish = false;
+        opt.dt = 1.0 / 120.0;
+        opt.frameSkip = 4;
+        session::World w(opt);
+
+        session::VehicleSpec spShooter;
+        spShooter.name = "blue-f16";
+        spShooter.type = "jsbsim:f16c";
+        spShooter.initial.latitudeDeg = 35.0;
+        spShooter.initial.longitudeDeg = -117.0;
+        spShooter.initial.altitudeMslM = 5000.0;
+        spShooter.initial.airspeedTrueMs = 250.0;
+        spShooter.initial.headingDeg = 0.0;
+        const std::uint32_t shooter = w.createVehicle(spShooter);
+        REQUIRE(shooter != 0u);
+
+        int storesIdx = -1;
+        const auto* host = w.missionSystems(shooter);
+        REQUIRE(host != nullptr);
+        for (std::size_t i = 0; i < host->payloads().size(); ++i) {
+            if (host->payloads()[i].family == ms::Family::StoreStation) {
+                storesIdx = static_cast<int>(i);
+                break;
+            }
+        }
+        REQUIRE(storesIdx >= 0);
+        REQUIRE(w.loadStore(shooter, static_cast<std::uint16_t>(storesIdx), 1, "aim-120d") == ms::Reason::None);
+        setOperate(w, shooter, static_cast<std::uint16_t>(storesIdx), ms::PayloadState::Operate);
+        w.step(10);
+
+        ms::StrikeCommand sc{};
+        sc.payload = static_cast<std::uint16_t>(storesIdx);
+        sc.store = "aim-120d";
+        sc.quantity = 1;
+        sc.consent = true;
+        ms::CommandOptions cmdOpt{};
+        cmdOpt.source = control::Source::Override;
+        REQUIRE(w.submit(shooter, sc, cmdOpt).accepted());
+
+        std::uint32_t weaponId = 0u;
+        for (int k = 0; k < 240 && weaponId == 0u; ++k) {
+            w.step(1);
+            if (!w.weapons().empty()) weaponId = w.weapons().front().id;
+        }
+        REQUIRE(weaponId != 0u);
+        const auto cap = w.weaponLinkCapabilityV1(shooter, 0u, weaponId);
+        CHECK(cap.reason == ms::WeaponLinkReasonV1::None);
+        CHECK(cap.profile.direction == ms::WeaponLinkDirectionV1::TwoWay);
+        ms::WeaponAssessmentRequestV1 req{};
+        req.instance = w.weaponLinkInstanceV1();
+        req.weapon = weaponId;
+        req.requestId = 9001u;
+        req.periodS = 0.2;
+        req.durationS = 10.0;
+        const auto receipt = w.assessWeaponV1(shooter, 0u, req);
+        REQUIRE(receipt.accepted);
+        std::vector<ms::WeaponFeedbackV1> fb;
+        for (int k = 0; k < 60 && fb.empty(); ++k) {
+            w.step(3);
+            fb = w.weaponFeedbackV1(shooter, 0u, weaponId, receipt.assessment, 0u);
+        }
+        CHECK(!fb.empty());
+    }
+
+    // 5. Closure 5: ITU-R P.453-14 surface refractivity & Bean & Dutton / Blake tropospheric elevation bending.
+    {
+        using fsim::ms::radar::MeasurementErrors;
+        const double nsStd = MeasurementErrors::surfaceRefractivityN(288.15, 101325.0, 0.60);
+        const double nsDry = MeasurementErrors::surfaceRefractivityN(288.15, 101325.0, 0.0);
+        const double nsTrop = MeasurementErrors::surfaceRefractivityN(308.15, 101325.0, 0.90);
+        CHECK(nsDry == Catch::Approx(272.9).margin(1.5));
+        CHECK(nsStd == Catch::Approx(318.8).margin(2.0));
+        CHECK(nsTrop > 420.0);
+        CHECK(nsTrop > nsStd);
+        CHECK(nsStd > nsDry);
+
+        const double bendSl100k = MeasurementErrors::troposphericElevationBendingRad(0.0, 0.0, 100000.0, 315.0);
+        const double bend10k100k = MeasurementErrors::troposphericElevationBendingRad(10000.0, 10000.0, 100000.0, 315.0);
+        const double bendZenith = MeasurementErrors::troposphericElevationBendingRad(0.0, 50000.0, 50000.0, 315.0);
+        const double bendTrop = MeasurementErrors::troposphericElevationBendingRad(0.0, 0.0, 100000.0, nsTrop);
+        CHECK(bendSl100k == Catch::Approx(0.0021).margin(0.0003));
+        CHECK(bend10k100k < bendSl100k * 0.35);
+        CHECK(bendZenith == Catch::Approx(0.0).margin(1e-9));
+        CHECK(bendTrop > bendSl100k * 1.25);
+
+        struct RefractScene final : ms::radar::Scene {
+            sim::VehicleState tgt{};
+            double ns = 0.0;
+            std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+                if (max == 0) return 0;
+                ids[0] = 2u;
+                states[0] = &tgt;
+                return 1;
+            }
+            double sigma(std::uint32_t, double, double, double& fluct) const override {
+                fluct = 1.0;
+                return 50.0;
+            }
+            double pathLossDb(std::uint32_t, double) const override { return 110.0; }
+            double surfaceRefractivityN() const override { return ns; }
+        };
+
+        auto measureEl = [](double surfN) {
+            ms::radar::Spec sp;
+            sp.averagePowerW = 50000.0;
+            sp.frequencyHz = 10.0e9;
+            sp.aperture.widthM = 0.7;
+            sp.aperture.heightM = 0.7;
+            sp.aperture.electronic = true;
+            sp.angleFloorBeamwidths = 0.0001;
+            ms::radar::Radar rad(sp, 4242);
+            ms::radar::Search sr;
+            sr.azimuthCentreRad = 0.0;
+            sr.azimuthHalfWidthRad = 0.04;
+            sr.elevationCentreRad = 0.0;
+            sr.elevationHalfWidthRad = 0.04;
+            sr.rangeScaleM = 150000.0;
+            rad.search(sr, 0.0);
+
+            sim::VehicleState own{};
+            own.latitudeRad = 0.0;
+            own.longitudeRad = 0.0;
+            own.altitudeMslM = 100.0;
+            own.positionEcef[0] = 6378137.0 + 100.0;
+            own.attitudeEcefToBody[0] = 0.7071067811865475;
+            own.attitudeEcefToBody[1] = 0.0;
+            own.attitudeEcefToBody[2] = -0.7071067811865475;
+            own.attitudeEcefToBody[3] = 0.0;
+            own.altitudeAglM = 100.0;
+
+            RefractScene sc;
+            sc.ns = surfN;
+            sc.tgt = own;
+            sc.tgt.positionEcef[0] = 6378137.0 + 100.0;
+            sc.tgt.positionEcef[1] = 0.0;
+            sc.tgt.positionEcef[2] = 100000.0;
+            sc.tgt.altitudeMslM = 100.0;
+            sc.tgt.velocityBodyMs[0] = -250.0;
+
+            rad.step(0.5, own, sc);
+            REQUIRE_FALSE(rad.detections().empty());
+            return rad.detections().back().elevationRad;
+        };
+        const double elNoRefr = measureEl(0.0);
+        const double elTropRefr = measureEl(420.0);
+        CHECK(elTropRefr - elNoRefr > 0.0018);
+        CHECK(elTropRefr - elNoRefr < 0.0036);
+    }
+
+    // 6. Closure 6: CommTerminal pre-filtered 1030 MHz IFF jammer fast-path parity (clear vs jammed).
+    {
+        ms::Card commCard;
+        commCard.id = "pass20_iff_comm";
+        commCard.family = ms::Family::CommTerminal;
+        setParam(commCard, "iff_capable", 1.0, "1");
+        setParam(commCard, "iff_mode5", 0.0, "1");
+        auto comm = ms::comm_payload::makeCommTerminal(commCard, 1);
+        REQUIRE(comm != nullptr);
+
+        sim::VehicleState own{}, tgt{}, jam{};
+        own.positionEcef[0] = 6378137.0 + 5000.0;
+        own.altitudeMslM = 5000.0;
+        own.rotationBodyToEcef[0] = own.rotationBodyToEcef[4] = own.rotationBodyToEcef[8] = 1.0;
+        tgt = own;
+        tgt.positionEcef[1] = 30000.0;
+        jam = own;
+        jam.positionEcef[1] = 29000.0;
+
+        struct IffScene final : ms::Scene {
+            sim::VehicleState* t = nullptr;
+            std::vector<ms::Emission> ems;
+            sim::EnvironmentState env{};
+            std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+                if (max == 0 || !t) return 0;
+                ids[0] = 2u;
+                states[0] = t;
+                return 1;
+            }
+            double sigma(std::uint32_t, double, double, double&) const override { return 5.0; }
+            double pathLossDb(std::uint32_t, double) const override { return 115.0; }
+            double pairPathLossDb(std::uint32_t, std::uint32_t, double) const override { return 92.0; }
+            const std::vector<ms::Emission>& emissions() const override { return ems; }
+            const sim::EnvironmentState& environment() const override { return env; }
+        } iffScene;
+        iffScene.t = &tgt;
+
+        Rng rng(20006);
+        comm->step(1.0, own, iffScene, rng);
+        std::vector<ms::PayloadValue> repClear;
+        comm->report(repClear);
+        double cntClear = -1.0;
+        for (const auto& pv : repClear) if (std::string_view(pv.name) == "iff_in_range") cntClear = pv.value;
+        CHECK(cntClear == Catch::Approx(1.0));
+
+        ms::Emission e1030{};
+        e1030.entity = 3u;
+        e1030.state = &jam;
+        e1030.mode = ms::EmitterMode::Jammer;
+        e1030.deceptionMode = ms::EaDeceptionModeV1::Noise;
+        e1030.frequencyHz = 1030.0e6;
+        e1030.bandwidthHz = 10.0e6;
+        e1030.powerW = 2000.0;
+        e1030.peakGainDbi = 10.0;
+        e1030.allRound = true;
+        iffScene.ems.push_back(e1030);
+
+        comm->step(2.0, own, iffScene, rng);
+        std::vector<ms::PayloadValue> repJam;
+        comm->report(repJam);
+        double cntJam = -1.0;
+        for (const auto& pv : repJam) if (std::string_view(pv.name) == "iff_in_range") cntJam = pv.value;
+        CHECK(cntJam == Catch::Approx(0.0));
+    }
+}

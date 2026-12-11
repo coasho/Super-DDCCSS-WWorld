@@ -889,7 +889,46 @@ void Radar::finish(double time, double az, double el, const sim::VehicleState& o
         }
         found.swap(corrected);
     }
+    const double surfaceNs = (scene.hasGround() && !found.empty()) ? scene.surfaceRefractivityN() : 0.0;
+    double upBody[3] = {0.0, 0.0, -1.0};
+    if (surfaceNs > 0.0) {
+        const double upEcef[3] = {
+            std::cos(own.latitudeRad) * std::cos(own.longitudeRad),
+            std::cos(own.latitudeRad) * std::sin(own.longitudeRad),
+            std::sin(own.latitudeRad)};
+        for (int k = 0; k < 3; ++k) {
+            upBody[k] = r[k] * upEcef[0] + r[3 + k] * upEcef[1] + r[6 + k] * upEcef[2];
+        }
+    }
     for (Detection& det : found) {
+        if (surfaceNs > 0.0 && det.rangeM > 1.0 && std::isfinite(det.azimuthRad) && std::isfinite(det.elevationRad)) {
+            const double ca = std::cos(det.azimuthRad), sa = std::sin(det.azimuthRad);
+            const double ce = std::cos(det.elevationRad), se = std::sin(det.elevationRad);
+            const double dirBody[3] = {ce * ca, ce * sa, -se};
+            const double sinElEarth = std::clamp(dot(dirBody, upBody), -1.0, 1.0);
+            const double h1Msl = std::max(0.0, std::isfinite(own.altitudeMslM) ? own.altitudeMslM : 0.0);
+            constexpr double kEarthR = 6371000.0;
+            const double cosElSq = std::max(0.0, 1.0 - sinElEarth * sinElEarth);
+            const double h2Msl = std::max(0.0, h1Msl + det.rangeM * sinElEarth +
+                                                   (det.rangeM * det.rangeM * cosElSq) / (2.0 * kEarthR));
+            const double bendRad = MeasurementErrors::troposphericElevationBendingRad(h1Msl, h2Msl, det.rangeM, surfaceNs);
+            if (bendRad > 0.0) {
+                double zenTang[3] = {
+                    upBody[0] - sinElEarth * dirBody[0],
+                    upBody[1] - sinElEarth * dirBody[1],
+                    upBody[2] - sinElEarth * dirBody[2]};
+                const double ztNorm = std::sqrt(dot(zenTang, zenTang));
+                if (ztNorm > 1e-6) {
+                    const double cb = std::cos(bendRad), sb = std::sin(bendRad) / ztNorm;
+                    const double refr[3] = {
+                        dirBody[0] * cb + zenTang[0] * sb,
+                        dirBody[1] * cb + zenTang[1] * sb,
+                        dirBody[2] * cb + zenTang[2] * sb};
+                    det.azimuthRad = std::atan2(refr[1], refr[0]);
+                    det.elevationRad = std::atan2(-refr[2], std::hypot(refr[0], refr[1]));
+                }
+            }
+        }
         det.serial = detectionCount_++;
         const double mb[3] = {std::cos(det.elevationRad) * std::cos(det.azimuthRad), std::cos(det.elevationRad) * std::sin(det.azimuthRad),
                               -std::sin(det.elevationRad)};
@@ -1066,8 +1105,10 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
     found.clear();
     found.reserve(hits.size());
     while(!unfoldLooks_.empty()&&time-unfoldLooks_.front().timeS>spec_.trackMemoryS)unfoldLooks_.pop_front();
-    std::vector<UnfoldCandidate> thisLook;
-    std::vector<std::size_t> lookDetections;
+    auto& thisLook = dwellUnfoldBuf_;
+    auto& lookDetections = dwellLookDetBuf_;
+    thisLook.clear();
+    lookDetections.clear();
     for (const auto& h : hits) {
         Detection det;
         det.timeS = time;
@@ -1445,7 +1486,8 @@ void Radar::track(double time, double az, double el, const sim::VehicleState& ow
     for (std::size_t i = 0; i < 3; ++i)
         for (std::size_t j = 0; j < 3; ++j) model.rotation(i, j) = m[i] * r[3 * j + i]; // (body = R^T ecef)
     for (std::size_t i = 0; i < 3; ++i) model.translation[i] = own.positionEcef[i], model.velocity[i] = vOwn[i];
-    std::vector<track::Detection> dets;
+    auto& dets = trackerDetBuf_;
+    dets.clear();
     dets.reserve(found.size());
     for (const Detection& d : found) {
         if(!d.resolved)continue;

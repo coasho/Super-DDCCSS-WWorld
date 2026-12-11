@@ -111,6 +111,60 @@ public:
         const double val = series / std::sqrt(kTwoPi * x);
         return std::isfinite(val) ? std::clamp(val, 0.0, 1.0) : 0.0;
     }
+
+    /// ITU-R P.453-14 (Smith-Weintraub) surface radio refractivity N_s (N-units = (n - 1) * 1e6):
+    ///   N_s = (77.6 / T) * (P_hPa + 4810 * e_hPa / T)
+    /// with Buck/Magnus saturation water-vapor pressure e_s(T) scaled by relative humidity in [0, 1].
+    /// Typical standard atmosphere (288.15 K, 101325 Pa, RH=0.60) yields N_s ~= 318.8 N-units.
+    static double surfaceRefractivityN(double tempSeaLevelK, double pressureSeaLevelPa,
+                                       double relativeHumidity01) noexcept {
+        const double tK = (std::isfinite(tempSeaLevelK) && tempSeaLevelK > 180.0 && tempSeaLevelK < 340.0)
+                              ? tempSeaLevelK
+                              : 288.15;
+        const double pHpa = (std::isfinite(pressureSeaLevelPa) && pressureSeaLevelPa > 20000.0 && pressureSeaLevelPa < 120000.0)
+                                ? (pressureSeaLevelPa * 0.01)
+                                : 1013.25;
+        const double rh = std::clamp(std::isfinite(relativeHumidity01) ? relativeHumidity01 : 0.5, 0.0, 1.0);
+        const double tC = tK - 273.15;
+        // ITU-R P.453-14 Eq. (2) / Buck saturation vapor pressure over liquid water (hPa)
+        const double eSatHpa = 6.1121 * std::exp((17.502 * tC) / std::max(tC + 240.97, 1.0));
+        const double eHpa = rh * eSatHpa;
+        const double ns = (77.6 / tK) * (pHpa + (4810.0 * eHpa) / tK);
+        return std::isfinite(ns) ? std::clamp(ns, 50.0, 600.0) : 315.0;
+    }
+
+    /// Tropospheric apparent radar elevation bending bias delta_el (rad >= 0, upward toward local Earth zenith)
+    /// for a slant ray in a Bean & Dutton (1966) / Blake (1986) exponential refractivity atmosphere
+    /// N(h) = N_s * exp(-c_e * h), c_e = 0.136 km^-1 (H_s = 7.35 km):
+    ///   delta_el = 1e-6 * c_e * N_s * cos(el) * int_0^R (1 - s/R) * exp(-c_e * h(s)) ds
+    /// Evaluated via 3-point Gauss-Legendre quadrature (exact to < 1e-6 across 0..500 km, zero horizon singularity).
+    static double troposphericElevationBendingRad(double hSensorM, double hTargetM, double slantRangeM,
+                                                  double surfaceRefractivityNs) noexcept {
+        if (!std::isfinite(hSensorM) || !std::isfinite(hTargetM) || !std::isfinite(slantRangeM) ||
+            !std::isfinite(surfaceRefractivityNs) || !(slantRangeM > 1.0) || !(surfaceRefractivityNs > 0.0)) {
+            return 0.0;
+        }
+        constexpr double kCePerM = 0.136e-3; // CRPL exponential scale decay (1 / 7.353 km)
+        constexpr double kEarthR = 6371000.0;
+        const double h1 = std::max(0.0, hSensorM);
+        const double h2 = std::max(0.0, hTargetM);
+        const double dh = h2 - h1;
+        const double sinEl = std::clamp(dh / slantRangeM, -1.0, 1.0);
+        const double cosEl = std::sqrt(std::max(0.0, 1.0 - sinEl * sinEl));
+        if (!(cosEl > 1e-6)) return 0.0;
+        // 3-point Gauss-Legendre nodes & weights mapped to u = s / R in [0, 1].
+        static constexpr double kU[3] = {0.11270166537925831, 0.5, 0.88729833462074169};
+        static constexpr double kW[3] = {0.27777777777777778, 0.44444444444444444, 0.27777777777777778};
+        const double bulgeMid = (slantRangeM * slantRangeM * cosEl * cosEl) / (2.0 * kEarthR);
+        double integral = 0.0;
+        for (int i = 0; i < 3; ++i) {
+            const double u = kU[i];
+            const double hu = std::max(0.0, h1 + u * dh + u * (1.0 - u) * bulgeMid);
+            integral += kW[i] * (1.0 - u) * std::exp(-std::min(kCePerM * hu, 50.0));
+        }
+        const double biasRad = 1.0e-6 * kCePerM * surfaceRefractivityNs * cosEl * slantRangeM * integral;
+        return std::isfinite(biasRad) ? std::clamp(biasRad, 0.0, 0.025) : 0.0;
+    }
 private:
     ErrorParameters p_;
     signal::Stream stream_;

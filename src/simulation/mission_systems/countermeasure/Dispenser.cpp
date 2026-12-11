@@ -225,6 +225,62 @@ double isaAirDensityKgM3(double altitudeMslM, double seaLevelTempK, double seaLe
     return std::max(1e-5, pressure / (kGasConstAir * t47));
 }
 
+double isaPressureRatio(double altitudeMslM, double seaLevelTempK, double seaLevelPressurePa) noexcept {
+    const double h = std::isfinite(altitudeMslM) ? std::clamp(altitudeMslM, -500.0, 51000.0) : 0.0;
+    const double t0 = (std::isfinite(seaLevelTempK) && seaLevelTempK > 180.0 && seaLevelTempK < 340.0) ? seaLevelTempK : 288.15;
+    const double p0 = (std::isfinite(seaLevelPressurePa) && seaLevelPressurePa > 50000.0 && seaLevelPressurePa < 120000.0)
+                          ? seaLevelPressurePa
+                          : 101325.0;
+    constexpr double kExp = kGravityMs2 / (kGasConstAir * kLapseRateKM);
+    double pressure = p0;
+    if (h <= kTropopauseM) {
+        const double temp = std::max(180.0, t0 - kLapseRateKM * h);
+        pressure = p0 * std::pow(temp / t0, kExp);
+    } else {
+        const double tTrop = std::max(180.0, t0 - kLapseRateKM * kTropopauseM);
+        const double pTrop = p0 * std::pow(tTrop / t0, kExp);
+        if (h <= 20000.0) {
+            pressure = pTrop * std::exp(-kGravityMs2 * (h - kTropopauseM) / (kGasConstAir * tTrop));
+        } else {
+            const double p20 = pTrop * std::exp(-kGravityMs2 * (20000.0 - kTropopauseM) / (kGasConstAir * tTrop));
+            constexpr double kExp2 = -kGravityMs2 / (0.0010 * kGasConstAir);
+            if (h <= 32000.0) {
+                const double temp = tTrop + 0.0010 * (h - 20000.0);
+                pressure = p20 * std::pow(temp / tTrop, kExp2);
+            } else {
+                const double t32 = tTrop + 12.0;
+                const double p32 = p20 * std::pow(t32 / tTrop, kExp2);
+                constexpr double kExp3 = -kGravityMs2 / (0.0028 * kGasConstAir);
+                if (h <= 47000.0) {
+                    const double temp = t32 + 0.0028 * (h - 32000.0);
+                    pressure = p32 * std::pow(temp / t32, kExp3);
+                } else {
+                    const double t47 = t32 + 42.0;
+                    const double p47 = p32 * std::pow(t47 / t32, kExp3);
+                    pressure = p47 * std::exp(-kGravityMs2 * (h - 47000.0) / (kGasConstAir * t47));
+                }
+            }
+        }
+    }
+    return std::max(1e-5, pressure / 101325.0);
+}
+
+double flareEnvironmentFactor(double pressureRatio, double relAirspeedMs) noexcept {
+    // MTV (Mg/Teflon/Viton) pyrotechnic altitude & wind-stream intensity degradation
+    // (E.-C. Koch, Metal-Fluorocarbon Based Energetic Materials, Wiley-VCH 2012;
+    //  D. H. Pollock, IR & EO Systems Handbook Vol. 7: Countermeasure Systems, SPIE 1993):
+    //   - Primary anaerobic Mg/PTFE reaction retains ~25% baseline floor even in thin air,
+    //     while secondary ambient-O2 afterburning of excess Mg/soot scales with Vieille's law (P/P0)^0.55.
+    //   - High-speed relative slipstream strips/cools the secondary reaction zone (~32% drop at 300 m/s),
+    //     recovering smoothly as aerodynamic drag decelerates the cartridge toward local wind.
+    const double pr = (std::isfinite(pressureRatio) && pressureRatio > 0.0) ? std::clamp(pressureRatio, 0.01, 1.5) : 1.0;
+    const double vRel = (std::isfinite(relAirspeedMs) && relAirspeedMs > 0.0) ? std::min(relAirspeedMs, 1500.0) : 0.0;
+    if (pr == 1.0 && vRel == 0.0) return 1.0;
+    const double pFactor = 0.25 + 0.75 * std::pow(pr, 0.55);
+    const double vFactor = (vRel > 0.0) ? (1.0 / (1.0 + 0.35 * std::pow(vRel / 250.0, 1.5))) : 1.0;
+    return std::clamp(pFactor * vFactor, 0.08, 1.15);
+}
+
 double flareBurnFactor(const Spec& spec, double ageS) noexcept {
     if (!std::isfinite(ageS) || ageS < 0.0 || !(spec.flareLifeS > 0.0) || ageS >= spec.flareLifeS) return 0.0;
     const double riseTau = std::max(0.02, spec.flareRiseS * 0.35);
@@ -241,19 +297,22 @@ double flareBurnFactor(const Spec& spec, double ageS) noexcept {
     return std::clamp(rise * envelope, 0.0, 1.0);
 }
 
-double flareIntensityWSr(const Decoy& decoy, double ageS) noexcept {
+double flareIntensityWSr(const Decoy& decoy, double ageS, double pressureRatio, double relAirspeedMs) noexcept {
     if (decoy.kind != Kind::Flare) return 0.0;
-    return decoy.spec.flarePeakIntensityWSr * flareBurnFactor(decoy.spec, ageS);
+    return decoy.spec.flarePeakIntensityWSr * flareBurnFactor(decoy.spec, ageS) *
+           flareEnvironmentFactor(pressureRatio, relAirspeedMs);
 }
 
-double flareTemperatureK(const Decoy& decoy, double ageS, double ambientK) noexcept {
+double flareTemperatureK(const Decoy& decoy, double ageS, double ambientK,
+                         double pressureRatio, double relAirspeedMs) noexcept {
     const double amb = (std::isfinite(ambientK) && ambientK > 100.0) ? ambientK : 250.0;
     if (decoy.kind != Kind::Flare) return amb;
     const double burn = flareBurnFactor(decoy.spec, ageS);
     if (burn <= 0.0) return amb;
-    // Combustion flame temperature rises quickly to ~2150 K and drops with fourth-root radiometric scaling on tail-off.
-    const double tFrac = std::pow(burn, 0.30);
-    return amb + (decoy.spec.flarePeakTemperatureK - amb) * tFrac;
+    const double envFactor = flareEnvironmentFactor(pressureRatio, relAirspeedMs);
+    // Combustion flame temperature rises quickly to ~2150 K and scales with fourth-root radiometric efficiency.
+    const double tFrac = std::pow(std::clamp(burn * envFactor, 0.0, 1.15), 0.30);
+    return amb + (decoy.spec.flarePeakTemperatureK - amb) * std::min(tFrac, 1.05);
 }
 
 double flareCoreRadiusM(const Decoy& decoy, double ageS) noexcept {

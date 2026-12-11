@@ -188,27 +188,59 @@ ms::weapon::WeaponLinkPathV1 World::weaponLinkPathV1(const Entry& a,const Entry&
         clear=!masked&&std::isfinite(slantRangeM);
     }
     if(clear&&std::isfinite(totalDb)) {
+        // Complete weapon midcourse datalink RF link budget (Torrieri / Poisel / ITU-R P.528/P.676/P.838-3):
+        //   - Always evaluates thermal receiver noise floor N_th = k_B * T0 * F * R_b against full
+        //     FSPL + atmospheric gas/rain/diffraction loss `totalDb` (even when unjammed).
+        //   - Models physical missile aft-hemisphere flush tail-cone datalink patch antenna pattern
+        //     (0 dBi in aft hemisphere toward launching aircraft, smooth roll-off to -14 dBi in forward
+        //     hemisphere shielded by the metallic rocket motor / warhead / seeker bulkhead).
+        //   - Combines thermal noise and post-despreading spread-spectrum jammer power linearly for true SINR.
+        auto weaponAftAntennaGainDbi=[](const sim::VehicleState& st,const double dirToOther[3]) noexcept -> double {
+            const bool isDefaultUnsetAttitude=
+                (st.eulerRad[0]==0.0&&st.eulerRad[1]==0.0&&st.eulerRad[2]==0.0&&
+                 st.rotationBodyToEcef[0]==1.0&&st.rotationBodyToEcef[4]==1.0&&st.rotationBodyToEcef[8]==1.0&&
+                 st.rotationBodyToEcef[1]==0.0&&st.rotationBodyToEcef[2]==0.0&&st.rotationBodyToEcef[3]==0.0&&
+                 st.rotationBodyToEcef[5]==0.0&&st.rotationBodyToEcef[6]==0.0&&st.rotationBodyToEcef[7]==0.0);
+            if(isDefaultUnsetAttitude)return 0.0;
+            const double fx=st.rotationBodyToEcef[0],fy=st.rotationBodyToEcef[3],fz=st.rotationBodyToEcef[6];
+            const double fn=std::sqrt(fx*fx+fy*fy+fz*fz);
+            if(!(fn>1e-6))return 0.0;
+            const double cosAft=std::clamp(-(fx*dirToOther[0]+fy*dirToOther[1]+fz*dirToOther[2])/fn,-1.0,1.0);
+            if(cosAft>=0.0)return 0.0;
+            return -14.0*std::pow(-cosAft,1.5);
+        };
+        constexpr double kLinkTxPowerW=50.0;       // Weapon datalink transmitter power (W)
+        constexpr double kLinkTxGainDbi=3.0;       // Launch platform / weapon antenna nominal gain (dBi)
+        constexpr double kLinkRxGainDbi=0.0;       // Nominal receive antenna gain (dBi)
+        constexpr double kProcessingGainDb=15.0;   // Spread-spectrum / coding anti-jam processing gain (dB)
+        constexpr double kRequiredSinrDb=10.0;     // Minimum post-processing Eb/(N0+J0) for packet decode (dB)
+        constexpr double kThermalKt0Dbw=-203.9772348283416; // 10*log10(k_B * 290 K)
+        constexpr double kRxNoiseFigureDb=6.0;     // Tactical airborne/missile datalink front-end NF (dB)
+
+        const double invSlant=1.0/rangeClamped;
+        const double dirAToB[3]={d[0]*invSlant,d[1]*invSlant,d[2]*invSlant};
+        const double dirBToA[3]={-dirAToB[0],-dirAToB[1],-dirAToB[2]};
+        const double txAftGainDbi=(a.info.role==ms::Role::Weapon)?weaponAftAntennaGainDbi(x,dirAToB):0.0;
+        const double rxAftGainDbi=(b.info.role==ms::Role::Weapon)?weaponAftAntennaGainDbi(y,dirBToA):0.0;
+        const double sigDbw=10.0*std::log10(kLinkTxPowerW)+kLinkTxGainDbi+txAftGainDbi+kLinkRxGainDbi+rxAftGainDbi-totalDb;
+        const double infoRateHz=std::max(2400.0,profile.dataRateBps);
+        const double thermalNoiseDbw=kThermalKt0Dbw+kRxNoiseFigureDb+10.0*std::log10(infoRateHz);
+        const double thermalNoiseW=std::pow(10.0,thermalNoiseDbw/10.0);
+
+        double totalEffJamW=0.0;
         const std::vector<ms::Emission>* jammersPtr=&noiseJammers_;
         if(emissions_.empty()) {
             gatherActiveEaEmissions(states,eaGatherBuf_);
             jammersPtr=&eaGatherBuf_;
         }
         if(!jammersPtr->empty()) {
-            // Evaluate live in-band RF noise jamming at receiver `b` against weapon datalink (Torrieri / Poisel):
             // Spread-spectrum bandwidth W_ss = B_ch * 10^(G_p/10); post-despreading effective jammer power in B_ch is
             // J_eff = P_rx_in_spread / G_p = P_rx_in_spread * (B_ch / W_ss), avoiding barrage double-discounting.
-            constexpr double kLinkTxPowerW=50.0;       // Weapon datalink transmitter power (W)
-            constexpr double kLinkTxGainDbi=3.0;       // Launch platform / weapon antenna transmit gain (dBi)
-            constexpr double kLinkRxGainDbi=0.0;       // Rear-hemisphere weapon datalink receive antenna (dBi)
-            constexpr double kProcessingGainDb=15.0;   // Spread-spectrum / coding anti-jam processing gain (dB)
-            constexpr double kRequiredSirDb=10.0;      // Minimum post-processing SIR for packet decode (dB)
             const double rxBwHz=std::max(1.0e6,profile.dataRateBps*2.0);
             const double gpLin=std::pow(10.0,kProcessingGainDb/10.0);
             const double spreadBwHz=rxBwHz*gpLin;
             const double ssLo=profile.frequencyHz-0.5*spreadBwHz;
             const double ssHi=profile.frequencyHz+0.5*spreadBwHz;
-            const double sigDbw=10.0*std::log10(kLinkTxPowerW)+kLinkTxGainDbi+kLinkRxGainDbi-totalDb;
-            double totalEffJamW=0.0;
             for(const ms::Emission& em:*jammersPtr) {
                 if(em.mode!=ms::EmitterMode::Jammer||!em.state||em.deceptionMode!=ms::EaDeceptionModeV1::Noise)continue;
                 if(em.entity==a.info.id||em.entity==b.info.id)continue;
@@ -241,15 +273,15 @@ ms::weapon::WeaponLinkPathV1 World::weaponLinkPathV1(const Entry& a,const Entry&
                 }
                 if(jMasked)continue;
                 const double txGainDbi=em.gainTowardsDbi(y.positionEcef);
-                const double rxTotalW=em.powerW*std::pow(10.0,(txGainDbi+kLinkRxGainDbi-(jFspl+jExcess))/10.0);
+                const double dirBToJam[3]={-jdx/jRange,-jdy/jRange,-jdz/jRange};
+                const double jRxGainDbi=kLinkRxGainDbi+((b.info.role==ms::Role::Weapon)?weaponAftAntennaGainDbi(y,dirBToJam):0.0);
+                const double rxTotalW=em.powerW*std::pow(10.0,(txGainDbi+jRxGainDbi-(jFspl+jExcess))/10.0);
                 const double rxInSpreadW=rxTotalW*std::clamp(ovSpreadHz/jBwHz,0.0,1.0);
                 if(rxInSpreadW>0.0&&std::isfinite(rxInSpreadW))totalEffJamW+=rxInSpreadW/gpLin;
             }
-            if(totalEffJamW>0.0) {
-                const double effJamDbw=10.0*std::log10(totalEffJamW);
-                if(sigDbw-effJamDbw<kRequiredSirDb)clear=false;
-            }
         }
+        const double totalNoiseAndJamDbw=10.0*std::log10(std::max(thermalNoiseW+totalEffJamW,1e-30));
+        if(sigDbw-totalNoiseAndJamDbw<kRequiredSinrDb)clear=false;
     }
     return {slantRangeM,clear};
 }

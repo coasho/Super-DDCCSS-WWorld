@@ -242,6 +242,9 @@ public:
     /// Effective sea-surface wind speed (m/s, mean + 0.4 * gust) driving wind-roughened sea clutter
     /// reflectivity per NATO STANAG 4194 / Nathanson / Barton. Zero preserves calm baseline (-40 dB) bit-for-bit.
     virtual double surfaceWindMs() const { return 0.0; }
+    /// ITU-R P.453-14 surface radio refractivity N_s (N-units) driving Bean & Dutton / Blake tropospheric
+    /// ray-bending elevation bias. Zero preserves synthetic unrefracted unit tests bit-for-bit.
+    virtual double surfaceRefractivityN() const { return 0.0; }
 };
 
 class Radar {
@@ -433,6 +436,9 @@ private:
     std::vector<Detection> finishCorrectedBuf_;
     std::vector<FalseEcho> dwellDrfmBuf_;
     std::vector<signal::Echo> signalEchoBuf_;
+    std::vector<UnfoldCandidate> dwellUnfoldBuf_;
+    std::vector<std::size_t> dwellLookDetBuf_;
+    std::vector<track::Detection> trackerDetBuf_;
 };
 
 } // namespace fsim::ms::radar
