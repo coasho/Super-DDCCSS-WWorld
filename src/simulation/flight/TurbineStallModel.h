@@ -47,6 +47,7 @@ struct TurbineStallEnv {
     double airPressurePa = 101325.0;
     double throttle = 0.0;           ///< Mean commanded throttle [0, 1]
     bool onGround = false;
+    double rainRateMmH = 0.0;        ///< Ambient liquid rain rate (mm/h) for FAA 14 CFR 33.78 water ingestion
 };
 
 /// Stateful per-aircraft turbine inlet-distortion compressor stall & windmill relight model.
@@ -69,7 +70,8 @@ public:
 
     bool active() const noexcept {
         return state_.stalled || state_.flamedOut || state_.surgeMargin < 0.9999 ||
-               state_.stallExposureS > 0.0 || altFlameoutAccumS_ > 0.0 || gunGasDistortion_ > 1e-4;
+               state_.stallExposureS > 0.0 || altFlameoutAccumS_ > 0.0 ||
+               waterFlameoutAccumS_ > 0.0 || gunGasDistortion_ > 1e-4;
     }
 
     const TurbineStallSpec& spec() const noexcept { return spec_; }
@@ -83,6 +85,7 @@ private:
     double stallPhaseS_ = 0.0;
     double stallClearAccumS_ = 0.0;
     double altFlameoutAccumS_ = 0.0;
+    double waterFlameoutAccumS_ = 0.0;
     double gunGasDistortion_ = 0.0;
 };
 

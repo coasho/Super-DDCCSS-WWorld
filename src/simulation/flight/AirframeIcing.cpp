@@ -187,6 +187,8 @@ void AirframeIcing::step(const AirframeIcingEnv& env, double dtS) noexcept {
         state_.pitotDrainBlocked = false;
         state_.pitotTrappedTotalPa = 0.0;
         state_.airDataCorrupted = false;
+        state_.bleedThrustScale = 1.0;
+        state_.bleedAntiIceOn = false;
         return;
     }
 
@@ -202,6 +204,18 @@ void AirframeIcing::step(const AirframeIcingEnv& env, double dtS) noexcept {
     const double pAmb = (std::isfinite(env.ambientPressurePa) && env.ambientPressurePa > 100.0) ? env.ambientPressurePa : kSeaLevelPa;
     state_.icingActive = false;
     state_.glazeRegime = false;
+    state_.bleedThrustScale = 1.0;
+    state_.bleedAntiIceOn = false;
+
+    // HP compressor bleed-air extraction penalty (Mattingly Ch. 8 / FAR Part 25 / NATOPS):
+    // Engine cowl + wing leading-edge thermal anti-ice draws ~2-5% HP core mass flow while
+    // actively evaporating supercooled moisture or shedding leading-edge ice, reducing net thrust by 3.5%-7.5%.
+    if (!env.onGround && env.antiIceActive && spec_.protection == IceProtectionClass::BleedThermal &&
+        tRec <= kFreezeK && (lwc > 0.0 || hasIce())) {
+        const double evapLoad01 = std::clamp(lwc / 0.45, 0.0, 1.0);
+        state_.bleedAntiIceOn = true;
+        state_.bleedThrustScale = 1.0 - (0.035 + 0.040 * evapLoad01);
+    }
 
     if (tRec > kFreezeK) {
         // Warm ambient air or high-Mach ram aerodynamic heating melts/sheds accumulated ice.
@@ -242,6 +256,25 @@ void AirframeIcing::step(const AirframeIcingEnv& env, double dtS) noexcept {
             if (nextThick > 1e-9 && added > 0.0) {
                 glazeShare_ = (glazeShare_ * prevThick + instantGlaze * added) / nextThick;
             }
+        } else if (state_.iceThicknessM > 0.0 && env.antiIceActive &&
+                   spec_.protection == IceProtectionClass::BleedThermal && lwc < 0.45) {
+            // Surplus hot bleed-air thermal capacity sheds residual leading-edge ice once LWC drops below 0.45 g/m^3.
+            const double surplusKgM3 = (0.45 - lwc) * 1e-3;
+            const double shedRateMs = (spec_.collectionEfficiency * surplusKgM3 * std::max(tas, 50.0)) / kIceDensityKgM3;
+            state_.iceThicknessM = std::max(0.0, state_.iceThicknessM - shedRateMs * dtS);
+            if (state_.iceThicknessM <= 1e-6) {
+                state_.iceThicknessM = 0.0;
+                glazeShare_ = 0.0;
+            }
+        }
+    } else if (!env.onGround && state_.iceThicknessM > 0.0 && env.antiIceActive &&
+               spec_.protection == IceProtectionClass::BleedThermal) {
+        // Exited supercooled cloud into clear cold air: hot bleed air continues melting residual leading-edge ice.
+        const double shedRateMs = (spec_.collectionEfficiency * 0.45e-3 * std::max(tas, 50.0)) / kIceDensityKgM3;
+        state_.iceThicknessM = std::max(0.0, state_.iceThicknessM - shedRateMs * dtS);
+        if (state_.iceThicknessM <= 1e-6) {
+            state_.iceThicknessM = 0.0;
+            glazeShare_ = 0.0;
         }
     }
 

@@ -123,6 +123,32 @@ private:
     double wx1_ = 0.0, wx2_ = 0.0;
 };
 
+/// 3-D axisymmetric divergence-free convective microburst downburst model based on
+/// Oseguera & Bowles (1988, NASA TM-100632) and Vicroy (1991, NASA TM-104053):
+///   V_r(r, z) = (U_max / p_max) * (r / R) * exp((1 - (r/R)^2) / 2) * (exp(c1 * z/z_m) - exp(c2 * z/z_m))
+///   V_z_down(r, z) = (U_max / (R * p_max)) * (2 - (r/R)^2) * exp((1 - (r/R)^2) / 2) * Q(z)
+/// where c1 = -0.15, c2 = -3.2175, Q(z) = int_0^z (exp(c1*z'/z_m) - exp(c2*z'/z_m)) dz',
+/// guaranteeing exact mass conservation (div V == 0) and zero slip / zero vertical flow at ground z = 0.
+class FSIM_API Microburst final : public Effect {
+public:
+    const char* id() const noexcept override { return "microburst"; }
+    void apply(EffectContext& ctx) override;
+
+    /// Pure analytical evaluation of local NED wind velocity (north, east, down in m/s)
+    /// at horizontal offset (northM, eastM) from core center and height `altAglM` >= 0.
+    static void evaluateLocalNed(double northM, double eastM, double altAglM,
+                                 double peakOutflowMs, double coreRadiusM, double peakOutflowHeightM,
+                                 double& outNorthMs, double& outEastMs, double& outDownMs) noexcept;
+
+    double centerLatitudeDeg = 0.0;   ///< Downburst core center latitude (deg)
+    double centerLongitudeDeg = 0.0;  ///< Downburst core center longitude (deg)
+    double coreRadiusM = 900.0;       ///< Radius R of peak horizontal outflow (m; JAWS typical 600..1500 m)
+    double peakOutflowMs = 20.0;      ///< Maximum radial outflow speed U_max at (r=R, z=z_max) (m/s)
+    double peakOutflowHeightM = 50.0; ///< Height z_max of peak outflow (m AGL; NASA TM-104053 typical 30..80 m)
+    double startTimeS = 0.0;          ///< Optional lifecycle start time (s)
+    double durationS = 0.0;           ///< Optional lifecycle duration (s; <= 0 means steady / always active)
+};
+
 /// Create a built-in effect by id with named parameters (the public fields,
 /// snake_case: "position_sigma_m", "delay_steps", "force_n_x", ...). Null if unknown.
 FSIM_API std::unique_ptr<Effect> createBuiltinEffect(std::string_view id, const std::vector<std::pair<std::string, double>>& params = {});

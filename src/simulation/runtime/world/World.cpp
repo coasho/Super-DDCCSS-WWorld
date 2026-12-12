@@ -3034,9 +3034,11 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
         }
     }
     // Structural airframe in-flight icing accretion, Bragg (2005) aerodynamic drag/lift penalties,
-    // and Pitot-static probe icing blockage (exact O(1) 0-ULP no-op in clear air when ice-free).
+    // HP compressor thermal anti-ice bleed penalty, and Pitot-static probe icing blockage
+    // (exact O(1) 0-ULP no-op in clear air when ice-free).
     if (e->info.role == ms::Role::Aircraft && !e->working.crashed && !e->working.diverged &&
-        (environment_.cloudCover > 0.0 || environment_.precipitation > 0.0 || e->icing.hasIce() || e->icing.hasPitotIce())) {
+        (environment_.cloudCover > 0.0 || environment_.precipitation > 0.0 ||
+         e->icing.hasIce() || e->icing.hasPitotIce() || e->icing.state().bleedAntiIceOn)) {
         sim::AirframeIcingEnv iceEnv{};
         iceEnv.altitudeMslM = e->working.altitudeMslM;
         iceEnv.airspeedTrueMs = e->working.airspeedTrueMs;
@@ -3226,19 +3228,41 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
         e->inputs.rudder *= decay;
     }
     inputs = e->inputs;
+    if (e->info.role == ms::Role::Aircraft && e->icing.state().bleedAntiIceOn &&
+        e->icing.state().bleedThrustScale < 0.9999) {
+        const double scale = e->icing.state().bleedThrustScale;
+        for (double& th : inputs.throttle) th *= scale;
+    }
     if (e->info.role == ms::Role::Aircraft && e->fuelFeed.state().starved) {
         const double scale = e->fuelFeed.state().throttleScale;
         for (double& th : inputs.throttle) th *= scale;
     }
-    // Step jet inlet-distortion compressor stall / flameout / windmill relight (exact 0-ULP no-op in normal flight).
+    // Step jet inlet-distortion compressor stall / flameout / windmill relight & heavy-rain water ingestion
+    // (exact 0-ULP no-op in normal flight).
     if (e->info.role == ms::Role::Aircraft && e->turbineStall.spec().enabled &&
         !e->working.crashed && !e->working.diverged && !e->working.onGround) {
         const double meanThr = inputs.throttle[0];
         const auto& tsSpec = e->turbineStall.spec();
+        double heavyRainMmH = 0.0;
+        if (environment_.precipitation > 0.65) {
+            const double cb = std::isfinite(environment_.cloudBaseM) ? std::max(0.0, environment_.cloudBaseM) : 2000.0;
+            const double rainTopM = std::clamp(cb + 1500.0, 1000.0, 8000.0);
+            const double tSl = std::isfinite(environment_.temperatureSeaLevelK) ? environment_.temperatureSeaLevelK : 288.15;
+            const double freezeM = std::clamp((tSl - 273.15) / 0.0065, 0.0, 8000.0);
+            const double liquidTopM = std::min(rainTopM, freezeM + 800.0);
+            if (e->working.altitudeMslM <= liquidTopM) {
+                const double baseRain = 50.0 * std::pow(std::clamp(environment_.precipitation, 0.0, 1.0), 1.6);
+                const double liquidFrac = (e->working.altitudeMslM <= freezeM)
+                                              ? 1.0
+                                              : std::clamp((liquidTopM - e->working.altitudeMslM) / 800.0, 0.0, 1.0);
+                heavyRainMmH = baseRain * liquidFrac;
+            }
+        }
         if (!e->turbineStall.active() &&
             std::abs(e->working.alphaRad) <= tsSpec.alphaOnsetRad &&
             std::abs(e->working.betaRad) <= tsSpec.betaDeadbandRad &&
-            e->working.altitudeMslM < 15000.0) {
+            e->working.altitudeMslM < 15000.0 &&
+            !(heavyRainMmH > 25.0)) {
             e->turbineStall.trackNominalThrottle(meanThr);
         } else {
             sim::TurbineStallEnv tsEnv{};
@@ -3251,6 +3275,7 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
                 e->working.altitudeMslM, environment_.temperatureSeaLevelK, environment_.pressureSeaLevelPa);
             tsEnv.throttle = meanThr;
             tsEnv.onGround = e->working.onGround;
+            tsEnv.rainRateMmH = heavyRainMmH;
             e->turbineStall.step(tsEnv, options_.dt);
             const auto& tsSt = e->turbineStall.state();
             if (tsSt.stalled || tsSt.flamedOut) {

@@ -133,6 +133,87 @@ public:
         return std::isfinite(ns) ? std::clamp(ns, 50.0, 600.0) : 315.0;
     }
 
+    /// ITU-R P.527-6 double-Debye complex relative permittivity (eps' - j*eps'') for Earth surfaces.
+    /// Seawater uses exact ITU-R P.527-6 salinity/temperature polynomials (default T = 15 C, S = 35 ppt);
+    /// average land uses ITU-R P.527-6 medium-dry ground (eps_r = 15, sigma = 0.005 S/m).
+    static std::complex<double> surfaceComplexPermittivity(double frequencyHz, bool seawater,
+                                                           double tempC = 15.0, double salinityPpt = 35.0) noexcept {
+        const double fGHz = std::max(1.0e-4, (std::isfinite(frequencyHz) && frequencyHz > 0.0) ? (frequencyHz * 1.0e-9) : 10.0);
+        if (!seawater) {
+            return {15.0, -(18.0 * 0.005) / fGHz};
+        }
+        const double t = std::clamp(std::isfinite(tempC) ? tempC : 15.0, -2.0, 40.0);
+        const double s = std::clamp(std::isfinite(salinityPpt) ? salinityPpt : 35.0, 0.0, 45.0);
+        const double theta = 300.0 / (t + 273.15) - 1.0;
+        const double epsS = 77.66 + 103.3 * theta;
+        const double eps1 = 0.0671 * epsS;
+        const double epsInf = 3.52 - 7.52 * theta;
+        const double f1 = 20.20 - 146.4 * theta + 316.0 * theta * theta;
+        const double f2 = 39.8 * f1;
+
+        const double epsSs = epsS * std::exp(-3.33330e-3 * s + 4.74868e-6 * s * s);
+        const double eps1s = eps1 * std::exp(-6.28908e-3 * s + 1.76032e-4 * s * s - 9.22144e-5 * t * s);
+        const double epsInfs = epsInf * (1.0 + s * (-2.04265e-3 + 1.57883e-4 * t));
+        const double t2 = t * t, t3 = t2 * t, t4 = t2 * t2;
+        const double f1s = std::max(1.0e-3, f1 * (1.0 + s * (2.3232e-3 - 7.9208e-5 * t + 3.6764e-6 * t2 +
+                                                             3.5594e-7 * t3 + 8.9795e-9 * t4)));
+        const double f2s = std::max(1.0e-2, f2 * (1.0 + s * (-1.99723e-2 + 1.81176e-4 * t)));
+
+        const double sigma35 = 2.903602 + 8.607e-2 * t + 4.738817e-4 * t2 - 2.991e-6 * t3 + 4.3047e-9 * t4;
+        const double s2 = s * s;
+        const double r15 = (s * (37.5109 + 5.45216 * s + 1.4409e-2 * s2)) / (1004.75 + 182.283 * s + s2);
+        const double alpha0 = (6.9431 + 3.2841 * s - 9.9486e-2 * s2) / (84.850 + 69.024 * s + s2);
+        const double alpha1 = 49.843 - 0.2276 * s + 1.98e-3 * s2;
+        const double rt15 = 1.0 + (alpha0 * (t - 15.0)) / std::max(alpha1 + t, 1.0);
+        const double sigmaSw = std::max(0.0, sigma35 * r15 * rt15);
+
+        const double r1 = fGHz / f1s, r2 = fGHz / f2s;
+        const double d1 = 1.0 + r1 * r1, d2 = 1.0 + r2 * r2;
+        const double epsRe = (epsSs - eps1s) / d1 + (eps1s - epsInfs) / d2 + epsInfs;
+        const double epsIm = (r1 * (epsSs - eps1s)) / d1 + (r2 * (eps1s - epsInfs)) / d2 + (18.0 * sigmaSw) / fGHz;
+        return {epsRe, -epsIm};
+    }
+
+    /// Exact complex Fresnel specular reflection coefficient Gamma(psi, pol) for grazing angle sin(psi) in [0, 1].
+    /// `polarizationRad` follows Spec::polarizationRad: 0 = Vertical (V-pol, exhibits pseudo-Brewster dip),
+    /// pi/2 = Horizontal (H-pol). Time convention e^{+j omega t}, eps_c = eps' - j*eps''.
+    static std::complex<double> fresnelReflection(double sinGrazing, double frequencyHz,
+                                                  double polarizationRad, bool seawater) noexcept {
+        if (!std::isfinite(sinGrazing) || !(sinGrazing >= 0.0)) return {-1.0, 0.0};
+        const double s = std::clamp(sinGrazing, 0.0, 1.0);
+        const double c2 = std::max(0.0, 1.0 - s * s);
+        const std::complex<double> eps = surfaceComplexPermittivity(frequencyHz, seawater);
+        std::complex<double> u = std::sqrt(eps - c2);
+        if (u.real() < 0.0) u = -u;
+        const std::complex<double> gammaH = (s - u) / (s + u);
+        const std::complex<double> epsS = eps * s;
+        const std::complex<double> gammaV = (epsS - u) / (epsS + u);
+        const double pol = std::isfinite(polarizationRad) ? polarizationRad : 0.0;
+        const double cp = std::cos(pol), sp = std::sin(pol);
+        return (cp * cp) * gammaV + (sp * sp) * gammaH;
+    }
+
+    /// Blake (1986) Ch. 6 / Barton (2013) Ch. 6 coherent two-way multipath propagation SNR delta 40*log10(F) (dB):
+    ///   r_eff = g_img_over_dir * D * rho_s * Gamma * exp(-j * 2*pi * deltaR / lambda)
+    ///   F = max(0.22, |1 + r_eff|)  -> deltaSnrDb in [-26.3 dB horizon null, +12.04 dB lobe peak].
+    static double twoWayMultipathSnrDb(double pathDifferenceM, double wavelengthM,
+                                       std::complex<double> fresnelGamma, double divergenceD,
+                                       double roughnessRhoS, double imageOverDirectVoltage) noexcept {
+        if (!std::isfinite(pathDifferenceM) || !std::isfinite(wavelengthM) || !(wavelengthM > 0.0) ||
+            !std::isfinite(divergenceD) || !std::isfinite(roughnessRhoS) || !std::isfinite(imageOverDirectVoltage)) {
+            return 0.0;
+        }
+        const double scale = std::clamp(divergenceD, 0.0, 1.0) * std::clamp(roughnessRhoS, 0.0, 1.0) *
+                             std::clamp(imageOverDirectVoltage, 0.0, 1.5);
+        if (!(scale > 1.0e-4)) return 0.0;
+        constexpr double kTwoPi = 6.2831853071795864769;
+        const double phase = std::remainder(-kTwoPi * pathDifferenceM / wavelengthM, kTwoPi);
+        const std::complex<double> rEff = scale * fresnelGamma * std::polar(1.0, phase);
+        const double f = std::max(0.22, std::abs(1.0 + rEff));
+        const double deltaDb = 40.0 * std::log10(f);
+        return std::isfinite(deltaDb) ? std::clamp(deltaDb, -26.5, 12.05) : 0.0;
+    }
+
     /// Tropospheric apparent radar elevation bending bias delta_el (rad >= 0, upward toward local Earth zenith)
     /// for a slant ray in a Bean & Dutton (1966) / Blake (1986) exponential refractivity atmosphere
     /// N(h) = N_s * exp(-c_e * h), c_e = 0.136 km^-1 (H_s = 7.35 km):

@@ -37,6 +37,9 @@ struct AirframeIcingState {
     bool pitotDrainBlocked = false;  ///< Stage 2: both ram & drain frozen shut (Pitot acts as altimeter)
     bool pitotHeatActive = true;     ///< Effective Pitot heater availability on last step
     bool airDataCorrupted = false;   ///< True whenever Pitot blockage invalidates indicated CAS/TAS/Mach
+    // HP compressor thermal anti-ice bleed-air thrust lapse (Mattingly Ch. 8 / FAR 25 / NATOPS)
+    double bleedThrustScale = 1.0;   ///< Multiplicative thrust scale [0.925, 1.0] when BleedThermal anti-ice draws HP air
+    bool bleedAntiIceOn = false;     ///< True while BleedThermal engine/wing anti-ice valves are actively drawing bleed
 };
 
 struct AirframeIcingEnv {

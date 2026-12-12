@@ -258,6 +258,77 @@ void DrydenTurbulence::apply(EffectContext& ctx) {
     ctx.addWindNed(wN, wE, wg);
 }
 
+void Microburst::evaluateLocalNed(double northM, double eastM, double altAglM,
+                                  double peakOutflowMs, double coreRadiusM, double peakOutflowHeightM,
+                                  double& outNorthMs, double& outEastMs, double& outDownMs) noexcept {
+    outNorthMs = outEastMs = outDownMs = 0.0;
+    if (!std::isfinite(northM) || !std::isfinite(eastM) || !std::isfinite(altAglM) ||
+        !std::isfinite(peakOutflowMs) || !std::isfinite(coreRadiusM) || !std::isfinite(peakOutflowHeightM)) {
+        return;
+    }
+    if (!(peakOutflowMs > 0.0) || !(coreRadiusM > 10.0) || !(peakOutflowHeightM > 1.0) || !(altAglM > 0.0)) {
+        return;
+    }
+    const double rSq = northM * northM + eastM * eastM;
+    const double invR = 1.0 / coreRadiusM;
+    const double u = rSq * invR * invR; // (r / R)^2
+    // Fast O(1) cutoff outside 4.5*R (exp((1 - 20.25)/2) < 6.6e-5) or above storm shaft top (2500 m AGL).
+    if (u > 20.25 || altAglM > 2500.0) return;
+
+    // NASA TM-104053 (Vicroy 1991) boundary-layer shaping constants: peak of p(z) lies at z / z_max ~= 1.000.
+    constexpr double kC1 = -0.15;
+    constexpr double kC2 = -3.2175;
+    // Exact analytical maximum of p(zeta) = exp(c1*zeta) - exp(c2*zeta) at zeta_pk = ln(c2/c1) / (c1 - c2).
+    constexpr double kPMax = 0.8206533638699313;
+
+    const double zeta = altAglM / peakOutflowHeightM;
+    const double e1 = std::exp(kC1 * zeta);
+    const double e2 = std::exp(kC2 * zeta);
+    const double pZ = e1 - e2;
+    const double qZ = peakOutflowHeightM * ((e1 - 1.0) / kC1 - (e2 - 1.0) / kC2);
+
+    const double radialEnv = std::exp(0.5 * (1.0 - u));
+    const double scale = peakOutflowMs / (coreRadiusM * kPMax);
+    // Upper-shaft taper only above 1500 m AGL so the entire 0..1500 m approach/takeoff hazard zone is
+    // strictly divergence-free (div V == 0 to machine precision).
+    double topTaper = 1.0;
+    if (altAglM > 1500.0) {
+        const double t = std::clamp((altAglM - 1500.0) / 1000.0, 0.0, 1.0);
+        topTaper = 0.5 * (1.0 + std::cos(units::kPi * t));
+    }
+
+    // V_r / r = scale * radialEnv * p(z) (analytic, singularity-free at r == 0).
+    const double vrOverR = scale * radialEnv * pZ * topTaper;
+    outNorthMs = vrOverR * northM;
+    outEastMs = vrOverR * eastM;
+    // Positive NED Down = downdraft inside r < sqrt(2)*R, weak toroidal-vortex updraft ring outside r > sqrt(2)*R.
+    outDownMs = scale * (2.0 - u) * radialEnv * qZ * topTaper;
+}
+
+void Microburst::apply(EffectContext& ctx) {
+    if (!(peakOutflowMs > 0.0) || !(coreRadiusM > 10.0) || !(peakOutflowHeightM > 1.0)) return;
+    double lifeGain = 1.0;
+    if (durationS > 0.0) {
+        const double elapsed = ctx.simTime - startTimeS;
+        if (elapsed <= 0.0 || elapsed >= durationS) return;
+        const double phase = elapsed / durationS;
+        lifeGain = 0.5 * (1.0 - std::cos(2.0 * units::kPi * phase));
+    }
+    const double altAgl = std::isfinite(ctx.state.altitudeAglM) ? ctx.state.altitudeAglM : ctx.state.altitudeMslM;
+    if (!(altAgl > 0.0) || altAgl > 2500.0) return;
+
+    const double cLatRad = centerLatitudeDeg * units::kDegreesToRadians;
+    const double cLonRad = centerLongitudeDeg * units::kDegreesToRadians;
+    double northM = 0.0, eastM = 0.0;
+    geo::localNorthEastM(cLatRad, cLonRad, ctx.state.latitudeRad, ctx.state.longitudeRad, northM, eastM);
+
+    double wN = 0.0, wE = 0.0, wD = 0.0;
+    evaluateLocalNed(northM, eastM, altAgl, peakOutflowMs * lifeGain, coreRadiusM, peakOutflowHeightM, wN, wE, wD);
+    if (wN != 0.0 || wE != 0.0 || wD != 0.0) {
+        ctx.addWindNed(wN, wE, wD);
+    }
+}
+
 std::unique_ptr<Effect> createBuiltinEffect(std::string_view id, const std::vector<std::pair<std::string, double>>& params) {
     std::vector<bool> matched(params.size(), false);
     auto get = [&](const char* name, double& target) {
@@ -320,6 +391,15 @@ std::unique_ptr<Effect> createBuiltinEffect(std::string_view id, const std::vect
     if (id == "dryden_turbulence") {
         auto e = std::make_unique<DrydenTurbulence>();
         get("wind_20ft_ms", e->wind20ftMs); get("scale_multiplier", e->scaleMultiplier);
+        warnUnmatched();
+        return e;
+    }
+    if (id == "microburst") {
+        auto e = std::make_unique<Microburst>();
+        get("center_latitude_deg", e->centerLatitudeDeg); get("center_longitude_deg", e->centerLongitudeDeg);
+        get("core_radius_m", e->coreRadiusM); get("peak_outflow_ms", e->peakOutflowMs);
+        get("peak_outflow_height_m", e->peakOutflowHeightM);
+        get("start_time_s", e->startTimeS); get("duration_s", e->durationS);
         warnUnmatched();
         return e;
     }

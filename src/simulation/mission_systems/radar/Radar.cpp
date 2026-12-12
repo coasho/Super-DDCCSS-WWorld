@@ -660,6 +660,110 @@ double Radar::rainDopplerOverlapFactor(double targetRateMs, double rainMeanRateM
     return std::clamp(0.5 * (std::erf(hi) - std::erf(lo)), 0.0, 1.0);
 }
 
+namespace {
+
+/// Evaluate coherent two-way multipath propagation SNR delta (40*log10(F) dB) for a target in the radar beam
+/// using Fishback/Blake 4/3-Earth spherical reflection geometry, ITU-R P.527-6 Fresnel permittivity,
+/// Miller-Brown-Vegh rough-sea specular attenuation, and the real antenna pattern voltage ratio g_img / g_dir.
+double evaluateTwoWayMultipathSnrDb(const Spec& spec, const rf::Pattern& pattern,
+                                    const sim::VehicleState& own, const double r[9],
+                                    const double beamBody[3], double sy, double sz,
+                                    const double up[3], double h1, double seaSigmaHM, double wavelengthM,
+                                    const sim::VehicleState& target, const double dUnit[3], double rangeM,
+                                    double directGainDb, const Scene& scene) {
+    constexpr double kWgs84A = 6378137.0;
+    constexpr double kWgs84E2 = 6.69437999014e-3;
+    constexpr double kRe43 = (4.0 / 3.0) * 6371000.0;
+    if (!(h1 > 0.0) || !(rangeM > 1.0)) return 0.0;
+    const double tgtGround = scene.surfaceHeightM(target.latitudeRad, target.longitudeRad);
+    if (!std::isfinite(tgtGround)) return 0.0;
+    const double sl = std::sin(target.latitudeRad), cl = std::cos(target.latitudeRad);
+    const double tu[3] = {cl * std::cos(target.longitudeRad), cl * std::sin(target.longitudeRad), sl};
+    const double nTgt = kWgs84A / std::sqrt(1.0 - kWgs84E2 * sl * sl);
+    const double h2 = dot(target.positionEcef, tu) - nTgt * (1.0 - kWgs84E2 * sl * sl) - tgtGround;
+    if (!(h2 > 0.0)) return 0.0;
+
+    const double dVec[3] = {dUnit[0] * rangeM, dUnit[1] * rangeM, dUnit[2] * rangeM};
+    const double dUp = dot(dVec, up);
+    const double horiz[3] = {dVec[0] - dUp * up[0], dVec[1] - dUp * up[1], dVec[2] - dUp * up[2]};
+    const double horizLen = std::sqrt(horiz[0] * horiz[0] + horiz[1] * horiz[1] + horiz[2] * horiz[2]);
+    if (!(horizLen > 1.0)) return 0.0;
+
+    const double gDist = std::sqrt(std::max(rangeM * rangeM - (h2 - h1) * (h2 - h1), 1.0));
+    const double horizonDist = std::sqrt(2.0 * kRe43 * h1) + std::sqrt(2.0 * kRe43 * h2);
+    if (gDist >= horizonDist) return 0.0;
+
+    // Fishback / Blake (1986) spherical specular reflection point (G1, G2)
+    const double p = std::sqrt((4.0 / 3.0) * (kRe43 * (h1 + h2) + 0.25 * gDist * gDist));
+    const double sinArg = std::clamp((2.0 * kRe43 * gDist * (h2 - h1)) / std::max(p * p * p, 1e-9), -1.0, 1.0);
+    const double zeta = std::asin(sinArg);
+    const double g1 = 0.5 * gDist - p * std::sin(zeta / 3.0);
+    const double g2 = gDist - g1;
+    if (!(g1 > 1e-3 && g2 > 1e-3)) return 0.0;
+
+    const double h1Eff = h1 - (g1 * g1) / (2.0 * kRe43);
+    const double h2Eff = h2 - (g2 * g2) / (2.0 * kRe43);
+    if (!(h1Eff > 0.0 && h2Eff > 0.0)) return 0.0;
+
+    const double sinPsi = (h1Eff + h2Eff) / std::hypot(gDist, h1Eff + h2Eff);
+    // Specular two-way lobing/nulling is physically significant at low grazing angles (< ~8 deg)
+    if (!(sinPsi > 1e-6) || sinPsi >= 0.14) return 0.0;
+
+    const double reflFrac = std::clamp(g1 / gDist, 0.0, 1.0);
+    const double reflEcef[3] = {
+        own.positionEcef[0] + reflFrac * dVec[0],
+        own.positionEcef[1] + reflFrac * dVec[1],
+        own.positionEcef[2] + reflFrac * dVec[2]};
+    double reflLat = 0.0, reflLon = 0.0, reflAlt = 0.0;
+    geodetic(reflEcef, reflLat, reflLon, reflAlt);
+    const double reflGround = scene.surfaceHeightM(reflLat, reflLon);
+    const bool overSea = std::isfinite(reflGround) && reflGround <= 0.0;
+    if (!overSea && spec.errors.reflectionCoefficient == 0.0) return 0.0;
+
+    const double thetaImg = std::atan2(h1 + (g1 * g1) / (2.0 * kRe43), g1);
+    const double cImg = std::cos(thetaImg), sImg = std::sin(thetaImg);
+    const double imDirEcef[3] = {
+        cImg * horiz[0] / horizLen - sImg * up[0],
+        cImg * horiz[1] / horizLen - sImg * up[1],
+        cImg * horiz[2] / horizLen - sImg * up[2]};
+    const double imBody[3] = {
+        r[0] * imDirEcef[0] + r[3] * imDirEcef[1] + r[6] * imDirEcef[2],
+        r[1] * imDirEcef[0] + r[4] * imDirEcef[1] + r[7] * imDirEcef[2],
+        r[2] * imDirEcef[0] + r[5] * imDirEcef[1] + r[8] * imDirEcef[2]};
+
+    double imGainLin = 0.0;
+    if (spec.aperture.electronic) {
+        imGainLin = (spec.azimuthFaces == 1)
+                        ? pattern.gain(imBody, sy, sz)
+                        : multiFaceGain(pattern, spec.azimuthFaces, imBody, beamBody);
+    } else {
+        double y[3] = {-beamBody[1], beamBody[0], 0.0};
+        const double yl = std::hypot(y[0], y[1]);
+        if (yl < 1e-9) y[0] = 0.0, y[1] = 1.0, y[2] = 0.0;
+        else y[0] /= yl, y[1] /= yl;
+        const double z[3] = {beamBody[1] * y[2] - beamBody[2] * y[1],
+                             beamBody[2] * y[0] - beamBody[0] * y[2],
+                             beamBody[0] * y[1] - beamBody[1] * y[0]};
+        const double face[3] = {dot(imBody, beamBody), dot(imBody, y), dot(imBody, z)};
+        imGainLin = pattern.gain(face);
+    }
+    const double dirGainLin = std::pow(10.0, directGainDb / 10.0);
+    const double gImgOverDir = (dirGainLin > 1e-12 && imGainLin > 0.0) ? std::sqrt(imGainLin / dirGainLin) : 0.0;
+    if (!(gImgOverDir > 1e-3)) return 0.0;
+
+    const double divergenceD = 1.0 / std::sqrt(1.0 + (2.0 * g1 * g2) / (kRe43 * gDist * sinPsi));
+    const double pathDiffM = (4.0 * h1Eff * h2Eff) / (std::hypot(gDist, h1Eff + h2Eff) + std::hypot(gDist, h2Eff - h1Eff));
+    const std::complex<double> gamma = overSea
+                                           ? MeasurementErrors::fresnelReflection(sinPsi, spec.frequencyHz, spec.polarizationRad, true)
+                                           : std::complex<double>(spec.errors.reflectionCoefficient, 0.0);
+    const double roughnessRhoS = overSea
+                                     ? MeasurementErrors::roughSurfaceSpecularFactor(seaSigmaHM, sinPsi, wavelengthM)
+                                     : 1.0;
+    return MeasurementErrors::twoWayMultipathSnrDb(pathDiffM, wavelengthM, gamma, divergenceD, roughnessRhoS, gImgOverDir);
+}
+
+} // namespace
+
 void Radar::dwell(double time, double az, double el, const sim::VehicleState& own, const Scene& scene) {
     if (search_.signalLevel) return dwellSignal(time, az, el, own, scene);
     constexpr std::size_t kMax = 512;
@@ -757,6 +861,23 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
             rainPeakGainDb = pattern_.gainDbi(onAxis);
         }
     }
+    // Hoist dwell-invariant multipath ownship geometry once per dwell (0-ULP no-op when !hasGround or surfaceHeight is NaN).
+    const double mpUp[3] = {-down[0], -down[1], -down[2]};
+    double mpH1 = 0.0, mpSeaSigmaHM = 0.0;
+    bool mpEnabled = false;
+    if (scene.hasGround()) {
+        const double ownGround = scene.surfaceHeightM(own.latitudeRad, own.longitudeRad);
+        if (std::isfinite(ownGround)) {
+            constexpr double kWgs84A = 6378137.0, kWgs84E2 = 6.69437999014e-3;
+            const double so = std::sin(own.latitudeRad);
+            const double nOwn = kWgs84A / std::sqrt(1.0 - kWgs84E2 * so * so);
+            mpH1 = dot(own.positionEcef, mpUp) - nOwn * (1.0 - kWgs84E2 * so * so) - ownGround;
+            if (mpH1 > 0.0) {
+                mpSeaSigmaHM = MeasurementErrors::seaRmsHeightFromWindM(scene.surfaceWindMs());
+                mpEnabled = true;
+            }
+        }
+    }
     for (std::size_t k = 0; k < n; ++k) {
         const sim::VehicleState& t = *states[k];
         const double rawDx = t.positionEcef[0] - own.positionEcef[0];
@@ -809,6 +930,11 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
         if (search_.mode == Mode::VelocitySearch && (inSidelobeBand || rate > 0.0)) continue; // (high PRF: closing, clear of it)
         const double loss = scene.pathLossDb(ids[k], spec_.frequencyHz);
         double snr = baseSnrDb + 2.0 * gain + 10.0 * std::log10(invLambda2_4Pi * sigma) - 2.0 * loss;
+        if (mpEnabled) {
+            snr += evaluateTwoWayMultipathSnrDb(spec_, pattern_, own, r, beamBody, sy, sz,
+                                                mpUp, mpH1, mpSeaSigmaHM, lambda,
+                                                t, d, range, gain, scene);
+        }
         if (scene.hasGround() && inSidelobeBand && search_.mode != Mode::VelocitySearch) snr -= spec_.sidelobeClutterDb;
         if (hasRainClutter) {
             const double sigmaRain = rainVolumeClutterRcsM2(
@@ -1123,6 +1249,25 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
     const double baseSnrDb = 10.0 * std::log10(spec_.averagePowerW) + 10.0 * std::log10(dwellS_) -
                              kKT0DbW - spec_.noiseFigureDb - spec_.systemLossDb +
                              spec_.classCalibrationDb + stareBoostDb - jamDegradationDb;
+    double sigMpUp[3] = {0.0, 0.0, 1.0};
+    double sigMpH1 = 0.0, sigMpSeaSigmaHM = 0.0;
+    bool sigMpEnabled = false;
+    if (scene.hasGround()) {
+        const double ownGround = scene.surfaceHeightM(own.latitudeRad, own.longitudeRad);
+        if (std::isfinite(ownGround)) {
+            constexpr double kWgs84A = 6378137.0, kWgs84E2 = 6.69437999014e-3;
+            const double so = std::sin(own.latitudeRad), co = std::cos(own.latitudeRad);
+            sigMpUp[0] = co * std::cos(own.longitudeRad);
+            sigMpUp[1] = co * std::sin(own.longitudeRad);
+            sigMpUp[2] = so;
+            const double nOwn = kWgs84A / std::sqrt(1.0 - kWgs84E2 * so * so);
+            sigMpH1 = dot(own.positionEcef, sigMpUp) - nOwn * (1.0 - kWgs84E2 * so * so) - ownGround;
+            if (sigMpH1 > 0.0) {
+                sigMpSeaSigmaHM = MeasurementErrors::seaRmsHeightFromWindM(scene.surfaceWindMs());
+                sigMpEnabled = true;
+            }
+        }
+    }
     for (std::size_t k = 0; k < n; ++k) {
         const sim::VehicleState& t = *states[k];
         const double rawDx = t.positionEcef[0] - own.positionEcef[0];
@@ -1163,7 +1308,12 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
         const double sigma = scene.sigma(ids[k], spec_.frequencyHz, spec_.polarizationRad, fluct);
         if (!(sigma > 0.0)) continue;
         const double loss = scene.pathLossDb(ids[k], spec_.frequencyHz);
-        const double snr = baseSnrDb + 2.0 * gain + 10.0 * std::log10(invLambda2_4Pi * sigma) - 2.0 * loss;
+        double snr = baseSnrDb + 2.0 * gain + 10.0 * std::log10(invLambda2_4Pi * sigma) - 2.0 * loss;
+        if (sigMpEnabled) {
+            snr += evaluateTwoWayMultipathSnrDb(spec_, pattern_, own, r, beamBody, sy, sz,
+                                                sigMpUp, sigMpH1, sigMpSeaSigmaHM, lambda,
+                                                t, d, range, gain, scene);
+        }
         signal::Echo e;
         e.rangeM = range;
         e.rangeRateMs = (vt[0] - vOwn[0]) * d[0] + (vt[1] - vOwn[1]) * d[1] + (vt[2] - vOwn[2]) * d[2];

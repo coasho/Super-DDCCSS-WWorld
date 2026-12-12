@@ -63,6 +63,7 @@ void TurbineStallModel::reset() noexcept {
     stallPhaseS_ = 0.0;
     stallClearAccumS_ = 0.0;
     altFlameoutAccumS_ = 0.0;
+    waterFlameoutAccumS_ = 0.0;
     gunGasDistortion_ = 0.0;
 }
 
@@ -106,12 +107,31 @@ void TurbineStallModel::step(const TurbineStallEnv& env, double dtS) noexcept {
     const double excessAlpha = std::max(0.0, absAlpha - spec_.alphaOnsetRad);
     const double excessBeta = std::max(0.0, absBeta - spec_.betaDeadbandRad);
     const bool lowPressureRegime = (pAmb < spec_.flameoutPressurePa * 1.5);
+    const double rainRateMmH = (std::isfinite(env.rainRateMmH) && env.rainRateMmH > 0.0) ? env.rainRateMmH : 0.0;
+    const bool heavyRainRegime = (!env.onGround && rainRateMmH > 25.0 && tas > 20.0);
 
-    // Exact 0-ULP fast-path in normal incidence & altitude flight.
-    if (!active() && excessAlpha <= 0.0 && excessBeta <= 0.0 && !lowPressureRegime) {
+    // Exact 0-ULP fast-path in normal incidence, altitude & clear/light-rain flight.
+    if (!active() && excessAlpha <= 0.0 && excessBeta <= 0.0 && !lowPressureRegime && !heavyRainRegime) {
         state_.distortionIndex = 0.0;
         state_.thrustScale = 1.0;
         return;
+    }
+
+    // FAA 14 CFR 33.78 / NASA TM-106760 / Marshall-Palmer heavy convective rain water-ingestion model:
+    // At flight idle (low throttle), spilling inlet streamlines concentrate high-Stokes-number raindrops
+    // across the highlight area (inertial scoop effect up to ~5.5x ambient WAR) while combustor primary-zone
+    // temperatures are at their leanest minimum, risking surge margin erosion and lean quench flameout.
+    double inletWarPct = 0.0;
+    double waterQuenchThresholdPct = 0.75 + 5.5 * thr;
+    double waterDistortion = 0.0;
+    if (heavyRainRegime) {
+        const double mRainGm3 = 0.072 * std::pow(std::min(rainRateMmH, 250.0), 0.88);
+        const double rhoAir = std::clamp(pAmb / (287.053 * 278.0), 0.15, 1.35);
+        const double idleScoop = 1.0 + 4.5 * std::clamp((0.55 - thr) / 0.55, 0.0, 1.0);
+        inletWarPct = 100.0 * ((mRainGm3 * 1.0e-3) / rhoAir) * idleScoop;
+        if (inletWarPct > 0.60) {
+            waterDistortion = 0.35 * (inletWarPct - 0.60);
+        }
     }
 
     // Ram-air purge of ingested cannon propellant gun gas (tau_flush ~= 0.45 s).
@@ -134,7 +154,8 @@ void TurbineStallModel::step(const TurbineStallEnv& env, double dtS) noexcept {
             cas <= spec_.relightCasMaxMs &&
             absAlpha <= 16.0 * kDegToRad &&
             absBeta <= 10.0 * kDegToRad &&
-            thr >= 0.05 && thr <= 0.45;
+            thr >= 0.05 && thr <= 0.45 &&
+            !(heavyRainRegime && inletWarPct > waterQuenchThresholdPct);
         if (inWindmillEnvelope) {
             state_.relightProgress = std::min(1.0, state_.relightProgress + dtS / std::max(spec_.relightTimeS, 0.5));
             if (state_.relightProgress >= 1.0) {
@@ -147,6 +168,7 @@ void TurbineStallModel::step(const TurbineStallEnv& env, double dtS) noexcept {
                 stallPhaseS_ = 0.0;
                 stallClearAccumS_ = 0.0;
                 altFlameoutAccumS_ = 0.0;
+                waterFlameoutAccumS_ = 0.0;
             }
         } else {
             state_.relightProgress = std::max(0.0, state_.relightProgress - 0.5 * dtS / std::max(spec_.relightTimeS, 0.5));
@@ -169,15 +191,34 @@ void TurbineStallModel::step(const TurbineStallEnv& env, double dtS) noexcept {
         altFlameoutAccumS_ = std::max(0.0, altFlameoutAccumS_ - dtS);
     }
 
+    // Heavy convective rain water-ingestion lean combustor quench at low/idle throttle (FAA 14 CFR 33.78 / TACA 110).
+    if (heavyRainRegime && inletWarPct > waterQuenchThresholdPct) {
+        const double excessWar = inletWarPct - waterQuenchThresholdPct;
+        const double rate = 0.45 + 1.2 * excessWar;
+        waterFlameoutAccumS_ += rate * dtS;
+        if (waterFlameoutAccumS_ >= 3.5) {
+            state_.flamedOut = true;
+            state_.stalled = false;
+            state_.thrustScale = 0.0;
+            state_.relightProgress = 0.0;
+            stallPhaseS_ = 0.0;
+            stallClearAccumS_ = 0.0;
+            return;
+        }
+    } else if (waterFlameoutAccumS_ > 0.0) {
+        waterFlameoutAccumS_ = std::max(0.0, waterFlameoutAccumS_ - 0.8 * dtS);
+    }
+
     // SAE ARP1420 circumferential total-pressure distortion index from high AoA, asymmetric sideslip,
-    // low-Reynolds high-altitude pressure erosion, rapid forward slam-throttle excursion, and cannon gun-gas ingestion.
-    double distortion = 0.0;
+    // low-Reynolds high-altitude pressure erosion, rapid forward slam-throttle excursion,
+    // cannon gun-gas ingestion, and heavy convective rain compressor rematching.
+    double distortion = waterDistortion;
     if (!env.onGround && tas > 20.0 && thr > 0.15) {
         const double dInlet = (excessAlpha + spec_.sideslipWeight * excessBeta) / 0.22;
         const double deltaP = std::clamp(pAmb / kSeaLevelPa, 0.02, 1.2);
         const double altMarginErosion = 1.0 + 0.50 * std::clamp((0.35 - deltaP) / 0.35, 0.0, 1.0);
         const double slamPenalty = (dInlet > 0.35 && dThrDt > 0.60) ? (0.45 * std::min(dThrDt, 2.5)) : 0.0;
-        distortion = dInlet * altMarginErosion + slamPenalty + liveGunGas;
+        distortion += dInlet * altMarginErosion + slamPenalty + liveGunGas;
     }
     state_.distortionIndex = distortion;
 

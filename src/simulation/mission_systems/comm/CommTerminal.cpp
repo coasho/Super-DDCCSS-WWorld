@@ -134,14 +134,31 @@ public:
             std::uint32_t ids[512];
             const sim::VehicleState* targets[512];
             const std::size_t n = scene.targets(ids, targets, 512);
+            constexpr double kIffReplyOverInterrogateDb = 0.49147402199679215; // 20*log10(1090 / 1030)
             for (std::size_t k = 0; k < n; ++k) {
                 if (!targets[k] || targets[k]->crashed || targets[k]->diverged || scene.role(ids[k]) != Role::Aircraft) continue;
                 if (!scene.iffTransponderActive(ids[k])) continue;
                 double los[3];
                 const double r = geom::lineOfSight(own, targets[k]->positionEcef, los);
-                if (!(r > 1.0) || scene.masked(ids[k], r)) continue;
+                if (!(r > 1.0)) continue;
 
-                // Evaluate 1030 MHz noise jamming at the target transponder using full terrain/horizon + rain path loss
+                // O(1) L-band free-space link-budget pre-check before any terrain/horizon pathLossDb query:
+                // skips unreachable or blade-shadowed aircraft immediately without invoking wrong-band 10 GHz
+                // scene.masked() (L-band 1030/1090 MHz ridge diffraction is ~10 dB gentler than X-band).
+                const double ownBladeDb = (rxGainDbi_ <= 6.0) ? bladeAntennaGainTowardsDb(own, targets[k]->positionEcef) : 0.0;
+                const double tgtBladeDb = bladeAntennaGainTowardsDb(*targets[k], own.positionEcef);
+                const double fspl1030Db = 20.0 * std::log10(4.0 * kPi * r * kIffInterrogateHz / kLight);
+                if (iffLinkMarginDb(30.0 + ownBladeDb, fspl1030Db, tgtBladeDb, -74.0) < 0.0) continue;
+                if (iffLinkMarginDb(27.0 + tgtBladeDb, fspl1030Db + kIffReplyOverInterrogateDb,
+                                    rxGainDbi_ + ownBladeDb, -80.0 + ownJamDeg1090Db) < 0.0) continue;
+
+                // Exact 1030 MHz L-band ITU-R P.528 + Delta-Bullington terrain diffraction + atmospheric path loss
+                const double loss1030Db = scene.pathLossDb(ids[k], kIffInterrogateHz);
+                if (!std::isfinite(loss1030Db)) continue;
+                // ICAO Annex 10 Vol. IV 3.1.2.10.1 nominal transponder Minimum Triggering Level (-74 dBm)
+                if (iffLinkMarginDb(30.0 + ownBladeDb, loss1030Db, tgtBladeDb, -74.0) < 0.0) continue;
+
+                // Evaluate 1030 MHz noise jamming at the target transponder only when unjammed 1030 MHz uplink closes
                 double tgtJ01030 = 0.0;
                 for (std::size_t ji = 0; ji < jammer1030Count; ++ji) {
                     const Emission& e = *jammers1030[ji].em;
@@ -160,15 +177,12 @@ public:
                 const double tgtJamDeg1030Db = (tgtJ01030 > 0.0)
                                                    ? (10.0 * std::log10(1.0 + tgtJ01030 / (n0 * iffAjLin)))
                                                    : 0.0;
-
-                const double ownBladeDb = (rxGainDbi_ <= 6.0) ? bladeAntennaGainTowardsDb(own, targets[k]->positionEcef) : 0.0;
-                const double tgtBladeDb = bladeAntennaGainTowardsDb(*targets[k], own.positionEcef);
-                const double loss1030Db = scene.pathLossDb(ids[k], kIffInterrogateHz);
-                // ICAO Annex 10 Vol. IV 3.1.2.10.1 nominal transponder Minimum Triggering Level (-74 dBm)
-                if (iffLinkMarginDb(30.0 + ownBladeDb, loss1030Db, tgtBladeDb, -74.0 + tgtJamDeg1030Db) < 0.0) continue;
+                if (tgtJamDeg1030Db > 0.0 &&
+                    iffLinkMarginDb(30.0 + ownBladeDb, loss1030Db, tgtBladeDb, -74.0 + tgtJamDeg1030Db) < 0.0) continue;
 
                 const double loss1090Db = scene.pathLossDb(ids[k], kIffReplyHz);
-                if (iffLinkMarginDb(27.0 + tgtBladeDb, loss1090Db, rxGainDbi_ + ownBladeDb, -80.0 + ownJamDeg1090Db) >= 0.0) {
+                if (std::isfinite(loss1090Db) &&
+                    iffLinkMarginDb(27.0 + tgtBladeDb, loss1090Db, rxGainDbi_ + ownBladeDb, -80.0 + ownJamDeg1090Db) >= 0.0) {
                     ++iffInRangeCount_;
                 }
             }

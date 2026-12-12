@@ -10196,3 +10196,446 @@ TEST_CASE("Pass 24: Power-bus load shedding, ESDU 81009 OEI aero, gun cook-off/g
         for (std::size_t k = 0; k < 6; ++k) CHECK(d1[k] == d4[k]);
     }
 }
+
+TEST_CASE("Pass 29: Two-way radar multipath lobing, L-band IFF propagation, anti-ice bleed, rain ingestion, and 3D microburst",
+          "[physics][pass29]") {
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+    constexpr double kHalfPi = 0.5 * 3.14159265358979323846;
+
+    // 1. Closure 1: ITU-R P.527-6 seawater double-Debye permittivity, complex Fresnel (V-pol pseudo-Brewster dip),
+    //    Blake/Miller-Brown-Vegh two-way F^4 multipath lobing & low-altitude sea-skimming horizon null.
+    {
+        const auto epsSea10 = ms::radar::MeasurementErrors::surfaceComplexPermittivity(10.0e9, true, 15.0, 35.0);
+        CHECK(epsSea10.real() > 50.0);
+        CHECK(epsSea10.real() < 60.0);
+        CHECK(epsSea10.imag() < -32.0);
+        CHECK(epsSea10.imag() > -42.0);
+
+        // Grazing limit (psi -> 0): both V-pol and H-pol approach -1 + 0j (180 deg phase reversal).
+        const auto gV0 = ms::radar::MeasurementErrors::fresnelReflection(1e-4, 10.0e9, 0.0, true);
+        const auto gH0 = ms::radar::MeasurementErrors::fresnelReflection(1e-4, 10.0e9, kHalfPi, true);
+        CHECK(gV0.real() == Catch::Approx(-1.0).margin(0.02));
+        CHECK(gH0.real() == Catch::Approx(-1.0).margin(0.02));
+
+        // Pseudo-Brewster dip near ~7 deg grazing over seawater at 10 GHz: V-pol drops sharply, H-pol stays > 0.9.
+        const double sinBrew = std::sin(7.0 * kDeg);
+        const auto gVBrew = ms::radar::MeasurementErrors::fresnelReflection(sinBrew, 10.0e9, 0.0, true);
+        const auto gHBrew = ms::radar::MeasurementErrors::fresnelReflection(sinBrew, 10.0e9, kHalfPi, true);
+        CHECK(std::abs(gVBrew) < 0.25);
+        CHECK(std::abs(gHBrew) > 0.90);
+
+        // Analytical two-way F^4 SNR delta: horizon null, first constructive lobe peak, rough-sea washout, sidelobe immunity.
+        constexpr double kLambda = 0.03; // 10 GHz
+        const double nullDb = ms::radar::MeasurementErrors::twoWayMultipathSnrDb(0.0005, kLambda, {-1.0, 0.0}, 1.0, 1.0, 1.0);
+        const double lobeDb = ms::radar::MeasurementErrors::twoWayMultipathSnrDb(0.5 * kLambda, kLambda, {-1.0, 0.0}, 1.0, 1.0, 1.0);
+        const double roughDb = ms::radar::MeasurementErrors::twoWayMultipathSnrDb(0.5 * kLambda, kLambda, {-1.0, 0.0}, 1.0, 0.02, 1.0);
+        const double sidelobeDb = ms::radar::MeasurementErrors::twoWayMultipathSnrDb(0.5 * kLambda, kLambda, {-1.0, 0.0}, 1.0, 1.0, 0.01);
+        CHECK(nullDb < -18.0);
+        CHECK(lobeDb == Catch::Approx(12.0412).margin(0.05));
+        CHECK(std::abs(roughDb) < 0.5);
+        CHECK(std::abs(sidelobeDb) < 0.4);
+
+        // End-to-end Radar dwell test over calm ocean vs rough ocean vs free space:
+        // Low radar (30 m MSL) observing sea-skimming target at 15 km range:
+        //   - h2 = 1.0 m -> horizon null (well below free space SNR)
+        //   - h2 = 5.5 m -> constructive first lobe (well above free space SNR)
+        //   - 16 m/s rough sea washes out the lobe/null toward free-space SNR.
+        const auto payloadsDir = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "payloads";
+        std::vector<std::string> cardErrs;
+        const auto apg = ms::readCard(payloadsDir / "an-apg-68v9.json", cardErrs);
+        REQUIRE(apg != nullptr);
+        const ms::radar::Spec spec = ms::radar::specOf(*apg);
+        REQUIRE(spec.ok);
+
+        struct SeaMultipathScene final : public ms::radar::Scene {
+            bool ground = true;
+            double windMs = 0.0;
+            sim::VehicleState tgt{};
+            std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t cap) const override {
+                if (cap == 0) return 0;
+                ids[0] = 7u;
+                states[0] = &tgt;
+                return 1;
+            }
+            double sigma(std::uint32_t, double, double, double& f) const override { f = 1.0; return 10.0; }
+            double pathLossDb(std::uint32_t, double) const override { return 130.0; }
+            bool hasGround() const override { return ground; }
+            double surfaceHeightM(double, double) const override { return 0.0; }
+            double surfaceWindMs() const override { return windMs; }
+        };
+
+        auto measureSeaSnr = [&](double tgtAltM, bool hasGround, double windMs) {
+            session::World w(makeOpts("pass29-mp", 29001));
+            session::VehicleSpec ownSp;
+            ownSp.name = "own";
+            ownSp.type = "jsbsim:f16c";
+            ownSp.initial.latitudeDeg = 35.0;
+            ownSp.initial.longitudeDeg = -120.0;
+            ownSp.initial.altitudeMslM = 30.0;
+            ownSp.initial.headingDeg = 90.0;
+            ownSp.initial.airspeedTrueMs = 200.0;
+            const auto ownId = w.createVehicle(ownSp);
+            REQUIRE(ownId != 0u);
+            session::VehicleSpec tgtSp = ownSp;
+            tgtSp.name = "skimmer";
+            tgtSp.initial.longitudeDeg = -120.0 + 15.0 / (111.195 * std::cos(35.0 * kDeg));
+            tgtSp.initial.altitudeMslM = tgtAltM;
+            tgtSp.initial.headingDeg = 270.0;
+            const auto tgtId = w.createVehicle(tgtSp);
+            REQUIRE(tgtId != 0u);
+
+            const sim::VehicleState own = *w.vehicleState(ownId);
+            SeaMultipathScene sc;
+            sc.ground = hasGround;
+            sc.windMs = windMs;
+            sc.tgt = *w.vehicleState(tgtId);
+
+            ms::radar::Radar radar(spec, 29001);
+            ms::radar::Search sr;
+            sr.azimuthHalfWidthRad = 3.0 * kDeg;
+            sr.bars = 1;
+            radar.search(sr, 0.0);
+            double maxSnr = -1e9;
+            for (double t = 0.05; t <= 2.0; t += 0.05) {
+                radar.step(t, own, sc);
+                for (const auto& d : radar.detections()) {
+                    if (d.truth == 7u) maxSnr = std::max(maxSnr, d.snrDb);
+                }
+            }
+            return maxSnr;
+        };
+
+        const double snrFree = measureSeaSnr(5.5, false, 0.0);
+        const double snrNull = measureSeaSnr(1.0, true, 0.0);
+        const double snrLobe = measureSeaSnr(5.5, true, 0.0);
+        const double snrRough = measureSeaSnr(5.5, true, 16.0);
+        REQUIRE(snrFree > 10.0);
+        REQUIRE(snrLobe > snrFree);
+        CHECK(snrNull < snrFree - 8.0);  // Horizon null severely degrades sea-skimmer SNR
+        CHECK(snrLobe > snrFree + 5.0);  // Constructive first lobe boosts SNR over free space
+        CHECK(snrRough < snrLobe - 2.5); // Even at ~0.11 deg grazing, 16 m/s rough sea attenuates specular lobe (>2.5 dB)
+
+        // At steeper ~1.2 deg grazing (h1 = 300 m, h2 = 15 m, R = 15 km), Rayleigh roughness g >> 1 -> rough sea washes lobe out!
+        auto measureSteeperSnr = [&](bool hasGround, double windMs) {
+            session::World w(makeOpts("pass29-mp-rough", 29011));
+            session::VehicleSpec ownSp;
+            ownSp.name = "own";
+            ownSp.type = "jsbsim:f16c";
+            ownSp.initial.latitudeDeg = 35.0;
+            ownSp.initial.longitudeDeg = -120.0;
+            ownSp.initial.altitudeMslM = 300.0;
+            ownSp.initial.headingDeg = 90.0;
+            ownSp.initial.airspeedTrueMs = 200.0;
+            const auto ownId = w.createVehicle(ownSp);
+            REQUIRE(ownId != 0u);
+            session::VehicleSpec tgtSp = ownSp;
+            tgtSp.name = "skimmer";
+            tgtSp.initial.longitudeDeg = -120.0 + 15.0 / (111.195 * std::cos(35.0 * kDeg));
+            tgtSp.initial.altitudeMslM = 15.0;
+            tgtSp.initial.headingDeg = 270.0;
+            const auto tgtId = w.createVehicle(tgtSp);
+            REQUIRE(tgtId != 0u);
+            const sim::VehicleState own = *w.vehicleState(ownId);
+            SeaMultipathScene sc;
+            sc.ground = hasGround;
+            sc.windMs = windMs;
+            sc.tgt = *w.vehicleState(tgtId);
+            ms::radar::Radar radar(spec, 29011);
+            ms::radar::Search sr;
+            sr.azimuthHalfWidthRad = 3.0 * kDeg;
+            sr.bars = 1;
+            radar.search(sr, 0.0);
+            double maxSnr = -1e9;
+            for (double t = 0.05; t <= 2.0; t += 0.05) {
+                radar.step(t, own, sc);
+                for (const auto& d : radar.detections()) {
+                    if (d.truth == 7u) maxSnr = std::max(maxSnr, d.snrDb);
+                }
+            }
+            return maxSnr;
+        };
+        const double snrSteepFree = measureSteeperSnr(false, 0.0);
+        const double snrSteepRough = measureSteeperSnr(true, 16.0);
+        CHECK(std::abs(snrSteepRough - snrSteepFree) < 1.5);
+    }
+
+    // 2. Closure 2: Honest L-band 1030/1090 MHz IFF propagation without wrong-band 10 GHz scene.masked()
+    //    and O(1) free-space link pre-check skipping out-of-range aircraft before any terrain query.
+    {
+        const auto payloadsDir = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "payloads";
+        std::vector<std::string> cardErrs;
+        const auto mids = ms::readCard(payloadsDir / "mids-jtrs.json", cardErrs);
+        REQUIRE(mids != nullptr);
+        auto term = ms::comm_payload::makeCommTerminal(*mids, 1);
+        REQUIRE(term != nullptr);
+
+        struct IffLBandScene final : public ms::Scene {
+            sim::VehicleState nearFriendly{};
+            sim::VehicleState farFriendly{};
+            mutable int nearPathLossCalls = 0;
+            mutable int farPathLossCalls = 0;
+            mutable int maskedCalls = 0;
+            std::vector<ms::Emission> ems;
+            sim::EnvironmentState env{};
+            std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t cap) const override {
+                if (cap < 2) return 0;
+                ids[0] = 10u; states[0] = &nearFriendly;
+                ids[1] = 20u; states[1] = &farFriendly;
+                return 2;
+            }
+            double sigma(std::uint32_t, double, double, double& f) const override { f = 1.0; return 5.0; }
+            double pathLossDb(std::uint32_t id, double freqHz) const override {
+                if (id == 10u) {
+                    ++nearPathLossCalls;
+                    return (freqHz < 1.06e9) ? 132.0 : 132.5; // Valid L-band diffracted link (margin > 0 dB)
+                }
+                ++farPathLossCalls;
+                return 240.0;
+            }
+            bool masked(std::uint32_t, double) const override {
+                ++maskedCalls;
+                return true; // Simulate X-band (10 GHz) grazing mask that must NOT falsely block L-band IFF!
+            }
+            bool iffTransponderActive(std::uint32_t) const override { return true; }
+            ms::Role role(std::uint32_t) const override { return ms::Role::Aircraft; }
+            const std::vector<ms::Emission>& emissions() const override { return ems; }
+            const sim::EnvironmentState& environment() const override { return env; }
+        };
+
+        sim::VehicleState own{};
+        own.positionEcef[0] = 6378137.0 + 3000.0;
+        IffLBandScene sc;
+        sc.nearFriendly = own;
+        sc.nearFriendly.positionEcef[1] = 45000.0;   // 45 km (well within L-band IFF reach)
+        sc.farFriendly = own;
+        sc.farFriendly.positionEcef[1] = 2500000.0;  // 2500 km (FSPL ~161 dB -> fails O(1) pre-check)
+
+        Rng rng(29002);
+        term->step(1.0, own, sc, rng);
+        std::vector<ms::PayloadValue> rep;
+        term->report(rep);
+        double iffInRange = -1.0;
+        for (const auto& kv : rep) {
+            if (kv.name && std::string_view(kv.name) == "iff_in_range") iffInRange = kv.value;
+        }
+        CHECK(iffInRange == Catch::Approx(1.0));
+        CHECK(sc.maskedCalls == 0);       // Must never invoke wrong-band 10 GHz scene.masked()
+        CHECK(sc.nearPathLossCalls == 2); // Exact 1030 + 1090 MHz queries for in-range aircraft
+        CHECK(sc.farPathLossCalls == 0);  // Out-of-range aircraft pruned in O(1) with zero terrain queries
+    }
+
+    // 3. Closure 3A: HP compressor bleed anti-ice thrust lapse (AirframeIcing + World integration).
+    {
+        sim::AirframeIcing bleedIce;
+        bleedIce.configure(sim::IceProtectionClass::BleedThermal, 30.0);
+        sim::AirframeIcingEnv clearEnv{};
+        clearEnv.altitudeMslM = 3000.0;
+        clearEnv.airspeedTrueMs = 180.0;
+        clearEnv.mach = 0.55;
+        bleedIce.step(clearEnv, 1.0);
+        CHECK(!bleedIce.state().bleedAntiIceOn);
+        CHECK(bleedIce.state().bleedThrustScale == 1.0); // Exact 0-ULP in clear air
+
+        sim::AirframeIcingEnv coldCloudEnv = clearEnv;
+        coldCloudEnv.cloudCover = 0.90;
+        coldCloudEnv.cloudBaseM = 2000.0;
+        coldCloudEnv.seaLevelTempK = 288.15; // T_s(3000 m) = 268.65 K (-4.5 C)
+        coldCloudEnv.mach = 0.25;            // T_rec < 273.15 K
+        bleedIce.step(coldCloudEnv, 1.0);
+        CHECK(bleedIce.state().bleedAntiIceOn);
+        CHECK(bleedIce.state().bleedThrustScale >= 0.924);
+        CHECK(bleedIce.state().bleedThrustScale <= 0.966);
+
+        // High-Mach ram aerodynamic heating raises T_rec > 0 C -> bleed anti-ice closes cleanly.
+        sim::AirframeIcingEnv fastEnv = coldCloudEnv;
+        fastEnv.mach = 1.25;
+        bleedIce.step(fastEnv, 1.0);
+        CHECK(!bleedIce.state().bleedAntiIceOn);
+        CHECK(bleedIce.state().bleedThrustScale == 1.0);
+
+        // Pneumatic DeIceBoots do not incur HP compressor thermal bleed penalty.
+        sim::AirframeIcing bootIce;
+        bootIce.configure(sim::IceProtectionClass::DeIceBoots, 30.0);
+        bootIce.step(coldCloudEnv, 1.0);
+        CHECK(!bootIce.state().bleedAntiIceOn);
+        CHECK(bootIce.state().bleedThrustScale == 1.0);
+    }
+
+    // 4. Closure 3B: FAA 14 CFR 33.78 heavy convective rain idle water-ingestion flameout vs high-power survival.
+    {
+        sim::TurbineStallModel idleEng, powerEng;
+        idleEng.configure(sim::TurbineClass::SubsonicTransport);
+        powerEng.configure(sim::TurbineClass::SubsonicTransport);
+
+        // Light/moderate rain (20 mm/h) at flight idle: exact fast-path, no flameout.
+        sim::TurbineStallEnv env{};
+        env.airspeedTrueMs = 120.0;
+        env.airspeedCalibratedMs = 115.0;
+        env.altitudeMslM = 2500.0;
+        env.airPressurePa = 74680.0;
+        env.throttle = 0.05;
+        env.rainRateMmH = 20.0;
+        for (int i = 0; i < 60; ++i) idleEng.step(env, 0.1);
+        CHECK(!idleEng.state().flamedOut);
+        CHECK(idleEng.state().surgeMargin == 1.0);
+
+        // Severe convective downpour (120 mm/h): flight idle flames out via lean water quench,
+        // while elevated approach/cruise throttle (0.55) maintains combustor margin and survives!
+        env.rainRateMmH = 120.0;
+        sim::TurbineStallEnv powerEnv = env;
+        powerEnv.throttle = 0.55;
+        for (int i = 0; i < 60; ++i) {
+            idleEng.step(env, 0.1);
+            powerEng.step(powerEnv, 0.1);
+        }
+        CHECK(idleEng.state().flamedOut);
+        CHECK(idleEng.state().thrustScale == 0.0);
+        CHECK(!powerEng.state().flamedOut);
+        CHECK(powerEng.state().thrustScale == 1.0);
+
+        // Cannot windmill relight while still drowned in 120 mm/h rain core at idle.
+        sim::TurbineStallEnv relightWet = env;
+        relightWet.airspeedCalibratedMs = 145.0;
+        relightWet.throttle = 0.08;
+        for (int i = 0; i < 100; ++i) idleEng.step(relightWet, 0.1);
+        CHECK(idleEng.state().flamedOut);
+
+        // Exiting the rain core into windmill airstart envelope relights cleanly.
+        sim::TurbineStallEnv relightDry = relightWet;
+        relightDry.rainRateMmH = 0.0;
+        relightDry.throttle = 0.20;
+        for (int i = 0; i < 90; ++i) idleEng.step(relightDry, 0.1);
+        CHECK(!idleEng.state().flamedOut);
+        CHECK(idleEng.state().thrustScale == 1.0);
+    }
+
+    // 5. Closure 4: NASA TM-104053 / Oseguera-Bowles-Vicroy 3-D divergence-free Microburst & World determinism.
+    {
+        constexpr double kUmax = 22.0;
+        constexpr double kR = 900.0;
+        constexpr double kZm = 50.0;
+
+        // Ground boundary condition: zero slip and zero vertical flow at z = 0.
+        double wN = 1.0, wE = 1.0, wD = 1.0;
+        effects::Microburst::evaluateLocalNed(500.0, -300.0, 0.0, kUmax, kR, kZm, wN, wE, wD);
+        CHECK(wN == 0.0);
+        CHECK(wE == 0.0);
+        CHECK(wD == 0.0);
+
+        // Peak radial outflow occurs at (r = R, z = z_max) with speed == U_max.
+        effects::Microburst::evaluateLocalNed(kR, 0.0, kZm, kUmax, kR, kZm, wN, wE, wD);
+        CHECK(wN == Catch::Approx(kUmax).margin(0.05));
+        CHECK(wE == Catch::Approx(0.0).margin(1e-9));
+
+        // Classic microburst traverse signature along North axis at z = 60 m:
+        // approaching headwind (southward), core downdraft, departing tailwind (northward), outer updraft ring.
+        double nHead = 0.0, eHead = 0.0, dHead = 0.0;
+        double nCore = 0.0, eCore = 0.0, dCore = 0.0;
+        double nTail = 0.0, eTail = 0.0, dTail = 0.0;
+        double nRing = 0.0, eRing = 0.0, dRing = 0.0;
+        effects::Microburst::evaluateLocalNed(-kR, 0.0, 60.0, kUmax, kR, kZm, nHead, eHead, dHead);
+        effects::Microburst::evaluateLocalNed(0.0, 0.0, 150.0, kUmax, kR, kZm, nCore, eCore, dCore);
+        effects::Microburst::evaluateLocalNed(+kR, 0.0, 60.0, kUmax, kR, kZm, nTail, eTail, dTail);
+        effects::Microburst::evaluateLocalNed(2.0 * kR, 0.0, 150.0, kUmax, kR, kZm, nRing, eRing, dRing);
+        CHECK(nHead < -18.0);
+        CHECK(nTail > 18.0);
+        CHECK(nCore == Catch::Approx(0.0).margin(1e-9));
+        CHECK(dCore > 8.0);  // Strong downward core flow (+NED Down)
+        CHECK(dRing < -1.0); // Outer toroidal vortex ring weak updraft (-NED Down)
+
+        // Exact 3-D incompressible mass continuity check: |dVn/dN + dVe/dE + dVup/dz| < 1e-5 across the hazard zone.
+        const std::array<std::array<double, 3>, 4> pts = {{
+            {0.0, 0.0, 150.0},
+            {900.0, 0.0, 50.0},
+            {400.0, -550.0, 220.0},
+            {1400.0, 700.0, 300.0},
+        }};
+        constexpr double hStep = 0.5;
+        for (const auto& pt : pts) {
+            double nP, eP, dP, nM, eM, dM;
+            effects::Microburst::evaluateLocalNed(pt[0] + hStep, pt[1], pt[2], kUmax, kR, kZm, nP, eP, dP);
+            effects::Microburst::evaluateLocalNed(pt[0] - hStep, pt[1], pt[2], kUmax, kR, kZm, nM, eM, dM);
+            const double dVnDn = (nP - nM) / (2.0 * hStep);
+
+            effects::Microburst::evaluateLocalNed(pt[0], pt[1] + hStep, pt[2], kUmax, kR, kZm, nP, eP, dP);
+            effects::Microburst::evaluateLocalNed(pt[0], pt[1] - hStep, pt[2], kUmax, kR, kZm, nM, eM, dM);
+            const double dVeDe = (eP - eM) / (2.0 * hStep);
+
+            effects::Microburst::evaluateLocalNed(pt[0], pt[1], pt[2] + hStep, kUmax, kR, kZm, nP, eP, dP);
+            effects::Microburst::evaluateLocalNed(pt[0], pt[1], pt[2] - hStep, kUmax, kR, kZm, nM, eM, dM);
+            // V_up = -V_down
+            const double dVupDz = ((-dP) - (-dM)) / (2.0 * hStep);
+
+            CHECK(std::abs(dVnDn + dVeDe + dVupDz) < 1.0e-5);
+        }
+
+        // Factory registration + World 1-vs-4-thread bit-exact determinism with microburst + freezing storm active.
+        auto fx = effects::createBuiltinEffect("microburst", {
+            {"center_latitude_deg", 35.0},
+            {"center_longitude_deg", -117.0},
+            {"core_radius_m", 900.0},
+            {"peak_outflow_ms", 20.0},
+            {"peak_outflow_height_m", 50.0},
+        });
+        REQUIRE(fx != nullptr);
+        CHECK(std::string(fx->id()) == "microburst");
+
+        auto runPass29Det = [](unsigned workers) {
+            auto opt = makeOpts("pass29-det", 29099);
+            opt.workers = workers;
+            session::World w(opt);
+            sim::EnvironmentState env = w.environment();
+            env.cloudCover = 0.80;
+            env.cloudBaseM = 3000.0;
+            env.precipitation = 0.0; // Supercooled cloud LWC < 0.45 g/m^3 -> fully evaporated by BleedThermal
+            w.setEnvironment(env);
+            w.addEffectToAll([] {
+                return effects::createBuiltinEffect("microburst", {
+                    {"center_latitude_deg", 35.0},
+                    {"center_longitude_deg", -117.0},
+                    {"core_radius_m", 900.0},
+                    {"peak_outflow_ms", 18.0},
+                    {"peak_outflow_height_m", 50.0},
+                });
+            });
+            session::VehicleSpec f16;
+            f16.name = "viper-1";
+            f16.type = "jsbsim:f16c";
+            f16.initial.latitudeDeg = 35.0;
+            f16.initial.longitudeDeg = -117.0;
+            f16.initial.altitudeMslM = 4500.0; // T_s = -14.25 C -> T_rec ~= -5 C inside supercooled cloud
+            f16.initial.airspeedTrueMs = 150.0;
+            f16.initial.headingDeg = 0.0;
+            const auto v1 = w.createVehicle(f16);
+            f16.name = "viper-2";
+            f16.initial.altitudeMslM = 250.0; // Inside microburst downdraft shaft
+            const auto v2 = w.createVehicle(f16);
+            REQUIRE(v1 != 0u);
+            REQUIRE(v2 != 0u);
+            holdLevel(w, v1, 0.0, 150.0);
+            holdLevel(w, v2, 0.0, 150.0);
+            w.step(90);
+            // Verify bleed anti-ice activated inside freezing cloud on v1, and clears cleanly when sky clears!
+            CHECK(w.airframeIcing(v1).bleedAntiIceOn);
+            CHECK(w.airframeIcing(v1).bleedThrustScale < 0.97);
+            env.cloudCover = 0.0;
+            env.precipitation = 0.0;
+            w.setEnvironment(env);
+            w.step(1);
+            CHECK(!w.airframeIcing(v1).bleedAntiIceOn);
+            CHECK(w.airframeIcing(v1).bleedThrustScale == 1.0);
+
+            std::array<double, 6> out{};
+            const auto* s1 = w.vehicleState(v1);
+            const auto* s2 = w.vehicleState(v2);
+            for (int k = 0; k < 3; ++k) {
+                out[static_cast<std::size_t>(k)] = s1->positionEcef[k];
+                out[static_cast<std::size_t>(k + 3)] = s2->positionEcef[k];
+            }
+            return out;
+        };
+        const auto d1 = runPass29Det(1);
+        const auto d4 = runPass29Det(4);
+        for (std::size_t k = 0; k < 6; ++k) CHECK(d1[k] == d4[k]);
+    }
+}
