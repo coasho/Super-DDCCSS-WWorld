@@ -317,23 +317,26 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
     {
         // Brushed titanium / Inconel exhaust nozzles & metallic struts/fittings
         float fsimMetalFade = 1.0 - smoothstep(0.03, 0.28, fsimFoot3D);
-        vec2 mUv = (fsimAbsN.y >= fsimAbsN.x && fsimAbsN.y >= fsimAbsN.z)
-                       ? v_fsimModelPos.zx
-                       : ((fsimAbsN.x >= fsimAbsN.z) ? v_fsimModelPos.zy : v_fsimModelPos.xy);
-        float brush = fsimNoise2(vec2(mUv.x * 24.0, mUv.y * 86.0)) * 0.65 +
-                      fsimNoise2(vec2(mUv.x * 6.5,  mUv.y * 19.0)) * 0.35;
-        baseColor.rgb *= mix(1.0, 0.88 + 0.24 * brush, fsimMetalFade);
-        perceptualRoughness = clamp(perceptualRoughness + (brush - 0.5) * 0.14 * fsimMetalFade, 0.14, 0.56);
-        if (fsimIsWarmNozzle)
+        if (fsimMetalFade > 0.01)
         {
-            // Subtle axial feather seams on convergent-divergent afterburner nozzles
-            float feather = abs(fract((mUv.y + mUv.x * 0.12) * 8.5) - 0.5);
-            float fSeam = (1.0 - smoothstep(0.0, max(0.06, fsimFoot3D * 4.5), feather)) * fsimMetalFade;
-            ambientOcclusion *= (1.0 - 0.30 * fSeam);
-            baseColor.rgb *= (1.0 - 0.18 * fSeam);
+            vec2 mUv = (fsimAbsN.y >= fsimAbsN.x && fsimAbsN.y >= fsimAbsN.z)
+                           ? v_fsimModelPos.zx
+                           : ((fsimAbsN.x >= fsimAbsN.z) ? v_fsimModelPos.zy : v_fsimModelPos.xy);
+            float brush = fsimNoise2(vec2(mUv.x * 24.0, mUv.y * 86.0)) * 0.65 +
+                          fsimNoise2(vec2(mUv.x * 6.5,  mUv.y * 19.0)) * 0.35;
+            baseColor.rgb *= mix(1.0, 0.88 + 0.24 * brush, fsimMetalFade);
+            perceptualRoughness = clamp(perceptualRoughness + (brush - 0.5) * 0.14 * fsimMetalFade, 0.14, 0.56);
+            if (fsimIsWarmNozzle)
+            {
+                // Subtle axial feather seams on convergent-divergent afterburner nozzles
+                float feather = abs(fract((mUv.y + mUv.x * 0.12) * 8.5) - 0.5);
+                float fSeam = (1.0 - smoothstep(0.0, max(0.06, fsimFoot3D * 4.5), feather)) * fsimMetalFade;
+                ambientOcclusion *= (1.0 - 0.30 * fSeam);
+                baseColor.rgb *= (1.0 - 0.18 * fSeam);
+            }
         }
     }
-    else if (!fsimIsDarkCavity)
+    else if (!fsimIsDarkCavity && fsimFoot3D < 0.55)
     {
         // Preserve each aircraft's authored GLB baseColor/ORM/normal maps untouched;
         // apply only real 3-D geometric crease self-occlusion (wing roots, canopy sills, control gaps).
@@ -408,6 +411,30 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
             vec4 lightColor = lightData.values[lightDataIndex++];
             vec3 direction = -lightData.values[lightDataIndex++].xyz;)";
 
+    const std::string dirShadowCallAnchor = R"(            int shadowMapCount = int(lightData.values[lightDataIndex].r);
+            if (shadowMapCount > 0)
+            {
+                if (intensity >= intensityMinimum)
+                    intensity *= (1.0-calculateShadowCoverageForDirectionalLight(lightDataIndex, shadowMapIndex, T, B, color));
+
+                lightDataIndex += 1 + 8 * shadowMapCount;
+                shadowMapIndex += shadowMapCount;
+            })";
+
+    const std::string dirShadowCallReplacement = R"(            int shadowMapCount = int(lightData.values[lightDataIndex].r);
+            float fsimNdotL = dot(n, direction);
+            if (shadowMapCount > 0)
+            {
+                // Back-facing pixels receive zero direct solar irradiance and cannot reflect direct sun through solid airframe.
+                if (intensity >= intensityMinimum && fsimNdotL > 0.0)
+                    intensity *= (1.0-calculateShadowCoverageForDirectionalLight(lightDataIndex, shadowMapIndex, T, B, color));
+                else if (fsimNdotL <= 0.0)
+                    intensity = 0.0;
+
+                lightDataIndex += 1 + 8 * shadowMapCount;
+                shadowMapIndex += shadowMapCount;
+            })";
+
     const std::string dirLoopBodyAnchor = R"(            // if light is too shadowed to effect the rendering skip it
             if (intensity < intensityMinimum ) continue;
 
@@ -423,7 +450,7 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
             {
                 fsimSunDir = normalize(direction);
                 fsimSunCol = lightColor.rgb * lightColor.a;
-                fsimSunVis = (lightColor.a > 1e-4) ? clamp(intensity / lightColor.a, 0.0, 1.0) : 0.0;
+                fsimSunVis = (lightColor.a > 1e-4 && fsimNdotL > 0.0) ? clamp(intensity / lightColor.a, 0.0, 1.0) : 0.0;
             }
             else if (i == 1)
             {
@@ -436,14 +463,22 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
                 fsimGroundCol = lightColor.rgb * lightColor.a;
             }
 
-            // if light is too shadowed to effect the rendering skip it
-            if (intensity < intensityMinimum ) continue;
+            // if light is too shadowed or back-facing to affect the rendering skip it
+            if (intensity < intensityMinimum || fsimNdotL <= 0.0) continue;
 
-            vec3 l = direction;         // Vector from surface point to light
-            vec3 h = normalize(l+v);    // Half vector between both l and v
-            float scale = intensity;
+            if (i == 0)
+            {
+                vec3 l = direction;         // Vector from surface point to sun
+                vec3 h = normalize(l+v);    // Half vector between both l and v
+                float scale = intensity;
 
-            color.rgb += BRDF(lightColor.rgb * scale, v, n, l, h, perceptualRoughness, metallic, specularEnvironmentR0, specularEnvironmentR90, alphaRoughness, diffuseColor, specularColor, ambientOcclusion);
+                color.rgb += BRDF(lightColor.rgb * scale, v, n, l, h, perceptualRoughness, metallic, specularEnvironmentR0, specularEnvironmentR90, alphaRoughness, diffuseColor, specularColor, ambientOcclusion);
+            }
+            else
+            {
+                // Hemisphere diffuse sky/ground fill (specular reflections are handled by the analytical IBL below).
+                color.rgb += diffuseColor * (lightColor.rgb * (intensity * fsimNdotL * (1.0 / PI)));
+            }
         }
 
         // Analytical aviation sky/horizon/sun/ground IBL + Gold-ITO Canopy & Titanium Exhaust Sheen
@@ -466,10 +501,13 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
             vec3 fsimEnvRad = mix(fsimLowerEnv, fsimUpperEnv, fsimSkyMask);
 
             // Crisp solar aureole / sky glint reflected in canopies, bare titanium, and stressed-skin oil-canning
-            float fsimRdotS = max(dot(fsimRefl, fsimSunDir), 0.0);
-            float fsimSunExp = mix(150.0, 7.0, perceptualRoughness * perceptualRoughness);
-            float fsimSunGlint = pow(fsimRdotS, fsimSunExp) * mix(1.65, 0.16, perceptualRoughness);
-            fsimEnvRad += fsimSunCol * (fsimSunGlint * (0.20 + 0.80 * fsimSunVis));
+            float fsimRdotS = dot(fsimRefl, fsimSunDir);
+            if (fsimRdotS > 0.001)
+            {
+                float fsimSunExp = mix(150.0, 7.0, perceptualRoughness * perceptualRoughness);
+                float fsimSunGlint = pow(fsimRdotS, fsimSunExp) * mix(1.65, 0.16, perceptualRoughness);
+                fsimEnvRad += fsimSunCol * (fsimSunGlint * (0.20 + 0.80 * fsimSunVis));
+            }
 
             vec3 fsimF0 = specularEnvironmentR0;
             if (fsimIsCanopy)
@@ -493,7 +531,9 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
             vec3 fsimF90 = max(vec3(1.0 - perceptualRoughness), fsimF0);
             vec3 fsimFresnel = fsimF0 + (fsimF90 - fsimF0) * pow5(1.0 - fsimNdotV);
             float fsimSpecWeight = mix(1.0, 0.34, perceptualRoughness * perceptualRoughness);
-            float fsimSpecAO = clamp(pow(fsimNdotV + ambientOcclusion, exp2(-16.0 * perceptualRoughness - 1.0)) - 1.0 + ambientOcclusion, 0.0, 1.0);
+            float fsimSpecAO = (ambientOcclusion < 0.995)
+                                   ? clamp(pow(fsimNdotV + ambientOcclusion, exp2(-16.0 * perceptualRoughness - 1.0)) - 1.0 + ambientOcclusion, 0.0, 1.0)
+                                   : 1.0;
 
             // Grounded belly/underside shadow contrast so airframes read with heavy real-world volume
             float fsimBellyOccl = mix(0.76, 1.0, smoothstep(-0.65, 0.20, fsimNUp));
@@ -503,18 +543,132 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
         }
     })";
 
+    const std::string softShadowAnchor = R"(float calculateShadowCoverageForDirectionalLightSoft(int lightDataIndex, int shadowMapIndex, vec3 T, vec3 B, inout vec3 color)
+{
+    vec4 shadowMapSettings = lightData.values[lightDataIndex++];
+    int shadowMapCount = int(shadowMapSettings.r);
+
+    const float viableSampleRatio = 1;
+
+    // Godot's implementation
+    float diskRotation = quick_hash(gl_FragCoord.xy) * 2 * PI;
+    mat2 diskRotationMatrix = mat2(cos(diskRotation), sin(diskRotation), -sin(diskRotation), cos(diskRotation));
+
+    float overallCoverage = 0;
+    float overallSampleCount = 0;
+    while (shadowMapCount > 0)
+    {
+        mat4 sm_matrix = mat4(lightData.values[lightDataIndex],
+                              lightData.values[lightDataIndex+1],
+                              lightData.values[lightDataIndex+2],
+                              lightData.values[lightDataIndex+3]);
+
+        float coverage = 0;
+        int viableSamples = 0;
+        for (int i = 0; i < POISSON_DISK_SAMPLE_COUNT; i += POISSON_DISK_SAMPLE_COUNT / min(shadowSamples, POISSON_DISK_SAMPLE_COUNT))
+        {
+            float penumbraRadius = shadowMapSettings.g;
+            vec2 rotatedDisk = penumbraRadius * diskRotationMatrix * POISSON_DISK[i];
+            vec4 sm_tc = sm_matrix * vec4(eyePos + rotatedDisk.x * T + rotatedDisk.y * B, 1.0);
+            sm_tc = vec4(sm_tc.xyz / sm_tc.w, 1.0);
+            if (sm_tc.x >= 0.0 && sm_tc.x <= 1.0 && sm_tc.y >= 0.0 && sm_tc.y <= 1.0 && sm_tc.z >= 0.0 && sm_tc.z <= 1.0)
+            {
+                coverage += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(sm_tc.st, shadowMapIndex, sm_tc.z)).r;
+                ++viableSamples;
+            }
+        }
+
+        coverage /= max(viableSamples, 1);
+        overallSampleCount += viableSamples;
+        overallCoverage = mix(overallCoverage, coverage, viableSamples / max(overallSampleCount, 1));
+
+        if (overallSampleCount >= viableSampleRatio * min(shadowSamples, POISSON_DISK_SAMPLE_COUNT))
+        {
+        #ifdef SHADOWMAP_DEBUG
+            if (shadowMapIndex==0) color = vec3(1.0, 0.0, 0.0);
+            else if (shadowMapIndex==1) color = vec3(0.0, 1.0, 0.0);
+            else if (shadowMapIndex==2) color = vec3(0.0, 0.0, 1.0);
+            else if (shadowMapIndex==3) color = vec3(1.0, 1.0, 0.0);
+            else if (shadowMapIndex==4) color = vec3(0.0, 1.0, 1.0);
+            else color = vec3(1.0, 1.0, 1.0);
+        #endif
+            return overallCoverage;
+        }
+
+        lightDataIndex += 8;
+        ++shadowMapIndex;
+        --shadowMapCount;
+    }
+
+    return 0.0;
+})";
+
+    const std::string softShadowReplacement = R"(float calculateShadowCoverageForDirectionalLightSoft(int lightDataIndex, int shadowMapIndex, vec3 T, vec3 B, inout vec3 color)
+{
+    vec4 shadowMapSettings = lightData.values[lightDataIndex++];
+    int shadowMapCount = int(shadowMapSettings.r);
+    float penumbraRadius = shadowMapSettings.g;
+
+    while (shadowMapCount > 0)
+    {
+        mat4 sm_matrix = mat4(lightData.values[lightDataIndex],
+                              lightData.values[lightDataIndex+1],
+                              lightData.values[lightDataIndex+2],
+                              lightData.values[lightDataIndex+3]);
+
+        // Single-transform cascade containment reject + orthographic linearized tangent basis:
+        // skips 16x mat4*vec4 on outer cascades and cuts in-cascade matrix multiplies & PCF bandwidth 4x.
+        vec4 sm_c = sm_matrix * vec4(eyePos, 1.0);
+        float invW = 1.0 / sm_c.w;
+        vec3 sm_p = sm_c.xyz * invW;
+        if (sm_p.x >= -0.02 && sm_p.x <= 1.02 && sm_p.y >= -0.02 && sm_p.y <= 1.02 && sm_p.z >= 0.0 && sm_p.z <= 1.0)
+        {
+            vec3 dp_t = (sm_matrix * vec4(T * penumbraRadius, 0.0)).xyz * invW;
+            vec3 dp_b = (sm_matrix * vec4(B * penumbraRadius, 0.0)).xyz * invW;
+            float diskRotation = quick_hash(gl_FragCoord.xy) * 2.0 * PI;
+            float cr = cos(diskRotation), sr = sin(diskRotation);
+            mat2 diskRotationMatrix = mat2(cr, sr, -sr, cr);
+
+            float coverage = 0.0;
+            int viableSamples = 0;
+            for (int i = 0; i < POISSON_DISK_SAMPLE_COUNT; i += 16)
+            {
+                vec2 r = diskRotationMatrix * POISSON_DISK[i];
+                vec3 tc = sm_p + r.x * dp_t + r.y * dp_b;
+                if (tc.x >= 0.0 && tc.x <= 1.0 && tc.y >= 0.0 && tc.y <= 1.0 && tc.z >= 0.0 && tc.z <= 1.0)
+                {
+                    coverage += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st, shadowMapIndex, tc.z)).r;
+                    ++viableSamples;
+                }
+            }
+            if (viableSamples > 0)
+            {
+                return coverage / float(viableSamples);
+            }
+        }
+
+        lightDataIndex += 8;
+        ++shadowMapIndex;
+        --shadowMapCount;
+    }
+
+    return 0.0;
+})";
+
     const auto pShadowDef = src.find(shadowDefineAnchor);
+    const auto pSoftShadow = src.find(softShadowAnchor);
     const auto pFragIn = src.find(fragInAnchor);
     const auto pPow5 = src.find(pow5Anchor);
     const auto pNormal = src.find(normalAnchor);
     const auto pPostNormal = src.find(postNormalAnchor);
     const auto pAmbient = src.find(ambientAnchor);
     const auto pDirTbn = src.find(dirShadowTbnAnchor);
+    const auto pDirShadowCall = src.find(dirShadowCallAnchor);
     const auto pDirBody = src.find(dirLoopBodyAnchor);
 
     if (pShadowDef == std::string::npos || pFragIn == std::string::npos || pPow5 == std::string::npos ||
         pNormal == std::string::npos || pPostNormal == std::string::npos || pAmbient == std::string::npos ||
-        pDirTbn == std::string::npos || pDirBody == std::string::npos) {
+        pDirTbn == std::string::npos || pDirShadowCall == std::string::npos || pDirBody == std::string::npos) {
         LOG_WARN("world") << "VSG PBR fragment shader anchors not found; keeping default PBR shading";
         return;
     }
@@ -527,6 +681,7 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
 
     // Apply replacements strictly from back to front so earlier offsets remain exact.
     src.replace(pDirBody, dirLoopBodyAnchor.size(), dirLoopBodyReplacement);
+    src.replace(pDirShadowCall, dirShadowCallAnchor.size(), dirShadowCallReplacement);
     src.replace(pDirTbn, dirShadowTbnAnchor.size(), dirShadowTbnReplacement);
     src.replace(pAmbient, ambientAnchor.size(), ambientReplacement);
     if (patchedVertex) {
@@ -540,6 +695,11 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
         src.replace(pFragIn, fragInAnchor.size(), fragInReplacement);
     }
     src.replace(pShadowDef, shadowDefineAnchor.size(), shadowDefineReplacement);
+    if (pSoftShadow != std::string::npos) {
+        if (const auto pSoftNow = src.find(softShadowAnchor); pSoftNow != std::string::npos) {
+            src.replace(pSoftNow, softShadowAnchor.size(), softShadowReplacement);
+        }
+    }
 
     shaderSet.variants.clear();
     if (patchedVertex && vertex) {

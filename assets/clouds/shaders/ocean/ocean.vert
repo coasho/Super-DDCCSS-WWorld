@@ -6,8 +6,12 @@
 
 #version 450
 
+#define fsimClampMax P_screen.zw
+
 #include "clouds/types.glsl"
 #include "fsim/params.glsl"
+#include "fsim/prelude.glsl"
+#include "fsim/atmosphere.glsl"
 #define OCEAN_SHORE_MAP
 #include "ocean/ocean.glsl"
 
@@ -15,9 +19,11 @@ layout(location = 0) in vec2 gridUv; // where on the screen (0..1, a margin beyo
 layout(set = 0, binding = 30) uniform sampler2DArray displacementMap;
 layout(set = 0, binding = 23) uniform sampler2D seaMap; // GEBCO: the depth (log-coded), the water's share
 
-layout(location = 0) out vec3 vSurface;  // the sea's undisplaced point (from the eye, m): where the waves' maps are read
-layout(location = 1) out vec3 vPosition; // the point the waves move it to
-layout(location = 2) out float vMiss;    // 1 where the vertex's ray misses the sea (put at the horizon, not moved)
+layout(location = 0) out vec3 vSurface;   // the sea's undisplaced point (from the eye, m): where the waves' maps are read
+layout(location = 1) out vec3 vPosition;  // the point the waves move it to
+layout(location = 2) out float vMiss;     // 1 where the vertex's ray misses the sea (put at the horizon, not moved)
+layout(location = 3) out vec3 vSunIrrad;  // Bruneton sun illuminance hoisted to vertex stage (64x fewer LUT fetches)
+layout(location = 4) out vec3 vSkyIrrad;  // Bruneton sky irradiance hoisted to vertex stage
 out gl_PerVertex { vec4 gl_Position; };
 
 vec3 rayAt(vec2 uv) {
@@ -66,6 +72,10 @@ void main() {
   vMiss = hit ? 0.0 : 1.0;
   vSurface = p;
   vPosition = p + tx * displaced.x + up * displaced.y + ty * displaced.z;
+  vec3 vAtmSurface = P_camera.xyz + altitudeCorrection + p;
+  vec3 skyIrr;
+  vSunIrrad = GetSunAndSkyIrradiance(vAtmSurface * METER_TO_LENGTH_UNIT, up, sunDirection, skyIrr);
+  vSkyIrrad = skyIrr;
   gl_Position = P_projection * (P_view * vec4(vPosition, 1.0));
   // (nearer than the near plane, the sea is still drawn - at it: the viewer moves the plane out as the eye climbs, and
   // low over the water the sea under the eye was cut away)

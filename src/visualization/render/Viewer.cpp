@@ -1164,11 +1164,11 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
     commandGraph->addChild(renderGraph_);
 
     auto view = vsg::View::create(camera_, root_);
-    view->viewDependentState->maxShadowDistance = 20000.0;
-    // Earth views use a millimetre near plane. Logarithmic splits retain
-    // aircraft-scale detail near the camera while keeping VSG's normal
-    // depth bias, which avoids self-shadow acne on thin wings.
-    view->viewDependentState->lambda = 1.0;
+    // Tight 4 km directional shadow frustum: delivers 5x sharper aircraft/runway/carrier self-shadows
+    // while preventing distant Earth tiles (> 4 km, e.g. 20.5 km strato) from bloating preRender shadow maps
+    // (cloud shadows up to 100 km are handled separately by Clouds Beer Shadow Maps).
+    view->viewDependentState->maxShadowDistance = 4000.0;
+    view->viewDependentState->lambda = 0.88;
     if (settings_.headlight) view->addChild(vsg::createHeadlight());
     renderGraph_->addChild(view);
 

@@ -4,6 +4,7 @@
 #include "foundation/io/TerrainTiles.h"
 #include "foundation/platform/Paths.h"
 #include "foundation/platform/Threads.h"
+#include "visualization/scene/ShadingRate.h"
 #include "visualization/scene/Sky.h"
 #include "visualization/scene/Terrain.h"
 
@@ -55,7 +56,7 @@ double smoothstep(double e0, double e1, double x) {
 
 // takram's "high" quality preset (qualityPresets.ts) and their defaults (CloudsMaterial.ts, uniforms.ts,
 // CloudsEffect.ts, CloudLayers.ts)
-constexpr std::uint32_t kShadowMap = 512, kCascades = 3;
+constexpr std::uint32_t kShadowMap = 256, kCascades = 3;
 constexpr double kShadowMaxFar = 1e5, kSplitLambda = 0.6;      // their stories' maxFar; CloudsEffect's splitLambda
 constexpr double kBottomRadius = 6360000.0;                    // AtmosphereParameters.bottomRadius
 constexpr double kWeatherRepeat = 100.0, kShapeRepeat = 0.0003, kDetailRepeat = 0.006, kTurbulenceRepeat = 20.0;
@@ -676,9 +677,9 @@ double Clouds::overcast(const Weather& w, double altitudeM) {
 }
 
 Clouds::Clouds(vsg::ref_ptr<const vsg::Options> options, std::filesystem::path dir, vsg::ref_ptr<vsg::Data> earthMap,
-               vsg::ref_ptr<vsg::Data> seaMap)
+               vsg::ref_ptr<vsg::Data> seaMap, bool coarseShading)
     : options_(std::move(options)), dir_(std::move(dir)), earthMap_(std::move(earthMap)), seaMap_(std::move(seaMap)),
-      atmosphere_(loadAtmosphereTables(dir_)) {
+      atmosphere_(loadAtmosphereTables(dir_)), coarseShading_(coarseShading) {
     under_ = vsg::Group::create();
     over_ = vsg::Group::create();
     compute_ = vsg::Group::create();
@@ -689,6 +690,18 @@ Clouds::Clouds(vsg::ref_ptr<const vsg::Options> options, std::filesystem::path d
 
 void Clouds::setScreen(std::uint32_t width, std::uint32_t height) {
     screen_ = vsg::vec2(static_cast<float>(std::max<std::uint32_t>(width, 1)), static_cast<float>(std::max<std::uint32_t>(height, 1)));
+    if (shadingRate_) {
+        // 2x2 hardware VRS on 4K+ screens for soft BSM ground shadows and 1/4-res cloud compositing
+        // (Vulkan still executes full 4K 4x MSAA per-sample depth tests against aircraft silhouettes!).
+        static_cast<ShadingRate*>(shadingRate_.get())->size = (width >= 2560u || height >= 1440u) ? 2u : 1u;
+    }
+    if (seaShadingRate_) {
+        // 2x1 hardware VRS on 4K+ ocean: preserves full 2160p vertical wave-crest/horizon resolution
+        // AND full 3840x2160 4x MSAA geometric silhouettes around carrier hulls, coastlines & aircraft!
+        auto* sr = static_cast<ShadingRate*>(seaShadingRate_.get());
+        sr->size = (width >= 2560u || height >= 1440u) ? 2u : 1u;
+        sr->sizeY = 1u;
+    }
 }
 
 void Clouds::build(std::uint32_t width, std::uint32_t height, Compiler compiler) {
@@ -982,6 +995,11 @@ void main() {
 
     // the draws (share one compiled GraphicsPipeline per mode across temporal parities k = 0, 1!)
     const VkShaderStageFlags fs = VK_SHADER_STAGE_FRAGMENT_BIT;
+    if (coarseShading_ && !shadingRate_) {
+        auto sr = ShadingRate::create();
+        sr->size = (width >= 2560u || height >= 1440u) ? 2u : 1u;
+        shadingRate_ = sr;
+    }
     vsg::ref_ptr<vsg::PipelineLayout> drawLayouts[3];
     vsg::ref_ptr<vsg::BindGraphicsPipeline> drawPipes[3];
     const auto draw = [&](int mode, int k) {
@@ -1009,6 +1027,10 @@ void main() {
                                                                           VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, rgba}};
             vsg::GraphicsPipelineStates states{vsg::VertexInputState::create(), vsg::InputAssemblyState::create(), raster, vsg::MultisampleState::create(),
                                                blend, depth};
+            if (shadingRate_) {
+                states.push_back(vsg::DynamicState::create(
+                    VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR));
+            }
             drawPipes[mode] = vsg::BindGraphicsPipeline::create(
                 vsg::GraphicsPipeline::create(drawLayouts[mode], vsg::ShaderStages{vertex, fragments[mode]}, states));
         } else {
@@ -1017,6 +1039,7 @@ void main() {
         auto g = vsg::StateGroup::create();
         g->add(drawPipes[mode]);
         g->add(set);
+        if (shadingRate_) g->addChild(shadingRate_);
         g->addChild(vsg::Draw::create(3, 1, 0, 0));
         return g;
     };
@@ -1159,6 +1182,14 @@ void main() {
         input->vertexBindingDescriptions = {VkVertexInputBindingDescription{0, sizeof(vsg::vec2), VK_VERTEX_INPUT_RATE_VERTEX}};
         input->vertexAttributeDescriptions = {VkVertexInputAttributeDescription{0, 0, VK_FORMAT_R32G32_SFLOAT, 0}};
         vsg::GraphicsPipelineStates states{input, vsg::InputAssemblyState::create(), raster, vsg::MultisampleState::create(), blend, depth};
+        if (coarseShading_) {
+            auto sr = ShadingRate::create();
+            sr->size = (width >= 2560u || height >= 1440u) ? 2u : 1u;
+            sr->sizeY = 1u;
+            seaShadingRate_ = sr;
+            states.push_back(vsg::DynamicState::create(
+                VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR));
+        }
         auto grid = vsg::VertexIndexDraw::create();
         grid->assignArrays(vsg::DataList{gridUv});
         grid->assignIndices(gridIndices);
@@ -1191,6 +1222,7 @@ void main() {
                 auto g = vsg::StateGroup::create();
                 g->add(bindSeaPipeline);
                 g->add(set);
+                if (seaShadingRate_) g->addChild(seaShadingRate_);
                 g->addChild(grid);
                 seaDrawSwitch_->addChild(sk == 0 && rk == 0, g);
             }
@@ -1504,16 +1536,16 @@ void Clouds::update(const vsg::dmat4& view, const vsg::dmat4& projection, const 
     p.camera = v4(eyeEcef.x, eyeEcef.y, eyeEcef.z, lla.z);
     p.altitudeCorrection = v4(correction.x, correction.y, correction.z, kBottomRadius);
     p.sun = v4(sun.x, sun.y, sun.z, coverage);
-    // the march: the "high" preset
-    p.march = v4(1e-5, 1e-5, 1e-2, 2e5);
-    p.march2 = v4(50.0, 1000.0, 1.01, 500.0);
-    p.secondary = v4(2.0, 3.0, 100.0, 2.0);
+    // the march: calibrated high-refresh preset (65 m close cumulus resolution, fast opaque early-out, 1-step jittered ground bounce with 16-frame TAA)
+    p.march = v4(1e-5, 1e-5, 0.025, 2e5);
+    p.march2 = v4(65.0, 1000.0, 1.016, 280.0);
+    p.secondary = v4(2.0, 1.0, 100.0, 2.0);
     p.light = v4(1.0, 1.0, 0.8, 150.0);
     // the history: drawn on when there is one (shown last frame, the same size; reset immediately on clearance toggle)
     cloudsHistory_ = wasShown && haveLast_ && !resized && !clearToggled;
     shadowHistory_ = wasShown && haveLast_ && !clearToggled;
     p.medium = v4(1.0, 0.0, cloudsHistory_ ? 1.0 : 0.0, shadowHistory_ ? 1.0 : 0.0);
-    p.shadowMarch = v4(50.0, 100.0, 1000.0, 2.0);
+    p.shadowMarch = v4(36.0, 120.0, 1000.0, 2.0);
     p.shadowMarch2 = v4(1e-5, 1e-5, 1e-4, 0.0);
     // the ground: its height, and the share of its light that is the sun's (an overcast's shade is everywhere, and
     // world::setDaylight has it)

@@ -106,22 +106,11 @@ float cloudStart(const float resolvedAlpha, const bool opaqueOnly) {
     }
   }
   // fsim: none of the four rays round it found comparable cloud this frame (one ray a texel, jittered: in thin cloud
-  // or fast edges all four can miss) while the resolve, drawing on previous frames, has cloud here: widen to 4 x 4.
+  // or fast edges all four can miss) while the resolve, drawing on previous frames, has cloud here: widen to 4 x 4
+  // in a single merged 16-tap pass (tracking both primary >= minAlpha and faint fallback > 1e-4 simultaneously).
   if (wSum <= 0.0) {
-    for (int k = 0; k < 16; ++k) {
-      ivec2 off = ivec2(k & 3, k >> 2) - 1;
-      ivec2 texel = clamp(base + off, ivec2(0), ivec2(P_screen.zw) - 1);
-      float d = texelFetch(depthVelocityBuffer, texel, 0).w;
-      float a = texelFetch(lowColorBuffer, texel, 0).a;
-      if (d < 1e8 && a >= minAlpha) {
-        vec2 delta = vec2(off) - f;
-        float w = exp(-0.5 * dot(delta, delta)) * a * a;
-        dSum += d * w;
-        wSum += w;
-      }
-    }
-  }
-  if (wSum <= 0.0 && !opaqueOnly && minAlpha > 1e-4) {
+    float wFall = 0.0, dFall = 0.0;
+    const bool wantFallback = (!opaqueOnly && minAlpha > 1e-4);
     for (int k = 0; k < 16; ++k) {
       ivec2 off = ivec2(k & 3, k >> 2) - 1;
       ivec2 texel = clamp(base + off, ivec2(0), ivec2(P_screen.zw) - 1);
@@ -130,9 +119,18 @@ float cloudStart(const float resolvedAlpha, const bool opaqueOnly) {
       if (d < 1e8 && a > 1e-4) {
         vec2 delta = vec2(off) - f;
         float w = exp(-0.5 * dot(delta, delta)) * a * a;
-        dSum += d * w;
-        wSum += w;
+        if (a >= minAlpha) {
+          dSum += d * w;
+          wSum += w;
+        } else if (wantFallback) {
+          dFall += d * w;
+          wFall += w;
+        }
       }
+    }
+    if (wSum <= 0.0 && wFall > 0.0) {
+      dSum = dFall;
+      wSum = wFall;
     }
   }
   float front = (wSum > 0.0) ? (dSum / wSum) : 1e30;

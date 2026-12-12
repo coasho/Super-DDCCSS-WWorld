@@ -294,7 +294,7 @@ void main() {
         vec2 xy = v_posLocal.xy;
         float foot = max(length(fwidth(xy)), 0.004);
         float macroWear = fbm3(xy * 0.028 + vec2(4.1, 9.2));
-        float fineGrit = vnoise(xy * 4.2) * 0.62 + vnoise(xy * 13.5) * 0.38;
+        float fineGrit = (nearDetail > 0.01) ? (vnoise(xy * 4.2) * 0.62 + vnoise(xy * 13.5) * 0.38) : 0.5;
 
         // Angled landing strip coordinates for realistic heavy rubber tire touchdown streaks
         vec2 dAng = xy - ubo.angledParams.xy;
@@ -304,13 +304,16 @@ void main() {
         float crossM = -dAng.x * sa + dAng.y * ca;
 
         float zoneAlong = smoothstep(10.0, 36.0, along) * (1.0 - smoothstep(92.0, 152.0, along));
-        float zoneCross = exp(-0.5 * (crossM / 5.0) * (crossM / 5.0));
-        float tireTracks = exp(-0.5 * pow((abs(crossM) - 1.65) / 1.15, 2.0)) * 0.85 +
-                           exp(-0.5 * pow((abs(crossM) - 2.35) / 1.05, 2.0)) * 0.45 +
-                           exp(-0.5 * pow(crossM / 1.85, 2.0)) * 0.52;
-        float streakFine = fbm3(vec2(along * 0.045, crossM * 1.15 + 3.0));
-        float rubberScuff = clamp(zoneAlong * (0.40 * zoneCross + 0.82 * tireTracks) *
-                                  smoothstep(0.26, 0.74, streakFine), 0.0, 0.90);
+        float rubberScuff = 0.0;
+        if (zoneAlong > 0.005 && abs(crossM) < 14.0) {
+            float zoneCross = exp(-0.5 * (crossM / 5.0) * (crossM / 5.0));
+            float tireTracks = exp(-0.5 * pow((abs(crossM) - 1.65) / 1.15, 2.0)) * 0.85 +
+                               exp(-0.5 * pow((abs(crossM) - 2.35) / 1.05, 2.0)) * 0.45 +
+                               exp(-0.5 * pow(crossM / 1.85, 2.0)) * 0.52;
+            float streakFine = fbm3(vec2(along * 0.045, crossM * 1.15 + 3.0));
+            rubberScuff = clamp(zoneAlong * (0.40 * zoneCross + 0.82 * tireTracks) *
+                                smoothstep(0.26, 0.74, streakFine), 0.0, 0.90);
+        }
 
         // Jet-blast soot darkening aft of bow launch spots/catapults
         float bowBlast = smoothstep(26.0, 58.0, xy.x) * (1.0 - smoothstep(95.0, 145.0, xy.x)) *
@@ -339,10 +342,12 @@ void main() {
             }
         }
 
-        // Subtle analytical micro-normal non-skid grit perturbation
-        float gx = (vnoise(xy * 5.6 + vec2(0.15, 0.0)) - vnoise(xy * 5.6 - vec2(0.15, 0.0))) * 0.14 * nearDetail;
-        float gy = (vnoise(xy * 5.6 + vec2(0.0, 0.15)) - vnoise(xy * 5.6 - vec2(0.0, 0.15))) * 0.14 * nearDetail;
-        N = normalize(N + vec3(gx, gy, 0.0));
+        // Subtle analytical micro-normal non-skid grit perturbation (only inside nearDetail range)
+        if (nearDetail > 0.01) {
+            float gx = (vnoise(xy * 5.6 + vec2(0.15, 0.0)) - vnoise(xy * 5.6 - vec2(0.15, 0.0))) * 0.14 * nearDetail;
+            float gy = (vnoise(xy * 5.6 + vec2(0.0, 0.15)) - vnoise(xy * 5.6 - vec2(0.0, 0.15))) * 0.14 * nearDetail;
+            N = normalize(N + vec3(gx, gy, 0.0));
+        }
 
         // Wet flight deck PBR (rain precipitation + heavy sea-state bow spray):
         // Lekner & Dorf (1988) porous non-skid darkening + pooled Fresnel sheen

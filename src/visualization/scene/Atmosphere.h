@@ -36,6 +36,7 @@ private:
     void colour(const vsg::dvec3& eyeEcef, float strength);
 
     vsg::ref_ptr<vsg::Group> root_;
+    vsg::ref_ptr<vsg::Switch> switch_;
     vsg::ref_ptr<vsg::vec3Array> vertices_; ///< ECEF, on the shell
     vsg::ref_ptr<vsg::vec3Array> normals_;  ///< outward, = normalize(vertex)
     vsg::ref_ptr<vsg::vec4Array> colors_;

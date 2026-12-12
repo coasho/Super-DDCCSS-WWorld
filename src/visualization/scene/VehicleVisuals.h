@@ -302,6 +302,10 @@ public:
     /// and load-dependent tire contact-patch deformation across all aircraft types.
     using GroundQuery = std::function<std::optional<double>(double latRad, double lonRad)>;
     void setGroundQuery(GroundQuery query) { groundQuery_ = std::move(query); }
+    /// Optional analytical moving carrier-deck elevation query `(latRad, lonRad) -> deckHeightMslM`.
+    /// Used for per-wheel tire contact-patch deformation WITHOUT applying visual CG offset snapping
+    /// (JSBSim and CarrierVisuals share exact analytical CarrierGeometry with 0.000 m origin parity).
+    void setCarrierDeckQuery(GroundQuery query) { carrierDeckQuery_ = std::move(query); }
 
     /// Where a model's exhausts and lifting surfaces are, and how big it is:
     /// what the viewer's airflow effects hang on (body axes from the vehicle's
@@ -582,6 +586,7 @@ private:
     float daylight_ = 1.0f;
     vsg::dvec3 sunDirEcef_{0.0, 0.0, 1.0};
     GroundQuery groundQuery_;
+    GroundQuery carrierDeckQuery_;
     vsg::ref_ptr<vsg::EllipsoidModel> ellipsoid_;
     std::vector<unsigned char> flameCompiled_; ///< per slot and engine: compiled by compiler_
     /// per slot: the stores drawn on its stations (a switch over them, masked as the vehicle is), what they are, and
@@ -610,6 +615,7 @@ private:
     std::vector<DeformState> deform_;
     std::vector<double> cgGroundOffsetM_;
     std::vector<unsigned char> cgGroundHasOffset_;
+    std::vector<double> cgGroundLastSimTimeS_;
     void applyPlasticMeshDeformation(std::size_t index);
     std::vector<std::map<std::uint32_t,double>> finAngles_;
     struct FinFrame {

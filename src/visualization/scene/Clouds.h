@@ -97,7 +97,7 @@ public:
     /// north), or none; `seaMap`: GEBCO's sea (tools/data/ocean_map: R the water's depth, log-coded, G its share of the
     /// texel; 2:1, row 0 north), or none - and no sea drawn.
     Clouds(vsg::ref_ptr<const vsg::Options> options, std::filesystem::path dir, vsg::ref_ptr<vsg::Data> earthMap = {},
-           vsg::ref_ptr<vsg::Data> seaMap = {});
+           vsg::ref_ptr<vsg::Data> seaMap = {}, bool coarseShading = false);
 
     /// Into the scene after the terrain and before the vehicles: the clouds' shadow on the ground.
     vsg::ref_ptr<vsg::Node> under() const { return under_; }
@@ -191,6 +191,9 @@ private:
     Weather weather_, given_;
     bool weatherGiven_ = false;
     bool visible_ = true, shown_ = false, built_ = false, cpuPrepared_ = false;
+    bool coarseShading_ = false;
+    vsg::ref_ptr<vsg::Command> shadingRate_;
+    vsg::ref_ptr<vsg::Command> seaShadingRate_;
     std::uint32_t preparedWidth_ = 1, preparedHeight_ = 1;
     std::uint64_t frame_ = 0, shownFrames_ = 0;
     vsg::vec2 screen_{1.0f, 1.0f};

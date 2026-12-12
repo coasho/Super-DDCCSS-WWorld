@@ -1522,6 +1522,7 @@ VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg:
     deform_.assign(count, {});
     cgGroundOffsetM_.assign(count, 0.0);
     cgGroundHasOffset_.assign(count, 0u);
+    cgGroundLastSimTimeS_.assign(count, std::numeric_limits<double>::quiet_NaN());
     onMask_.assign(count, vsg::MASK_ALL);
     slotModel_.assign(count, std::string());
     sectionsGone_.assign(count, {});
@@ -2427,17 +2428,11 @@ const VehicleVisuals::Model& VehicleVisuals::modelFor(const std::string& key) {
                 m.wheelMeshes[j] = buildDetailedWheelMesh(measured, prof, isNose);
                 m.wheelProfiles[j] = prof;
                 if (jt.wheel >= 0 && jt.wheel < sim::VehicleState::kMaxWheels) {
+                    // Preserve full physical oleo shock-strut travel (MIL-A-8863B naval fighters up to 0.48-0.55 m;
+                    // never truncate against lateral axle pivot stubs on main landing gear).
                     m.maxOleoTravelM[static_cast<std::size_t>(jt.wheel)] =
-                        std::clamp(0.85 * jt.wheelRadius, 0.025, 0.45);
+                        std::clamp(1.25 * jt.wheelRadius, 0.15, 0.55);
                 }
-            }
-            for (const auto& jt : m.rig.joints) {
-                if (jt.kind != Joint::Oleo || jt.wheel < 0 || jt.wheel >= sim::VehicleState::kMaxWheels) continue;
-                const vsg::dvec3 t(jt.rest[3][0], jt.rest[3][1], jt.rest[3][2]);
-                const double strutVert = vsg::length(t) / std::max(std::abs(jt.gain), 0.25);
-                const double physLimit = std::clamp(0.36 * strutVert, 0.005, 0.45);
-                auto& slot = m.maxOleoTravelM[static_cast<std::size_t>(jt.wheel)];
-                slot = std::min(slot, physLimit);
             }
             m.shape = measure(m.normal, m.rig, s);
             m.shape.valid = true;
@@ -2951,6 +2946,7 @@ void VehicleVisuals::assign(std::size_t index, const Model& m) {
     if (index < deform_.size()) deform_[index] = DeformState{};
     if (index < cgGroundOffsetM_.size()) cgGroundOffsetM_[index] = 0.0;
     if (index < cgGroundHasOffset_.size()) cgGroundHasOffset_[index] = 0u;
+    if (index < cgGroundLastSimTimeS_.size()) cgGroundLastSimTimeS_[index] = std::numeric_limits<double>::quiet_NaN();
     slotModels_[index] = &m;
     resetCarriage(index); // another model: its stations bare, nothing on them
     vsg::ref_ptr<vsg::Node> normal = m.normal;
@@ -3247,9 +3243,25 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
             std::isfinite(states[i].altitudeAglM) && states[i].altitudeAglM <= 30.0;
 
         if (i < cgGroundOffsetM_.size()) {
+            double cgDtS = 1.0 / 60.0;
+            if (i < cgGroundLastSimTimeS_.size()) {
+                if (std::isfinite(states[i].simTime) && std::isfinite(cgGroundLastSimTimeS_[i])) {
+                    const double rawDt = states[i].simTime - cgGroundLastSimTimeS_[i];
+                    if (rawDt > 0.0 && rawDt < 1.0) {
+                        cgDtS = std::clamp(rawDt, 1e-4, 0.25);
+                    } else if (rawDt < -0.5) {
+                        // Replay seek backward or session reset: drop stale land ground offset cleanly.
+                        cgGroundOffsetM_[i] = 0.0;
+                        cgGroundHasOffset_[i] = 0u;
+                    }
+                }
+                if (std::isfinite(states[i].simTime)) cgGroundLastSimTimeS_[i] = states[i].simTime;
+            }
             double targetCgOffset = 0.0;
             bool hasGroundMeasure = false;
-            if (gearNearGround && !pose.joints.empty() && groundQuery_ && ellipsoid_) {
+            bool hasPenetration = false;
+            bool overCarrierDeck = false;
+            if (gearNearGround && !pose.joints.empty() && ellipsoid_ && (carrierDeckQuery_ || groundQuery_)) {
                 double minAnyBottomAgl = 1e9;
                 double minGroundedBottomAgl = 1e9;
                 bool anyMeasured = false;
@@ -3258,6 +3270,18 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                     const Joint& jt = pose.joints[j];
                     if (jt.kind != Joint::Wheel || jt.wheel < 0 || jt.wheel >= states[i].wheelCount ||
                         jt.wheel >= sim::VehicleState::kMaxWheels) continue;
+                    const vsg::dvec3 axleBody(jt.inModel[3][0], jt.inModel[3][1], jt.inModel[3][2]);
+                    const vsg::dvec3 axleEcef = m * axleBody;
+                    const vsg::dvec3 lla = ellipsoid_->convertECEFToLatLongAltitude(axleEcef);
+                    const double latRad = vsg::radians(lla.x);
+                    const double lonRad = vsg::radians(lla.y);
+                    // Carrier decks share exact analytical CarrierGeometry between JSBSim and CarrierVisuals
+                    // with 0.000 m originEcef parity: NEVER apply visual CG snapping over carrier decks!
+                    if (carrierDeckQuery_ && carrierDeckQuery_(latRad, lonRad).has_value()) {
+                        overCarrierDeck = true;
+                        break;
+                    }
+                    if (!groundQuery_) continue;
                     const std::size_t wi = static_cast<std::size_t>(jt.wheel);
                     const double R = std::max(jt.wheelRadius, 0.02);
                     const TireProfile& prof = (j < pose.wheelProfiles.size()) ? pose.wheelProfiles[j] : TireProfile{};
@@ -3270,10 +3294,7 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                     if (comp > 0.002) nomDefl = std::max(nomDefl, std::min(comp * 0.5, 0.045 * sideH));
                     const double nomOleo = std::clamp(comp - nomDefl, 0.0, maxOleo);
 
-                    const vsg::dvec3 axleBody(jt.inModel[3][0], jt.inModel[3][1], jt.inModel[3][2]);
-                    const vsg::dvec3 axleEcef = m * axleBody;
-                    const vsg::dvec3 lla = ellipsoid_->convertECEFToLatLongAltitude(axleEcef);
-                    if (const auto gh = groundQuery_(vsg::radians(lla.x), vsg::radians(lla.y))) {
+                    if (const auto gh = groundQuery_(latRad, lonRad)) {
                         const double contactBottomAgl = (lla.z - *gh) + nomOleo - (R - nomDefl);
                         anyMeasured = true;
                         minAnyBottomAgl = std::min(minAnyBottomAgl, contactBottomAgl);
@@ -3283,14 +3304,15 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                         }
                     }
                 }
-                if (anyMeasured) {
+                if (!overCarrierDeck && anyMeasured) {
                     hasGroundMeasure = true;
                     if (minAnyBottomAgl < 0.0) {
-                        // Strict anti-penetration lift (e.g. low-wing CG shift KC-46A/E-3G or heavy touchdown)
+                        // Strict anti-penetration lift on land terrain DEM LOD mismatch or raw-CG callers
+                        hasPenetration = true;
                         targetCgOffset = std::min(-minAnyBottomAgl, 1.25);
                     } else if (states[i].onGround && groundedMeasured &&
                                minGroundedBottomAgl > 0.004 && minGroundedBottomAgl < 0.95) {
-                        // Plant grounded wheels flush on runway (eliminates high-wing CG float on C-17A/C-130J)
+                        // Plant grounded wheels flush on land runway
                         targetCgOffset = -minGroundedBottomAgl;
                     } else if (states[i].onGround && minAnyBottomAgl > 0.004 && minAnyBottomAgl < 0.95) {
                         targetCgOffset = -minAnyBottomAgl;
@@ -3301,16 +3323,18 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                 if (!cgGroundHasOffset_[i]) {
                     cgGroundOffsetM_[i] = targetCgOffset;
                     cgGroundHasOffset_[i] = 1u;
-                } else if (targetCgOffset > cgGroundOffsetM_[i]) {
-                    // Instant upward lift: zero frames of ground penetration allowed
+                } else if (hasPenetration && targetCgOffset > cgGroundOffsetM_[i]) {
+                    // Instant upward lift ONLY on real ground penetration (never when relaxing back to 0 airborne!)
                     cgGroundOffsetM_[i] = targetCgOffset;
                 } else {
-                    const double blend = states[i].onGround ? 0.30 : 0.05;
-                    cgGroundOffsetM_[i] += (targetCgOffset - cgGroundOffsetM_[i]) * blend;
+                    const double tauS = states[i].onGround ? 0.08 : 0.65;
+                    const double alpha = 1.0 - std::exp(-cgDtS / tauS);
+                    cgGroundOffsetM_[i] += (targetCgOffset - cgGroundOffsetM_[i]) * alpha;
                 }
-            } else {
-                // Smoothly decay visual offset back to zero once climbing away from the runway
-                cgGroundOffsetM_[i] *= 0.92;
+            } else if (std::abs(cgGroundOffsetM_[i]) > 1e-5) {
+                // Frame-rate-independent smooth exponential decay back to zero once airborne or over carrier deck
+                const double alpha = 1.0 - std::exp(-cgDtS / 0.65);
+                cgGroundOffsetM_[i] *= (1.0 - alpha);
                 if (std::abs(cgGroundOffsetM_[i]) < 1e-4) {
                     cgGroundOffsetM_[i] = 0.0;
                     cgGroundHasOffset_[i] = 0u;
@@ -3405,11 +3429,16 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                 const std::size_t wi = static_cast<std::size_t>(jt.wheel);
                 legRadiusM[wi] = std::max(legRadiusM[wi], jt.wheelRadius);
                 if (j < pose.wheelProfiles.size()) legProfile[wi] = pose.wheelProfiles[j];
-                if (groundQuery_ && ellipsoid_) {
+                if (ellipsoid_ && (carrierDeckQuery_ || groundQuery_)) {
                     const vsg::dvec3 axleBody(jt.inModel[3][0], jt.inModel[3][1], jt.inModel[3][2]);
                     const vsg::dvec3 axleEcef = m * axleBody;
                     const vsg::dvec3 lla = ellipsoid_->convertECEFToLatLongAltitude(axleEcef);
-                    if (const auto gh = groundQuery_(vsg::radians(lla.x), vsg::radians(lla.y))) {
+                    const double latRad = vsg::radians(lla.x);
+                    const double lonRad = vsg::radians(lla.y);
+                    std::optional<double> gh;
+                    if (carrierDeckQuery_) gh = carrierDeckQuery_(latRad, lonRad);
+                    if (!gh && groundQuery_) gh = groundQuery_(latRad, lonRad);
+                    if (gh) {
                         legHasMeasured[wi] = true;
                         legMinAxleAglM[wi] = std::min(legMinAxleAglM[wi], lla.z - *gh);
                     }
@@ -3474,8 +3503,9 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                 vsg::dmat4 jm;
                 double wheelSpinRad = 0.0;
                 const bool useGpuTireSpin = (joint.kind == Joint::Wheel && j < pose.wheelUbos.size() && pose.wheelUbos[j]);
-                if (joint.kind == Joint::Oleo && gearNearGround && joint.wheel >= 0 &&
-                    joint.wheel < states[i].wheelCount && joint.wheel < sim::VehicleState::kMaxWheels) {
+                if (joint.kind == Joint::Oleo && joint.wheel >= 0 &&
+                    joint.wheel < states[i].wheelCount && joint.wheel < sim::VehicleState::kMaxWheels &&
+                    !states[i].crashed && std::isfinite(states[i].gearPosition) && states[i].gearPosition >= 0.05) {
                     jm = joint.rest * vsg::translate(joint.gain * legOleoLiftM[static_cast<std::size_t>(joint.wheel)], 0.0, 0.0);
                 } else if (useGpuTireSpin) {
                     // Keep the VSG wheel transform in its NON-SPINNING axle-centered rest frame and apply

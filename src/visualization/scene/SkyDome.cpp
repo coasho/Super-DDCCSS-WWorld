@@ -80,26 +80,29 @@ float sunAirMass(float cosZ, float hM, float H) {
     return clamp(limb, 1.0, 120.0);
 }
 
-vec3 solarTransmittance(vec3 pos, vec3 sunDir, float betaM) {
-    float r = length(pos);
-    float h = max(r - sky.weather.z, 0.0);
-    vec3 up = pos / max(r, 1.0);
+vec3 solarTransmittance(vec3 pos, float r, float h, vec3 up, float rhoR, float rhoM, vec3 sunDir, vec3 betaMVec) {
     float cosZ = dot(up, sunDir);
-    // Check solid-Earth eclipse along ray to sun
-    vec2 hitE = raySphere(pos, sunDir, sky.weather.z - 2500.0);
-    if (hitE.x > 0.0 && hitE.y > hitE.x) {
-        return vec3(0.0);
+    // Solid-Earth eclipse can only occur when sun is near or below local horizontal (cosZ < 0.02);
+    // skipping raySphere in daytime saves 8x raySphere + sqrt per 4K sky pixel with identical math.
+    if (cosZ < 0.02) {
+        vec2 hitE = raySphere(pos, sunDir, sky.weather.z - 2500.0);
+        if (hitE.x > 0.0 && hitE.y > hitE.x) {
+            return vec3(0.0);
+        }
     }
-    float rhoR = exp(-h / H_R);
-    float rhoM = exp(-h / H_M);
     float mR = sunAirMass(cosZ, h, H_R);
-    float mM = sunAirMass(cosZ, h, H_M);
-    float ozFrac = (h <= 10000.0) ? 1.0 : ((h >= 40000.0) ? 0.0
-                 : ((h <= 25000.0) ? (1.0 - 0.5 * pow((h - 10000.0) / 15000.0, 2.0))
-                                   : (0.5 * pow((40000.0 - h) / 15000.0, 2.0))));
+    // For cosZ >= 0, Kasten-Young air mass is scale-height independent (mM == mR); avoids duplicate exp().
+    float mM = (cosZ >= 0.0) ? mR : sunAirMass(cosZ, h, H_M);
+    float ozFrac = 1.0;
+    if (h >= 40000.0) {
+        ozFrac = 0.0;
+    } else if (h > 10000.0) {
+        float u = (h <= 25000.0) ? ((h - 10000.0) * (1.0 / 15000.0)) : ((40000.0 - h) * (1.0 / 15000.0));
+        ozFrac = (h <= 25000.0) ? (1.0 - 0.5 * u * u) : (0.5 * u * u);
+    }
     float mO3 = clamp(mR, 1.0, 28.0);
     vec3 tau = BETA_R * (H_R * rhoR * mR)
-             + vec3(betaM * 0.90, betaM, betaM * 1.14) * (H_M * rhoM * mM)
+             + betaMVec * (H_M * rhoM * mM)
              + BETA_O3 * (15000.0 * ozFrac * mO3);
     return exp(-min(tau, vec3(60.0)));
 }
@@ -191,12 +194,16 @@ void main() {
     vec3 tauView = vec3(0.0);
 
     if (tEnd > tStart) {
-        const int STEPS = 8;
+        // Optically thin stratosphere looking upward needs 6 clustered quadrature steps; lower/limb rays keep 8.
+        int stepCount = (!hitsPlanet && altM > 10000.0 && V.z > 0.02) ? 6 : 8;
+        float invSteps = 1.0 / float(stepCount);
         float span = tEnd - tStart;
+        vec3 betaMVec = vec3(betaM * 0.90, betaM, betaM * 1.14);
+        vec3 betaMExt = betaMVec * 1.11;
         // Quadrature clustered toward lower altitude / near-camera dense air for razor-accurate horizon & twilight bands
         float prevU = 0.0;
-        for (int i = 1; i <= STEPS; ++i) {
-            float u = float(i) / float(STEPS);
+        for (int i = 1; i <= stepCount; ++i) {
+            float u = float(i) * invSteps;
             float uMid = 0.5 * (prevU + u);
             float t0 = tStart + span * (prevU * prevU);
             float t1 = tStart + span * (u * u);
@@ -205,34 +212,34 @@ void main() {
             prevU = u;
 
             vec3 pos = ro + V * tMid;
-            float h = max(length(pos) - R_E, 0.0);
-            float rhoR = exp(-h / H_R);
-            float rhoM = exp(-h / H_M);
-            float oz = max(0.0, 1.0 - abs(h - 25000.0) / 15000.0);
+            float rPos = length(pos);
+            vec3 upPos = pos / max(rPos, 1.0);
+            float h = max(rPos - R_E, 0.0);
+            float rhoR = exp(-h * (1.0 / H_R));
+            float rhoM = exp(-h * (1.0 / H_M));
+            float oz = max(0.0, 1.0 - abs(h - 25000.0) * (1.0 / 15000.0));
 
-            vec3 ext = BETA_R * rhoR
-                     + vec3(betaM * 0.90, betaM, betaM * 1.14) * (1.11 * rhoM)
-                     + BETA_O3 * oz;
+            vec3 ext = BETA_R * rhoR + betaMExt * rhoM + BETA_O3 * oz;
             vec3 stepTau = ext * ds;
             vec3 transStep = exp(-stepTau);
             vec3 integWeight = (vec3(1.0) - transStep) / max(ext, vec3(1e-9));
 
             vec3 transViewMid = exp(-tauView);
-            vec3 sunT = solarTransmittance(pos, S, betaM);
+            vec3 sunT = solarTransmittance(pos, rPos, h, upPos, rhoR, rhoM, S, betaMVec);
 
             // Single-scattered Rayleigh & Mie contributions
             inScatterR += transViewMid * sunT * (BETA_R * rhoR) * integWeight;
-            inScatterM += transViewMid * sunT * (vec3(betaM * 0.90, betaM, betaM * 1.14) * rhoM) * integWeight;
+            inScatterM += transViewMid * sunT * (betaMVec * rhoM) * integWeight;
 
             // Hillaire (2020) density-weighted 2nd-order Rayleigh skylight: warm golden-amber toward low setting sun
             // (eliminating magenta sunset cast), cool cobalt-azure by day, vanishing cleanly in the 20.5 km stratosphere!
-            float localSunEl = dot(normalize(pos), S);
+            float localSunEl = dot(upPos, S);
             float msLit = smoothstep(-0.16, 0.22, localSunEl);
             vec3 twiTint = mix(vec3(0.22, 0.34, 0.64), vec3(0.92, 0.50, 0.14), sunFwd);
             vec3 msTint = mix(twiTint, vec3(0.44, 0.72, 1.00), smoothstep(-0.01, 0.24, localSunEl));
             float msDens = 0.08 + 0.92 * rhoR;
             multiScatter += transViewMid * msTint * (0.82 * msLit * msDens)
-                          * (BETA_R * rhoR + vec3(betaM * 0.90, betaM, betaM * 1.14) * (isoMie * rhoM)) * integWeight;
+                          * (BETA_R * rhoR + betaMVec * (isoMie * rhoM)) * integWeight;
 
             tauView += stepTau;
         }
@@ -490,7 +497,8 @@ vsg::vec3 SkyDome::radianceAt(const vsg::vec3& viewDirLocal, const vsg::vec3& su
     return color;
 }
 
-SkyDome::SkyDome(vsg::ref_ptr<const vsg::Options> options, const vsg::dvec3& sunDirectionEcef, double radiusM)
+SkyDome::SkyDome(vsg::ref_ptr<const vsg::Options> options, const vsg::dvec3& sunDirectionEcef,
+                 double radiusM, bool coarseShading)
     : sun_(vsg::normalize(sunDirectionEcef)), radius_(radiusM) {
     // Horizon-refined lat/long unit sphere (+z = up). Quadratic clustering near el = 0 keeps
     // sunset/twilight and stratospheric horizon transitions smooth even on CPU fallback.
@@ -563,10 +571,17 @@ SkyDome::SkyDome(vsg::ref_ptr<const vsg::Options> options, const vsg::dvec3& sun
             vsg::MultisampleState::create(),
             blend,
             depth};
+        if (coarseShading) {
+            shadingRate_ = ShadingRate::create();
+            shadingRate_->size = 1u;
+            states.push_back(vsg::DynamicState::create(
+                VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR));
+        }
 
         auto sg = vsg::StateGroup::create();
         sg->add(vsg::BindGraphicsPipeline::create(vsg::GraphicsPipeline::create(pipeLayout, stages, states)));
         sg->add(vsg::BindDescriptorSet::create(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout, 0, descSet));
+        if (shadingRate_) sg->addChild(shadingRate_);
 
         auto draw = vsg::VertexDraw::create();
         draw->assignArrays(vsg::DataList{vertices_});
@@ -586,6 +601,12 @@ SkyDome::SkyDome(vsg::ref_ptr<const vsg::Options> options, const vsg::dvec3& sun
             state->addChild(createFlatDraw(vertices_, colors_, /*dynamic=*/true));
             transform_->addChild(state);
         }
+    }
+}
+
+void SkyDome::setScreen(std::uint32_t width, std::uint32_t height) noexcept {
+    if (shadingRate_) {
+        shadingRate_->size = (width >= 2560u || height >= 1440u) ? 2u : 1u;
     }
 }
 

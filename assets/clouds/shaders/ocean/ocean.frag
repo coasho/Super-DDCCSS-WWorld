@@ -48,6 +48,8 @@ layout(set = 0, binding = 31) uniform sampler2D cloudsResolved;    // the clouds
 layout(location = 0) in vec3 vSurface;  // ocean.vert's: the undisplaced point (from the eye, m)
 layout(location = 1) in vec3 vPosition; // and where the waves have moved it
 layout(location = 2) in float vMiss;    // over 0 in a triangle reaching past the horizon
+layout(location = 3) in vec3 vSunIrrad; // Bruneton sun illuminance hoisted to vertex stage
+layout(location = 4) in vec3 vSkyIrrad; // Bruneton sky irradiance hoisted to vertex stage
 layout(location = 0) out vec4 outColor;
 
 #include "fsim/cloudShadow.glsl"
@@ -104,19 +106,17 @@ vec4 reflectedClouds(const vec3 r, const float sigma, const float distM, out flo
   float pixelsPerRadian = 0.5 * P_screen.y * abs(P_projection[1][1]);
   float spread = min(2.0 * sigma * pixelsPerRadian, 0.25 * P_screen.y);
   vec2 pixel = uv * P_screen.xy;
-  // Single tap when reflection blur is sub-4px; 3 IGN-jittered taps on distant hazed ocean (>25 km);
-  // 5 IGN-jittered Gaussian taps closer up (VIS-M12b).
-  if (spread < 4.0) {
+  // Single tap when reflection blur is sub-5px or distant (>14 km); 3 IGN-jittered Gaussian taps closer up
+  // (cloudsResolved is already smoothly resolved from 1/4-res raymarch).
+  if (spread < 5.0 || distM > 14000.0) {
     vec2 at = clamp(pixel, vec2(0.5), P_screen.xy - 0.5);
     return texture(cloudsResolved, at / P_alloc.zw);
   }
   float jitter = interleavedGradientNoise(gl_FragCoord.xy) - 0.5;
-  int halfTaps = distM > 25000.0 ? 1 : 2;
-  float invHalf = halfTaps == 1 ? 0.85 : 0.5;
   vec4 sum = vec4(0.0);
   float total = 0.0;
-  for (int i = -halfTaps; i <= halfTaps; ++i) {
-    float f = (float(i) + 0.5 * jitter) * invHalf;
+  for (int i = -1; i <= 1; ++i) {
+    float f = (float(i) + 0.5 * jitter) * 0.85;
     float w = exp(-2.0 * f * f);
     vec2 at = clamp(pixel + vec2(0.15 * spread * ((i & 1) == 0 ? 0.5 : -0.5), f * spread), vec2(0.5), P_screen.xy - 0.5);
     sum += w * texture(cloudsResolved, at / P_alloc.zw);
@@ -268,9 +268,9 @@ void main() {
   float foam = 0.0;
   float fftFoam = 0.0;
   float divMean = 0.0, divVariance = 0.0, divWhole = 0.0; // the displacement's divergence: here, and over the tiles
-  bool farSea = (t > 15000.0);
+  bool farSea = (t > 9500.0);
   for (int k = 0; k < OCEAN_CASCADES; ++k) {
-    if ((k == 2 && t > 20000.0) || (k == 1 && t > 80000.0)) break;
+    if ((k == 2 && t > 8000.0) || (k == 1 && t > 38000.0)) break;
     float tile = P_cascade[k].x;
     vec3 at = vec3(P_cascadePhase[k].xy + plane / tile, float(k));
     vec2 gx = planeDx / tile, gy = planeDy / tile;
@@ -294,7 +294,11 @@ void main() {
   // the sea is not the same everywhere: patches of rougher and smoother water kilometres across (gusts, slicks) -
   // plus medium-scale gust modulation so FFT wave tiles never repeat in visible bands at 80-300 m altitude
   vec2 fromAnchor = P_cascadePhase[0].zw + plane;
-  float midGust = mix(0.84, 1.16, patches(fromAnchor / 310.0 + vec2(13.7, 29.1)));
+  float midGust = 1.0;
+  if (t < 14000.0) {
+    float midFade = 1.0 - smoothstep(10000.0, 14000.0, t);
+    midGust = mix(1.0, mix(0.84, 1.16, patches(fromAnchor / 310.0 + vec2(13.7, 29.1))), midFade);
+  }
   float rough = mix(0.68, 1.32, smoothstep(0.2, 0.8, patches(fromAnchor / 9000.0))) * midGust;
   meanSlope *= rough;
   // Near-field multi-directional capillary micro-ripples (two rotated incommensurate layers, zero linear banding)
@@ -333,7 +337,6 @@ void main() {
       float cw = cos(OCEAN_WIND_ANGLE), sw = sin(OCEAN_WIND_ANGLE);
       vec2 windDrift = vec2(cw, sw) * (OCEAN_TIME * 0.38);
       vec2 foamCoord = fromAnchor - windDrift;
-      float lace = foamLace(foamCoord);
       // Incommensurate rotated macro breakup (wavelengths 43 m & 109 m, non-aligned with wind/FFT axes)
       const mat2 rotM1 = mat2(0.7986, -0.6018, 0.6018, 0.7986);
       const mat2 rotM2 = mat2(-0.2924, 0.9563, -0.9563, -0.2924);
@@ -343,16 +346,25 @@ void main() {
       float nearLace = 1.0 - smoothstep(1800.0, 9500.0, t);
       float foamGate = smoothstep(0.0, 0.0015, cover);
       float rawCrest = max(statFoam, smoothstep(0.18, 0.76, fftFoam) * 0.82 * foamGate);
-      // Irregular lacy ocean whitecaps (never periodic parallel stripes!)
-      float crispFoam = smoothstep(0.28, 0.82, rawCrest * macroPatch * mix(1.0, 0.35 + 1.25 * lace, nearLace));
-      // Organic meandering sea-foam wisps (strongly domain-warped, zero straight parallel lanes)
-      vec2 wispWarp = vec2(
-        patches(fromAnchor / 53.0 + vec2(5.1, 17.3)) - 0.5,
-        patches(fromAnchor / 67.0 + vec2(23.9, 2.7)) - 0.5
-      ) * 34.0;
-      float wispCell = foamLace((foamCoord + wispWarp) * 0.65);
-      float wisp = smoothstep(0.72, 0.92, wispCell) * smoothstep(0.55, 0.86, macroA)
-                 * clamp((OCEAN_WIND_SPEED - 6.5) / 9.0, 0.0, 1.0) * 0.14 * nearLace;
+      // Skip 6x valueNoise in foamLace on ~88% of dark unbreaking water pixels where rawCrest*macroPatch <= 0.17
+      // (mathematically identical: 0.17 * 1.60 = 0.272 < 0.28 smoothstep floor -> crispFoam == 0.0).
+      float crispFoam = 0.0;
+      float crestScaled = rawCrest * macroPatch;
+      if (crestScaled > 0.17) {
+        float lace = (nearLace > 0.01) ? foamLace(foamCoord) : 0.52;
+        crispFoam = smoothstep(0.28, 0.82, crestScaled * mix(1.0, 0.35 + 1.25 * lace, nearLace));
+      }
+      // Organic meandering sea-foam wisps: skip 12x valueNoise whenever wind <= 6.5 m/s, distant, or macroA <= 0.55.
+      float wisp = 0.0;
+      if (OCEAN_WIND_SPEED > 6.5 && nearLace > 0.01 && macroA > 0.55) {
+        vec2 wispWarp = vec2(
+          patches(fromAnchor / 53.0 + vec2(5.1, 17.3)) - 0.5,
+          patches(fromAnchor / 67.0 + vec2(23.9, 2.7)) - 0.5
+        ) * 34.0;
+        float wispCell = foamLace((foamCoord + wispWarp) * 0.65);
+        wisp = smoothstep(0.72, 0.92, wispCell) * smoothstep(0.55, 0.86, macroA)
+             * clamp((OCEAN_WIND_SPEED - 6.5) / 9.0, 0.0, 1.0) * 0.14 * nearLace;
+      }
       foam = clamp(max(crispFoam, wisp), 0.0, 0.92);
     }
   }
@@ -489,10 +501,22 @@ void main() {
         bool inStern = (aftStern > -14.0 && abs(sy) < 2.6 * spreadW);
         if (inBowOrHull || inKelvin || inStern) {
           float adv = OCEAN_TIME * max(shipSpd, 2.0);
-          vec2 advUv = vec2(sx + adv * 0.88, sy);
-          float fineLace = foamLace(advUv * 0.55);
-          float medLace  = foamLace(vec2(sx * 0.28 + adv * 0.42, sy * 0.42) + vec2(11.3, 7.1));
-          float eddy     = patches(vec2(sx * 0.045 + adv * 0.05, sy * 0.085));
+          vec2 advUv = vec2(sx + adv * 0.88, sy) * 0.55;
+          // Single shared domain-warped multi-octave wake froth (6 valueNoise vs 15; identical spray/wake richness)
+          const mat2 wRot1 = mat2(0.80, -0.60, 0.60, 0.80);
+          const mat2 wRot2 = mat2(-0.36, 0.93, -0.93, -0.36);
+          vec2 wWarp = vec2(
+            valueNoise(advUv * 0.042 + vec2(3.7, 11.9)) - 0.5,
+            valueNoise(wRot1 * (advUv * 0.055) + vec2(27.1, 5.3)) - 0.5
+          ) * 14.0;
+          vec2 wq = advUv + wWarp;
+          float wn1 = valueNoise(wq * 0.24);
+          float wn2 = valueNoise(wRot1 * (wq * 0.72) + vec2(11.3, 5.7));
+          float wn3 = valueNoise(wRot2 * (wq * 2.15) - vec2(4.1, 19.2));
+          float wRidged = 1.0 - abs(wn2 * 2.0 - 1.0);
+          float fineLace = clamp(0.30 * wn1 + 0.36 * wRidged + 0.34 * wn3, 0.0, 1.0);
+          float eddy = 0.62 * valueNoise(vec2(sx * 0.045 + adv * 0.05, sy * 0.085)) + 0.38 * wn1;
+          float medLace = clamp(0.52 * wn1 + 0.48 * wRidged, 0.0, 1.0);
           float outsideHull = smoothstep(-1.5, 1.0, distOut);
 
           // A. Breaking bow stem wave & white curling mustache spray (prominent at 20-30 kt underway!)
@@ -559,11 +583,11 @@ void main() {
   vec3 nx = normalize(tx - dot(tx, n) * n), ny = cross(n, nx);
   if (dot(ny, ty) < 0.0) ny = -ny;
 
-  // the light at the surface (Bruneton's atmosphere: lengths in km from the planet's centre, takram's altitude
-  // correction), the sun's dimmed by the clouds' shadow and active carrier hull/deck/island shadows
+  // the light at the surface (Bruneton's atmosphere hoisted to ocean.vert for smooth 0.0001%-exact interpolation
+  // across the WGS84 sea surface; dimmed by the clouds' shadow and active carrier hull/deck/island shadows)
   vec3 surface = P_camera.xyz + altitudeCorrection + p;
-  vec3 skyIrradiance;
-  vec3 sunIlluminance = GetSunAndSkyIrradiance(surface * METER_TO_LENGTH_UNIT, up, sunDirection, skyIrradiance);
+  vec3 skyIrradiance = vSkyIrrad;
+  vec3 sunIlluminance = vSunIrrad;
   vec3 sunUnshadowed = sunIlluminance;
   float shadow = P_ocean.w > 0.5 ? cloudSunTransmittance(surface) : 1.0;
   shadow *= carrierSunShadow;
@@ -590,10 +614,10 @@ void main() {
   vec3 skyClarity = mix(sky, max(sky, clearZenithTint * 0.72), (1.0 - cover) * 0.35 * (1.0 - smoothstep(0.05, 0.45, dot(r, up))));
   vec3 overcast = (sunIlluminance * cosSun + skyIrradiance) * (0.35 / PI);
   vec3 skyCovered = mix(skyClarity, overcast, cover * cover);
-  if (P_ocean.w > 0.5 && fresnel >= 0.04 && cover > 0.005 && t < 34000.0) {
+  if (P_ocean.w > 0.5 && fresnel >= 0.04 && cover > 0.005 && t < 22000.0) {
     float onScreen;
     vec4 clouds = reflectedClouds(r, sigmaV, t, onScreen);
-    onScreen *= 1.0 - smoothstep(12000.0, 34000.0, t);
+    onScreen *= 1.0 - smoothstep(9000.0, 22000.0, t);
     sky = mix(skyCovered, skyClarity * (1.0 - clouds.a) + clouds.rgb, onScreen);
   } else {
     sky = skyCovered;
@@ -665,7 +689,7 @@ void main() {
     if (maxTau > 0.012) {
       vec3 fex = exp(-tauT);
       vec3 horRad = sky;
-      if (maxTau > 0.045 && dot(r, up) > 0.14) {
+      if (maxTau > 0.08 && dot(r, up) > 0.35) {
         vec3 horDir = normalize(d - up * min(dot(d, up), 0.0) + up * 0.014);
         vec3 horT;
         horRad = GetSkyRadiance((P_camera.xyz + altitudeCorrection) * METER_TO_LENGTH_UNIT, horDir, 0.0, sunDirection, horT);

@@ -2026,7 +2026,7 @@ int main(int argc, char** argv) {
     });
 
     vsg::dvec3 sunDir = world::sunDirectionEcef(day, hours);
-    world::SkyDome sky(viewer.options(), sunDir);
+    world::SkyDome sky(viewer.options(), sunDir, 60000.0, viewer.coarseShading());
     vsg::ref_ptr<vsg::Node> sunLight = world::createSunLight(day, hours);
     scene->addChild(sunLight);
 
@@ -2086,7 +2086,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    world::Clouds clouds(viewer.options(), *cloudFiles, earthClouds, seaMap);
+    world::Clouds clouds(viewer.options(), *cloudFiles, earthClouds, seaMap, viewer.coarseShading());
     std::optional<world::Clouds::Weather> ownSky;
     auto applyWeatherPreset = [&](const std::string& preset) {
         if (preset.empty() || preset == "world") {
@@ -2529,12 +2529,15 @@ int main(int argc, char** argv) {
         camera->setGroundQuery([cameraGround](double lat, double lon) {
             return cameraGround->cachedHeightAboveEllipsoidM(lat, lon);
         });
-        visuals.setGroundQuery([cameraGround, &frameCarriers](double lat, double lon) -> std::optional<double> {
+        visuals.setCarrierDeckQuery([&frameCarriers](double lat, double lon) -> std::optional<double> {
             for (const auto& c : frameCarriers) {
                 const auto deck = effects::carrier_math::sampleDeckContactGeodetic(
                     c, lat, lon, c.geometry.deckHeightMslM + 10.0);
                 if (deck.onDeckFootprint) return deck.deckHeightMslM;
             }
+            return std::nullopt;
+        });
+        visuals.setGroundQuery([cameraGround](double lat, double lon) -> std::optional<double> {
             if (const auto h = cameraGround->cachedHeightAboveEllipsoidM(lat, lon)) return h;
             // On frame 0 before tiles page in, still report exact catalogued runway surface elevation!
             core::RunwayFlattenSample rwy;
@@ -5093,6 +5096,7 @@ int main(int argc, char** argv) {
             clouds.setVisible(!effView.stripClouds);
             clouds.setSeaVisible(!effView.showGrid || !frameCarriers.empty());
             clouds.setScreen(renderExt.width, renderExt.height);
+            sky.setScreen(renderExt.width, renderExt.height);
         }
         clouds.setEntityCloudClearance(computeEntityCloudClearance(
             frame, controls->clearCloudsAboveEntities.load(std::memory_order_relaxed), *ellipsoid));

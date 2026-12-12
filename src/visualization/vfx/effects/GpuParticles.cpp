@@ -486,8 +486,10 @@ void GpuParticles::addDetonationShockwave(const vsg::dvec3& posEcef, const vsg::
     }
     const double cbrtW = std::cbrt(tntKg);
     const double altM = std::max(vsg::length(posEcef) - 6371000.0, 0.0);
-    // Use explicit EnvironmentState::humidity when provided; otherwise climatological moisture profile.
-    const double effRh = (humidity_ > 1e-4) ? humidity_ : (0.65 * std::exp(-altM / 6500.0));
+    // EnvironmentState::humidity is sea-level surface RH; apply tropospheric scale-height decay so
+    // high-altitude detonations never inherit sea-level boundary-layer humidity into the stratosphere.
+    const double baseRh = (humidity_ > 1e-4) ? humidity_ : 0.65;
+    const double effRh = baseRh * std::exp(-altM / 6500.0);
     const double wilson = wilsonCondensationFactor(altM, effRh);
     const double duration = std::clamp(0.24 + 0.036 * cbrtW, 0.24, 0.48);
     const float maxRadiusM = static_cast<float>(std::clamp(15.0 * cbrtW, 13.0, 88.0));

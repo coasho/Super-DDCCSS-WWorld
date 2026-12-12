@@ -175,7 +175,7 @@ using Points = Table<vsg::dvec3, kTrailPoints>;
 // --- the march (vapor-material.ts) and the look (types.ts) -----------------------------------------------------------
 constexpr double kDropletRadiusM = 1e-6, kAircraftDropletRadiusM = 2.0e-6;
 constexpr double kAnisotropy = 0.75, kEddyM = 0.28, kShutterS = 1.0 / 55.0;
-constexpr int kMaxSteps = 64;
+constexpr int kMaxSteps = 48;
 // the budget (wing-vapor-core.ts): under DETAIL_HEIGHT of the screen's height the moisture's patches are dropped.
 // (fsim: theirs also coarsened the steps past a share of the screen, up to three times; the pass's budget of rays
 // holds the cost here, and coarse steps across the thin layer over a wing left it speckled)
@@ -186,11 +186,11 @@ constexpr std::size_t kInstances = 8;      ///< vapours drawn at once: the neare
 // round each pixel - the same rays, so the same cost and the same detail for the same view, whatever the window's
 // size. (Where it costs, it fills the screen and its features span many pixels; an airframe's edge is marched pixel
 // by pixel.)
-constexpr double kRayBudget = 220000.0;
-constexpr double kMaxScale = 3.0;
+constexpr double kRayBudget = 90000.0;
+constexpr double kMaxScale = 6.0;
 constexpr double kRange = 4000.0;          ///< m from the eye
 // An airframe's edge pixels, marched one by one: so many listed at most (past them, the texel's own march is used)
-constexpr std::uint32_t kMaxEdges = 1u << 17;
+constexpr std::uint32_t kMaxEdges = 1u << 16;
 // The engines' exhausts marched in the same pass (Exhaust::marchSource): so many at once, the nearest; per flame its
 // view -> own frame (four rows), then its row in the exhaust's numbers, its detail and its share of the near steps
 constexpr std::uint32_t kMaxFlames = 32, kFlameRows = 5;
@@ -203,7 +203,7 @@ constexpr double kDetailDistance = 900.0, kCheapDistance = 3000.0, kPlumeStepAre
 // four texels, and an edge pixel's neighbours), kLaidTexels round where the composite lays it on.
 constexpr std::uint32_t kScreenRects = 9;
 constexpr double kOutlinePx = 1.0;
-constexpr int kLaidTexels = 3, kRegionTexels = 6;
+constexpr int kLaidTexels = 2, kRegionTexels = 4;
 
 } // namespace
 
@@ -1013,11 +1013,23 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
             const double endReach = m.pathReach[tip], endCore = f.edgeCore * endReach;
             const double circulation = f.edgeGradient * heaviest * m.edgeLength;
             const double widest = std::sqrt(std::max(vortexK * circulation * circulation / needed - endCore * endCore, 0.0));
-            f.edgeBound = std::max(widest, (1.0 + kBurstSwell) * endCore) * 1.15 + 0.1;
-            const double b = f.edgeBound, trailing = m.edgeLength * 0.6;
-            const double top = *std::max_element(m.pathSurface.begin(), m.pathSurface.end()) + f.edgeHeight * endReach +
-                               trailing * (f.sinAlpha / std::max(f.cosAlpha, 0.1));
-            grow(vsg::dvec3(m.edgeApex - b, low - b, -semispan - b), vsg::dvec3(m.edgeApex + m.edgeLength + trailing + b, top + b, semispan + b));
+            const double edgeBound = std::max(widest, (1.0 + kBurstSwell) * endCore) * 1.15 + 0.1;
+            // Physical optical-depth gate in freezing dry air: skip optically invisible (<0.2% alpha) vapour boxes
+            // instead of submitting empty stratospheric raymarches.
+            bool edgeVisible = true;
+            if (air.temperatureK < 265.0) {
+                const double peakDeficit = std::min(well, 1.0 - kMinRatio);
+                const double peakGrams = 1000.0 * WingVapour::liquidWater(1.0 - peakDeficit, air, moistest(air, kHumiditySpread));
+                const double maxPathM = std::max(m.edgeLength * 1.6, 2.0 * edgeBound);
+                if (peakGrams * (3e-3 / (2.0 * 1000.0 * kDropletRadiusM)) * maxPathM < 0.002) edgeVisible = false;
+            }
+            if (edgeVisible) {
+                f.edgeBound = edgeBound;
+                const double b = f.edgeBound, trailing = m.edgeLength * 0.6;
+                const double top = *std::max_element(m.pathSurface.begin(), m.pathSurface.end()) + f.edgeHeight * endReach +
+                                   trailing * (f.sinAlpha / std::max(f.cosAlpha, 0.1));
+                grow(vsg::dvec3(m.edgeApex - b, low - b, -semispan - b), vsg::dvec3(m.edgeApex + m.edgeLength + trailing + b, top + b, semispan + b));
+            }
         }
     }
     // the wing's surfaces: over the upper, and under the lower (where it fogs at all - near Mach 1; omitted for cruciform X-fins)
@@ -1035,12 +1047,21 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
                 }
             }
         if (needed < 1.0 && strongest > needed && std::isfinite(front)) {
-            const double reach = kWingFieldHeight * std::min(deepest, f.reachChord) / std::max(beta(f.normalMach), kWingHeightMinBeta);
-            f.wingBound = reach * std::log(strongest / needed) * 1.1 + 0.05;
-            // (under the wing only where it fogs: marched through for nothing, the clear air there cost 10 % in a pull)
-            f.wingBoundBelow = strongestBelow > needed ? reach * std::log(strongestBelow / needed) * 1.1 + 0.05 : 0.0;
-            grow(vsg::dvec3(front - 0.05 * deepest, low - std::max(f.wingBoundBelow, 0.05), -semispan),
-                 vsg::dvec3(back + std::max(0.36 * f.tipChord, 0.36 * deepest), high + f.wingBound, semispan));
+            bool wingVisible = true;
+            if (air.temperatureK < 265.0) {
+                const double peakDeficit = std::min(strongest, 1.0 - kMinRatio);
+                const double peakGrams = 1000.0 * WingVapour::liquidWater(1.0 - peakDeficit, air, moistest(air, kHumiditySpread));
+                const double maxPathM = std::max(2.0 * semispan, std::max(deepest, 1.0));
+                if (peakGrams * (3e-3 / (2.0 * 1000.0 * kDropletRadiusM)) * maxPathM < 0.002) wingVisible = false;
+            }
+            if (wingVisible) {
+                const double reach = kWingFieldHeight * std::min(deepest, f.reachChord) / std::max(beta(f.normalMach), kWingHeightMinBeta);
+                f.wingBound = reach * std::log(strongest / needed) * 1.1 + 0.05;
+                // (under the wing only where it fogs: marched through for nothing, the clear air there cost 10 % in a pull)
+                f.wingBoundBelow = strongestBelow > needed ? reach * std::log(strongestBelow / needed) * 1.1 + 0.05 : 0.0;
+                grow(vsg::dvec3(front - 0.05 * deepest, low - std::max(f.wingBoundBelow, 0.05), -semispan),
+                     vsg::dvec3(back + std::max(0.36 * f.tipChord, 0.36 * deepest), high + f.wingBound, semispan));
+            }
         }
     }
     // the cone
@@ -1065,7 +1086,15 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
         // floor stood well above it, the cone's vapour reached half as far again as its bound, and was cut off on a
         // circle round the aircraft)
         const double fogs = saturation;
-        if (fogs < 1.0 && strongest > fogs && f.coneFade > 0.0) {
+        bool coneVisible = (fogs < 1.0 && strongest > fogs && f.coneFade > 0.0);
+        if (coneVisible && air.temperatureK < 265.0) {
+            const double peakDeficit = std::min(strongest, 1.0 - kMinRatio);
+            const double peakGrams = 1000.0 * WingVapour::liquidWater(1.0 - peakDeficit, air, moistest(air, kHumiditySpread));
+            if (peakGrams * (3e-3 / (2.0 * 1000.0 * kDropletRadiusM)) * std::max(f.bodyLength * 2.0, 20.0) < 0.002) {
+                coneVisible = false;
+            }
+        }
+        if (coneVisible) {
             // how far out it fogs: at each distance from the axis, the strongest the deficit is along the body there -
             // just ahead of the shock, which sweeps aft the further out (kConeShockLean). Sought at the one station
             // the shock has on the body, the radius came short wherever the swept shock let the pocket reach further
@@ -1244,9 +1273,36 @@ WingVapour::Air WingVapour::moistAir(double altitudeM, double relativeHumidity, 
 }
 
 double WingVapour::defaultHumidity(double altitudeM) {
-    // aeronautic's default day (types.ts default_vapor_air): "a humid summer day, low over the sea", 85 %
-    (void)altitudeM;
-    return 0.85;
+    // Real-world mid-latitude atmospheric relative humidity profile (AFGL-TR-86-0110 Anderson et al. 1986
+    // & Brewer-Dobson stratospheric freeze-drying, WMO/SPARC WAVAS-II ~4.5 ppmv H2O above 15 km):
+    // humid marine boundary layer at sea level (0.85 RH), tapering smoothly through the troposphere
+    // to the tropopause cold trap (~11-12 km) and dry lower stratosphere (1.8% at 15 km, 0.78% at 20.5 km, 0.22% at 25 km).
+    const double h = std::max(std::isfinite(altitudeM) ? altitudeM : 0.0, 0.0);
+    if (h <= 0.0) return 0.85;
+    struct Knot { double altM; double rh; };
+    static constexpr Knot kProfile[] = {
+        {    0.0, 0.85},
+        { 1500.0, 0.78},
+        { 4000.0, 0.58},
+        { 6000.0, 0.45},
+        { 9000.0, 0.26},
+        {11000.0, 0.14},
+        {13000.0, 0.045},
+        {15000.0, 0.018},
+        {18000.0, 0.0115},
+        {20500.0, 0.0078},
+        {25000.0, 0.0022},
+    };
+    constexpr std::size_t n = sizeof(kProfile) / sizeof(kProfile[0]);
+    if (h >= kProfile[n - 1].altM) return kProfile[n - 1].rh;
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        if (h <= kProfile[i + 1].altM) {
+            const double u = (h - kProfile[i].altM) / (kProfile[i + 1].altM - kProfile[i].altM);
+            const double s = u * u * (3.0 - 2.0 * u);
+            return kProfile[i].rh + (kProfile[i + 1].rh - kProfile[i].rh) * s;
+        }
+    }
+    return 0.0022;
 }
 
 double WingVapour::liquidWater(double pressureRatio, const Air& air, double humidityScale) {
@@ -1592,11 +1648,11 @@ float valueNoise(vec3 x) {
 // stood on the wing as even stripes; the contrast is theirs (the sum's spread scaled to their two octaves')
 float patchiness(float downstream, vec2 across, float eddy, float smear) {
     float sum = 0.0, weights = 0.0, size = eddy, weight = 1.0;
-    for (int o = 0; o < 4; ++o) {
+    for (int o = 0; o < 3; ++o) {
         sum += weight * valueNoise(vec3(downstream / (size + smear), across / size) + vec3(5.2, 1.3, 7.7) * float(o));
         weights += weight;
-        size *= 2.15;
-        weight *= 0.88;
+        size *= 2.4;
+        weight *= 0.82;
     }
     return (sum / weights - 0.5) * 3.8;
 }
@@ -1737,12 +1793,14 @@ vec4 march(int base, vec3 camera, vec3 direction, float solid, float jitter, out
                     // how much cloud the sunlight crossed to get here (the tips left out: a thin tube shades nothing)
                     float shade = 0.0;
                     if (detail > 0.5 && tauStep > 0.004) {
-                        const vec2 samples[2] = vec2[2](vec2(0.5, 1.0), vec2(2.2, 3.6));
-                        for (int k = 0; k < 2; ++k)
-                            if (s.w < samples[k].x) {
-                                vec4 toward = field(point + sunRay * samples[k].x, false, 0u, hasBody, bLo, bHi);
-                                if (toward.y <= 0.0) shade += waterAt(toward.x).y * extinction * samples[k].y;
-                            }
+                        if (s.w < 0.5) {
+                            vec4 toward = field(point + sunRay * 0.5, false, 0u, hasBody, bLo, bHi);
+                            if (toward.y <= 0.0) shade += waterAt(toward.x).y * extinction * 1.0;
+                        }
+                        if (T > 0.18 && tauStep > 0.012 && s.w < 2.2) {
+                            vec4 toward = field(point + sunRay * 2.2, false, 0u, hasBody, bLo, bHi);
+                            if (toward.y <= 0.0) shade += waterAt(toward.x).y * extinction * 3.6;
+                        }
                     }
                     vec3 source = sunSingle * exp(-shade) + sunMultiple * exp(-shade * MULTIPLE_SHADE) + sky;
                     light += source * T * (1.0 - through);
@@ -1987,7 +2045,7 @@ void main() {
         vec3 haze;
         vec4 color = shade(vec2(c) + 0.5, solidAt(c), front, haze);
         imageStore(colorOut, c, color);
-        imageStore(frontOut, c, vec4(front));
+        imageStore(frontOut, c, vec4((front == 0.0 && haze.z > 0.0) ? -2.0 : front));
         imageStore(hazeOut, c, vec4(haze, 0.0));
         return;
     }
@@ -2009,7 +2067,7 @@ void main() {
             mMax = max(mMax, m);
         }
     }
-    bool edge = zMax > 0.0 && (zMin <= 0.0 || mMax - mMin > 0.25);
+    bool edge = zMax > 0.0 && (zMin <= 0.0 || mMax - mMin > 3.5);
     if (edge) {
         uint n = uint(span.x * span.y), at = atomicAdd(edges[0], n);
         if (at + n <= uint(MAX_EDGES)) {
@@ -2021,6 +2079,7 @@ void main() {
             }
             imageStore(colorOut, c, vec4(0.0));
             imageStore(frontOut, c, vec4(-1.0));
+            imageStore(hazeOut, c, vec4(0.0));
             return;
         }
     }
@@ -2029,7 +2088,7 @@ void main() {
     float zCenter = solidAt(ivec2(clamp(centerPx, vec2(0.0), screen.xy - 1.0)));
     vec4 color = shade(centerPx, zCenter, front, haze);
     imageStore(colorOut, c, color);
-    imageStore(frontOut, c, vec4(front));
+    imageStore(frontOut, c, vec4((front == 0.0 && haze.z > 0.0) ? -2.0 : front));
     imageStore(hazeOut, c, vec4(haze, 0.0));
 }
 )";
@@ -2098,8 +2157,6 @@ void main() {
         if (pixel.x >= r.x - pad && pixel.y >= r.y - pad && pixel.x <= r.z + pad && pixel.y <= r.w + pad) { nearFlame = true; break; }
     }
     if (!nearVapour && !nearFlame) discard;
-    vec4 h = inverseProjection * vec4(pixel / screen.xy * 2.0 - 1.0, 1.0, 1.0);
-    vec3 ray = normalize(h.xyz / h.w);
     float scale = info.x;
     ivec2 used = ivec2(info.zw);
     // a vehicle on this pixel: how far
@@ -2115,15 +2172,17 @@ void main() {
     vec2 haze = vec2(0.0);
     float hot = 1e30;
     ivec2 own = clamp(ivec2(floor(pixel / scale)), ivec2(0), used - 1);
-    if (scale >= 1.001 && texelFetch(frontTex, own, 0).r < 0.0) {
+    float ownFront = texelFetch(frontTex, own, 0).r;
+    if (scale >= 1.001 && ownFront > -1.5 && ownFront < -0.5) {
         // an edge: this pixel was marched on its own - with those round it marched so on the same surface (within 5 %
         // of its distance; nothing behind it), weighted as the texels are, the march's dither filtered out
-        const float EDGE_FILTER = 0.75;
+        const float EDGE_FILTER = 1.15;
         float weights = 0.0;
         for (int k = 0; k < 9; ++k) {
             ivec2 o = ivec2(k % 3 - 1, k / 3 - 1);
             ivec2 p = clamp(ivec2(pixel) + o, ivec2(0), ivec2(screen.xy) - 1);
-            if (texelFetch(frontTex, clamp(ivec2(floor((vec2(p) + 0.5) / scale)), ivec2(0), used - 1), 0).r >= 0.0) continue;
+            float nf = texelFetch(frontTex, clamp(ivec2(floor((vec2(p) + 0.5) / scale)), ivec2(0), used - 1), 0).r;
+            if (!(nf > -1.5 && nf < -0.5)) continue;
             float zn = texelFetch(solid, clamp(ivec2((vec2(p) + 0.5) / screen.xy * vec2(size)), ivec2(0), size - 1), 0).r;
             float mn = 1e30;
             if (zn > 0.0) {
@@ -2147,36 +2206,42 @@ void main() {
             }
         }
     } else {
-        // the texels round it, weighted by a separable 4x4 Gaussian of their distance (sigma GAS_FILTER texels:
-        // bit-identical to exp(-0.5*(dx^2+dy^2)/s^2) with 8 exp() calls instead of 16, and skips hazeTex outside flames)
+        // 3x3 separable Gaussian around nearest texel (sigma = 0.75 texels -> +/-2 sigma covers >95% energy;
+        // sentinel encoding: 0.0 = empty sky skip-all, -1.0 = edge texel, -2.0 = haze-only dry hot exhaust).
+        // Prune outer corner taps with weight < 0.05 and restrict smooth heat-haze reads to the 5-tap cross.
         const float INV_2S2 = 0.5 / (0.75 * 0.75);
         vec2 q = pixel / scale - 0.5;
-        ivec2 b = ivec2(floor(q)) - 1;
+        ivec2 b = ivec2(round(q)) - 1;
         vec2 d0 = vec2(b) - q;
-        float wx[4], wy[4];
-        for (int j = 0; j < 4; ++j) {
+        float wx[3], wy[3];
+        for (int j = 0; j < 3; ++j) {
             float dx = d0.x + float(j), dy = d0.y + float(j);
             wx[j] = exp(-dx * dx * INV_2S2);
             wy[j] = exp(-dy * dy * INV_2S2);
         }
         float weights = 0.0;
-        for (int ky = 0; ky < 4; ++ky) {
+        float hazeWeights = 0.0;
+        for (int ky = 0; ky < 3; ++ky) {
             float wyv = wy[ky];
             int ty = clamp(b.y + ky, 0, used.y - 1);
-            for (int kx = 0; kx < 4; ++kx) {
+            for (int kx = 0; kx < 3; ++kx) {
+                float w = wx[kx] * wyv;
+                if (w < 0.05) continue;
                 ivec2 t = ivec2(clamp(b.x + kx, 0, used.x - 1), ty);
                 float start = texelFetch(frontTex, t, 0).r;
-                if (start < 0.0) continue; // an edge texel: nothing for its neighbours
-                float w = wx[kx] * wyv;
+                if (start > -1.5 && start < -0.5) continue; // edge texel (-1.0): nothing for its neighbours
                 weights += w;
-                if (nearFlame) {
+                bool crossTap = (kx == 1 || ky == 1);
+                if (nearFlame && crossTap) hazeWeights += w;
+                if (start == 0.0) continue; // completely empty texel: skip both hazeTex and colorTex
+                if (nearFlame && crossTap) {
                     vec4 hz = texelFetch(hazeTex, t, 0);
                     if (hz.z > 0.0 && hz.z < solidM) {
                         haze += w * hz.xy;
                         hot = min(hot, hz.z);
                     }
                 }
-                if (start == 0.0) continue; // no cloud
+                if (start < 0.0) continue; // haze-only dry hot gas (-2.0): no cloud color
                 float depthVis = solidM > 1e29 ? 1.0 : smoothstep(solidM + 0.16, solidM - 0.16, start);
                 if (depthVis <= 1e-4) continue; // cloud lies behind the vehicle here
                 sum += (w * depthVis) * texelFetch(colorTex, t, 0);
@@ -2184,7 +2249,7 @@ void main() {
             }
         }
         sum /= max(weights, 1e-6);
-        if (nearFlame) haze /= max(weights, 1e-6);
+        if (nearFlame) haze /= max(hazeWeights, 1e-6);
     }
     // (light without cover counts: up a dry nozzle the clear gas hides nothing, the turbine and the pipe glow through it)
     bool gas = (sum.a >= 1e-4 || max(max(sum.r, sum.g), sum.b) >= 1.0 / 1024.0) && front < 1e29;
@@ -2196,6 +2261,8 @@ void main() {
         sum = vec4((gas ? sum.rgb : vec3(0.0)) + (1.0 - (gas ? sum.a : 0.0)) * behind, 1.0);
         front = gas ? min(front, hot) : hot;
     }
+    vec4 h = inverseProjection * vec4(pixel / screen.xy * 2.0 - 1.0, 1.0, 1.0);
+    vec3 ray = normalize(h.xyz / h.w);
     float zView = ray.z * front;
     gl_FragDepth = clamp((depthTerms.x * zView + depthTerms.y) / (depthTerms.z * zView + depthTerms.w), 0.0, 1.0);
     outColor = sum;
@@ -2642,9 +2709,14 @@ void WingVapour::update(Span<const sim::VehicleState> states, const std::vector<
         const vsg::dvec3 fwd = bodyAxisEcef(st, 0), right = bodyAxisEcef(st, 1), down = bodyAxisEcef(st, 2);
         const vsg::dvec3 cx = -fwd, cy = -down, cz = right;
 
-        // the air: the standard atmosphere from the world's sea-level temperature, and its humidity
+        // the air: the standard atmosphere from the world's sea-level temperature and sea-level humidity
+        // (scale tropospheric moisture proportionally to sea-level humidity_, then enforce the physical
+        // Brewer-Dobson tropopause cold trap into universal ~4.5 ppmv stratospheric H2O above 14 km).
         const double altitude = finite(st.altitudeMslM);
-        const double rh = humidity_ > 0.0 ? humidity_ : defaultHumidity(altitude);
+        const double defaultAtAlt = defaultHumidity(altitude);
+        const double tropoScale = humidity_ > 0.0 ? (humidity_ / defaultHumidity(0.0)) : 1.0;
+        const double coldTrap = smoothstep(10000.0, 14000.0, altitude);
+        const double rh = clampd(defaultAtAlt * (tropoScale + (1.0 - tropoScale) * coldTrap), 0.0, 1.0);
         const double rounded = std::round(altitude / 25.0) * 25.0;
         const Air air = moistAir(rounded, rh, seaLevelK_ - 288.15);
 

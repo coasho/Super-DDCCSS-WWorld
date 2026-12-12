@@ -2409,3 +2409,151 @@ TEST_CASE("VehicleVisuals defers replaced GPU subgraph destruction for 4 frames 
     visuals.update(Span<const sim::VehicleState>(st, 2));
     CHECK_FALSE(oldNormal.valid());
 }
+
+TEST_CASE("stratospheric humidity cold-trap prevents phantom wing condensation at 20.5 km", "[render][visuals][vapour]") {
+    const double rh0   = world::WingVapour::defaultHumidity(0.0);
+    const double rh5   = world::WingVapour::defaultHumidity(5000.0);
+    const double rh10  = world::WingVapour::defaultHumidity(10000.0);
+    const double rh15  = world::WingVapour::defaultHumidity(15000.0);
+    const double rh18  = world::WingVapour::defaultHumidity(18000.0);
+    const double rh205 = world::WingVapour::defaultHumidity(20500.0);
+    const double rh25  = world::WingVapour::defaultHumidity(25000.0);
+
+    CHECK(std::abs(rh0 - 0.85) < 1e-9);
+    CHECK(rh5 < rh0);
+    CHECK(rh10 < rh5);
+    CHECK(rh15 < rh10);
+    CHECK(rh18 < rh15);
+    CHECK(rh205 < rh18);
+    CHECK(rh25 < rh205);
+    // AFGL-TR-86-0110 / Brewer-Dobson stratospheric dry floor (~4.5 ppmv H2O)
+    CHECK(rh15 <= 0.02);
+    CHECK(rh205 <= 0.01);
+    CHECK(rh25 <= 0.005);
+
+    const std::filesystem::path dir = FSIM_TEST_AIRCRAFT_DIR;
+    REQUIRE(std::filesystem::exists(dir / "f15c" / "f15c.glb"));
+    world::VehicleVisuals::Settings settings;
+    settings.modelDirs.push_back(dir);
+    auto opts = vsg::Options::create(vsgXchange::all::create());
+    world::VehicleVisuals visuals(1, settings, opts);
+    visuals.setModel(0, {}, "jsbsim:f15c");
+
+    const auto air205 = world::WingVapour::moistAir(20500.0, rh205, 0.0);
+    world::WingVapour::Flight flight{};
+    flight.airspeedMs = 295.0;
+    flight.alphaRad = 6.0 * (3.14159265358979323846 / 180.0);
+    vsg::dvec3 lo{}, hi{};
+    CHECK_FALSE(world::WingVapour::bounds(visuals.shape(0), flight, air205, lo, hi));
+}
+
+TEST_CASE("carrier deck query eliminates liftoff CG jump while preserving smooth oleo extension", "[render][visuals][carrier]") {
+    const std::filesystem::path dir = FSIM_TEST_AIRCRAFT_DIR;
+    REQUIRE(std::filesystem::exists(dir / "fa18c" / "fa18c.glb"));
+    world::VehicleVisuals::Settings settings;
+    settings.modelDirs.push_back(dir);
+    auto opts = vsg::Options::create(vsgXchange::all::create());
+    world::VehicleVisuals visuals(1, settings, opts);
+
+    auto ellipsoid = vsg::EllipsoidModel::create();
+    constexpr double kDeckElevM = 20.0;
+    visuals.setGroundQuery([](double, double) -> std::optional<double> { return 0.0; });
+    visuals.setCarrierDeckQuery([kDeckElevM](double, double) -> std::optional<double> { return kDeckElevM; });
+    visuals.setModel(0, {}, "jsbsim:fa18c");
+
+    const double latDeg = 20.5, lonDeg = 114.2;
+    const double lat = latDeg * (3.14159265358979323846 / 180.0);
+    const double lon = lonDeg * (3.14159265358979323846 / 180.0);
+    auto makeState = [&](double simTime, double altMsl, bool onGround, double comp) {
+        sim::VehicleState st{};
+        st.simTime = simTime;
+        st.latitudeRad = lat;
+        st.longitudeRad = lon;
+        st.altitudeMslM = altMsl;
+        st.altitudeAglM = altMsl - kDeckElevM;
+        st.onGround = onGround;
+        st.gearPosition = 1.0;
+        st.wheelCount = 3;
+        for (int w = 0; w < 3; ++w) st.wheelCompressionM[w] = comp;
+        const vsg::dvec3 ecef = ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(latDeg, lonDeg, altMsl));
+        st.positionEcef[0] = ecef.x;
+        st.positionEcef[1] = ecef.y;
+        st.positionEcef[2] = ecef.z;
+        const vsg::dvec3 north(-std::sin(lat) * std::cos(lon), -std::sin(lat) * std::sin(lon), std::cos(lat));
+        const vsg::dvec3 east(-std::sin(lon), std::cos(lon), 0.0);
+        const vsg::dvec3 down(-std::cos(lat) * std::cos(lon), -std::cos(lat) * std::sin(lon), -std::sin(lat));
+        for (std::size_t r = 0; r < 3; ++r) {
+            st.rotationBodyToEcef[r * 3 + 0] = north[r];
+            st.rotationBodyToEcef[r * 3 + 1] = east[r];
+            st.rotationBodyToEcef[r * 3 + 2] = down[r];
+        }
+        return st;
+    };
+
+    // On carrier deck: physical CG altitude must remain strictly unmodified (zero cgGroundOffsetM_ warp).
+    const double deckAlt = kDeckElevM + 2.35;
+    sim::VehicleState stDeck = makeState(1.000, deckAlt, true, 0.20);
+    visuals.update(Span<const sim::VehicleState>(&stDeck, 1));
+    const vsg::dmat4 mDeck = visuals.modelTransform(0);
+    const vsg::dvec3 llaDeck = ellipsoid->convertECEFToLatLongAltitude(vsg::dvec3(mDeck[3][0], mDeck[3][1], mDeck[3][2]));
+    CHECK(std::abs(llaDeck.z - deckAlt) < 1e-5);
+
+    // Immediate liftoff frame (+0.25 m climb, onGround flips false): visual CG rises by exact physical 0.25 m (zero snap!).
+    const double liftAlt = deckAlt + 0.25;
+    sim::VehicleState stLift = makeState(1.016, liftAlt, false, 0.0);
+    visuals.update(Span<const sim::VehicleState>(&stLift, 1));
+    const vsg::dmat4 mLift = visuals.modelTransform(0);
+    const vsg::dvec3 llaLift = ellipsoid->convertECEFToLatLongAltitude(vsg::dvec3(mLift[3][0], mLift[3][1], mLift[3][2]));
+    CHECK(std::abs(llaLift.z - liftAlt) < 1e-5);
+    CHECK(std::abs((llaLift.z - llaDeck.z) - 0.25) < 1e-5);
+}
+
+TEST_CASE("Interpolator smoothly blends gear position, wheel compression, steering, and spin speed", "[render][visuals][interpolator]") {
+    world::Interpolator interp(1);
+    sim::SnapshotBatch b0{}, b1{};
+    b0.simTime = 0.00;
+    b0.wallNs = 0;
+    b0.states.resize(1);
+    b0.states[0].simTime = 0.00;
+    b0.states[0].positionEcef[0] = 6378137.0;
+    b0.states[0].rotationBodyToEcef[0] = 1.0;
+    b0.states[0].rotationBodyToEcef[4] = 1.0;
+    b0.states[0].rotationBodyToEcef[8] = 1.0;
+    b0.states[0].gearPosition = 1.0;
+    b0.states[0].wheelCount = 3;
+    b0.states[0].wheelCompressionM[0] = 0.20;
+    b0.states[0].wheelCompressionM[1] = 0.24;
+    b0.states[0].wheelCompressionM[2] = 0.24;
+    b0.states[0].wheelSteerRad[0] = 0.30;
+    b0.states[0].wheelSpeedMs[0] = 20.0;
+    b0.states[0].wheelSpeedMs[1] = 20.0;
+    b0.states[0].wheelSpeedMs[2] = 20.0;
+
+    b1 = b0;
+    b1.simTime = 0.04;
+    b1.wallNs = 40'000'000;
+    b1.states[0].simTime = 0.04;
+    b1.states[0].positionEcef[1] = 2.0;
+    b1.states[0].gearPosition = 0.80;
+    b1.states[0].wheelCompressionM[0] = 0.0;
+    b1.states[0].wheelCompressionM[1] = 0.0;
+    b1.states[0].wheelCompressionM[2] = 0.0;
+    b1.states[0].wheelSteerRad[0] = 0.10;
+    b1.states[0].wheelSpeedMs[0] = 40.0;
+    b1.states[0].wheelSpeedMs[1] = 40.0;
+    b1.states[0].wheelSpeedMs[2] = 40.0;
+
+    interp.push(b0);
+    interp.push(b1);
+    REQUIRE(interp.updateAt(0.02));
+    REQUIRE(interp.states().size() == 1u);
+    const auto& mid = interp.states()[0];
+    CHECK(std::abs(mid.gearPosition - 0.90) < 1e-6);
+    CHECK(std::abs(mid.wheelCompressionM[0] - 0.10) < 1e-6);
+    CHECK(std::abs(mid.wheelCompressionM[1] - 0.12) < 1e-6);
+    CHECK(std::abs(mid.wheelCompressionM[2] - 0.12) < 1e-6);
+    CHECK(std::abs(mid.wheelSteerRad[0] - 0.20) < 1e-6);
+    CHECK(std::abs(mid.wheelSpeedMs[0] - 30.0) < 1e-6);
+    CHECK(std::abs(mid.wheelSpeedMs[1] - 30.0) < 1e-6);
+    CHECK(std::abs(mid.wheelSpeedMs[2] - 30.0) < 1e-6);
+}

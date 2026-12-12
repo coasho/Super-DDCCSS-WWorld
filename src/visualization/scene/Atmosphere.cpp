@@ -56,7 +56,11 @@ Atmosphere::Atmosphere(vsg::ref_ptr<const vsg::Options> options, vsg::ref_ptr<vs
     settings.cullBackFaces = false; // at the limb the ray crosses the shell twice, and both sides count
     if (auto state = createFlatStateGroup(settings, options)) {
         state->addChild(createFlatDraw(vertices_, colors_, /*dynamic=*/true, normals_));
-        root_->addChild(state);
+        switch_ = vsg::Switch::create();
+        // Kept active for initial pipeline compilation; update() disables it below 90 km so zero alpha=0
+        // full-screen 4K 4x MSAA fragments are rasterized inside the lower atmosphere.
+        switch_->addChild(true, state);
+        root_->addChild(switch_);
     }
 }
 
@@ -127,7 +131,8 @@ void Atmosphere::update(const vsg::dvec3& eyeEcef) {
     const double altitude = vsg::length(eyeEcef) - kEarthRadiusM;
     const float strength =
         static_cast<float>(std::clamp((altitude - kFadeInStartM) / (kFadeInEndM - kFadeInStartM), 0.0, 1.0));
-    if (strength <= 0.0f && lastStrength_ <= 0.0f) return; // nothing drawn, nothing to recompute
+    if (switch_) switch_->setAllChildren(strength > 1e-4f);
+    if (strength <= 1e-4f && lastStrength_ <= 1e-4f) return; // nothing drawn, nothing to recompute
 
     // Recolour when the view has moved enough to show: a degree or so around
     // the globe, or a visible step in the fade.

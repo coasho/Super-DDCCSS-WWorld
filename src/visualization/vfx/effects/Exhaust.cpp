@@ -358,10 +358,10 @@ const vec3 BAND_COLOR = vec3(0.153, 0.188, 1.0); // #6d78ff, linear
 const vec3 LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
 const float SHOCK_RELAXATION = 3.2, ACTIVATION_K = 18000.0, EDDY_STRETCH = 2.5, SHUTTER = 1.0 / 60.0, MEANDER_SCALE = 5.0;
 const float STEP_SAFETY = 0.8, DITHER_SCALE = 37.0, GAUSSIAN_DEPTH = 2.13, PLUME_OPAQUE = 0.01;
-const float SAMPLES_PER_CELL = 5.0, SAMPLES_ACROSS_CORE = 4.0, SHOCK_TRAIN_LENGTHS = 3.0;
+const float SAMPLES_PER_CELL = 3.5, SAMPLES_ACROSS_CORE = 3.2, SHOCK_TRAIN_LENGTHS = 3.0;
 const float TURBINE_DEPTH = 2.0, PIPE_GLOW_LIP = 0.55, PIPE_GLOW = 0.8;
 const float PIPE_EMISSIVITY = 0.85; // (oxidised nickel alloy, the turbine's coated blades)
-const int NEAR_STEPS = 48, MID_STEPS = 20;
+const int NEAR_STEPS = 32, MID_STEPS = 14;
 
 // the jet, as the CPU worked it out (Exhaust::set)
 float radius, coreLength, reach, velocity, temperature, afterburning, shockHeat, shockLength, spacing, firstDisk;
@@ -462,8 +462,9 @@ vec4 plumeNoiseGrad(vec3 x) {
                           k3 + k6 * e.x + k5 * e.y + k7 * e.x * e.y);
     return vec4(val, grad);
 }
-vec4 turbulenceNoiseGrad(vec3 p) {
+vec4 turbulenceNoiseGrad(vec3 p, bool detailOctave) {
     vec4 g0 = plumeNoiseGrad(p);
+    if (!detailOctave) return vec4(g0.x, g0.yzw * 0.85);
     vec4 g1 = plumeNoiseGrad(p * 2.17 + vec3(5.3, 1.7, 9.1));
     // Weight the second octave's gradient at 1.35 to match the physical eddy-scale shimmer RMS without finite-diff aliasing.
     return vec4(g0.x * 0.65 + g1.x * 0.35, g0.yzw * 0.65 + g1.yzw * (0.35 * 1.35));
@@ -550,7 +551,7 @@ void plumeField(Fr f, vec2 footprint, bool turbulent, float time, out float T, o
     if (turbulent && reachesLayer && blur < 1.0) {
         float along = (f.station - time * velocity * 0.6) / streaked(eddy * EDDY_STRETCH, f.speed);
         vec3 flow = vec3(along, f.lateral / eddy) + seed;
-        vec4 tg = turbulenceNoiseGrad(flow);
+        vec4 tg = turbulenceNoiseGrad(flow, blur < 0.45);
         float eddies = mix(tg.x, 0.5, blur);
         displaced += (eddies - 0.5) * 2.0 * turbulence * f.layer * EDDY_REACH;
         eddyGrad = tg.zw / eddy;
@@ -693,8 +694,9 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
     float segIn = max(max(t0, (-cb - croot) / ca), min(xlo, xhi));
     float segOut = min(min(t1, (-cb + croot) / ca), max(xlo, xhi));
     float segLength = cdisc > 0.0 ? max(segOut - segIn, 0.0) : 0.0;
+    float fineCap = mix(12.0, 20.0, clamp(budgetIn, 0.0, 1.0));
     float fineSteps = farTier ? 0.0 : min(ceil(max(segLength * axial / sp * SAMPLES_PER_CELL, segLength / cylinder * SAMPLES_ACROSS_CORE * 0.5)),
-                                         32.0);
+                                         fineCap);
     bool hasFine = fineSteps > 0.0;
     float fineStride = min(stride, segLength / max(fineSteps, 1.0));
     int budget = steps + int(fineSteps) + 2;

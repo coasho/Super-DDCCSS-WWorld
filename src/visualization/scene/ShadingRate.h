@@ -11,10 +11,11 @@ namespace fsim::world {
 class ShadingRate : public vsg::Inherit<vsg::Command, ShadingRate> {
 public:
     std::uint32_t size = 1;
+    std::uint32_t sizeY = 0; ///< optional vertical shading rate (0 = square size x size)
     void record(vsg::CommandBuffer& commandBuffer) const override {
         if (!set_) set_ = reinterpret_cast<PFN_vkCmdSetFragmentShadingRateKHR>(vkGetDeviceProcAddr(commandBuffer.getDevice()->vk(), "vkCmdSetFragmentShadingRateKHR"));
         if (!set_) return;
-        const VkExtent2D extent{size, size};
+        const VkExtent2D extent{size, sizeY ? sizeY : size};
         const VkFragmentShadingRateCombinerOpKHR keep[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
         set_(commandBuffer.vk(), &extent, keep);
     }

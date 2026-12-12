@@ -773,6 +773,28 @@ inline void CarrierPlaybackTrack::sample(double simTimeS,
                     c.latitudeRad += (velNed[0] * dt) / effects::carrier_math::kEarthMeanR;
                     c.longitudeRad += (velNed[1] * dt) / (effects::carrier_math::kEarthMeanR * cLat);
                     c.altitudeMslM -= velNed[2] * dt;
+                    c.heaveDownM = -c.altitudeMslM;
+                    // Also extrapolate bounded sea-state roll/pitch/yaw angular rates so a pitching/rolling
+                    // flight deck never freezes for 33 ms between live JSON polls and jumps on the next sample.
+                    if (prev != nullptr && span > 1e-6) {
+                        if (const auto* prevC = carrier_track_detail::findCarrierById(prev->carriers, i, c.id)) {
+                            auto wrapPi = [](double a) {
+                                while (a > effects::carrier_math::kPi) a -= 2.0 * effects::carrier_math::kPi;
+                                while (a < -effects::carrier_math::kPi) a += 2.0 * effects::carrier_math::kPi;
+                                return a;
+                            };
+                            const double rollRate = std::clamp((c.rollRad - prevC->rollRad) / span, -0.25, 0.25);
+                            const double pitchRate = std::clamp((c.pitchRad - prevC->pitchRad) / span, -0.25, 0.25);
+                            const double yawRate = std::clamp(wrapPi(c.yawRad - prevC->yawRad) / span, -0.25, 0.25);
+                            if (std::isfinite(rollRate) && std::isfinite(pitchRate) && std::isfinite(yawRate)) {
+                                c.rollRad += rollRate * dt;
+                                c.pitchRad += pitchRate * dt;
+                                c.yawRad += yawRate * dt;
+                                effects::carrier_math::eulerToRotationShipToNed(
+                                    c.rollRad, c.pitchRad, c.yawRad, c.rotationShipToNed);
+                            }
+                        }
+                    }
                     c.velocityNedMs[0] = velNed[0];
                     c.velocityNedMs[1] = velNed[1];
                     c.velocityNedMs[2] = velNed[2];
@@ -818,16 +840,16 @@ inline void CarrierPlaybackTrack::sample(double simTimeS,
         effects::carrier_math::eulerToRotationShipToNed(
             carriersOut[i].rollRad, carriersOut[i].pitchRad, carriersOut[i].yawRad,
             carriersOut[i].rotationShipToNed);
+        double rNedToEcef[9];
+        effects::carrier_math::nedToEcefMatrix(carriersOut[i].latitudeRad, carriersOut[i].longitudeRad, rNedToEcef);
+        effects::carrier_math::geodeticToEcef(
+            carriersOut[i].latitudeRad, carriersOut[i].longitudeRad, carriersOut[i].altitudeMslM,
+            carriersOut[i].positionEcef);
+        effects::carrier_math::mulMat3(rNedToEcef, carriersOut[i].rotationShipToNed, carriersOut[i].rotationShipToEcef);
         for (int k = 0; k < 3; ++k) {
-            carriersOut[i].positionEcef[k] = c0.positionEcef[k] * (1.0 - alpha) + c1->positionEcef[k] * alpha;
             carriersOut[i].velocityNedMs[k] = c0.velocityNedMs[k] * (1.0 - alpha) + c1->velocityNedMs[k] * alpha;
             carriersOut[i].velocityEcefMs[k] = c0.velocityEcefMs[k] * (1.0 - alpha) + c1->velocityEcefMs[k] * alpha;
         }
-        for (int k = 0; k < 9; ++k) {
-            carriersOut[i].rotationShipToEcef[k] =
-                c0.rotationShipToEcef[k] * (1.0 - alpha) + c1->rotationShipToEcef[k] * alpha;
-        }
-        carrier_track_detail::orthonormalizeRotation(carriersOut[i].rotationShipToEcef);
         carriersOut[i].simTimeS = simTimeS;
     }
 

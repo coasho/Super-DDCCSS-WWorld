@@ -34,7 +34,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 
 #define fsimClampMax P_screen.zw
 #define SHADOW_CASCADE_COUNT 3
-#define SHADOW_SAMPLE_COUNT 8
+#define SHADOW_SAMPLE_COUNT 4
 #define SCATTER_ANISOTROPY_1 0.7
 #define SCATTER_ANISOTROPY_2 -0.2
 #define SCATTER_ANISOTROPY_MIX 0.5
@@ -441,11 +441,9 @@ vec4 marchClouds(
 
     float effStep = height > shadowTopHeight ? max(stepSize, 220.0) : stepSize;
     if (!any(greaterThan(weather.density, vec4(minDensity)))) {
-      // Step longer in empty space.
-      // TODO: This produces banding artifacts.
-      // Possible improvement: Binary search refinement
+      // Step longer in empty space between scattered clouds without coarsening in-cloud stepping.
       stepSize *= perspectiveStepScale;
-      rayDistance += min(mix(effStep, maxStepSize, min(1.0, mipLevel)), layerCap);
+      rayDistance += min(mix(min(effStep * 1.5, maxStepSize), maxStepSize, min(1.0, mipLevel)), layerCap);
       continue;
     }
     float stepNow = min(effStep, layerCap); // fsim
@@ -464,10 +462,11 @@ vec4 marchClouds(
 
       // March optical depth to the sun for finer details, which BSM lacks.
       float sunRayDistance = 0.0;
+      int sunSteps = transmittanceIntegral < 0.15 ? max(maxIterationCountToSun / 2, 2) : maxIterationCountToSun;
       float opticalDepth = marchOpticalDepth(
         position,
         sunDirection,
-        maxIterationCountToSun,
+        sunSteps,
         mipLevel,
         jitter,
         sunRayDistance
@@ -496,8 +495,8 @@ vec4 marchClouds(
       vec3 radiance = sunIrradiance * scattering;
 
       #ifdef GROUND_BOUNCE
-      // Fudge factor for the irradiance from ground (full volumetric bounce for both top-down and underside views).
-      if (height < shadowTopHeight && mipLevel < 0.5) {
+      // Fudge factor for the irradiance from ground (full volumetric bounce while ray still has >18% transmittance).
+      if (height < shadowTopHeight && mipLevel < 0.5 && transmittanceIntegral > 0.18) {
         fsimCoverage = fsimCoverageAt(position); // fsim (the ground march above set its own)
         vec3 groundRadiance = approximateRadianceFromGround(
           position,

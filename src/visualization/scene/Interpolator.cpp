@@ -338,6 +338,15 @@ void Interpolator::blend(const sim::VehicleState& a, const sim::VehicleState& b,
     out.flapsRad = lerpFinite(a.flapsRad, b.flapsRad, t);
     out.leadingEdgeFlapRad = lerpFinite(a.leadingEdgeFlapRad, b.leadingEdgeFlapRad, t);
     out.speedbrakePosition = static_cast<float>(lerpFinite(a.speedbrakePosition, b.speedbrakePosition, t));
+    out.gearPosition = lerpFinite(a.gearPosition, b.gearPosition, t);
+    if (a.wheelCount == b.wheelCount) {
+        const int wc = std::min(b.wheelCount, sim::VehicleState::kMaxWheels);
+        for (int w = 0; w < wc; ++w) {
+            out.wheelCompressionM[w] = lerpFinite(a.wheelCompressionM[w], b.wheelCompressionM[w], t);
+            out.wheelSteerRad[w] = lerpFinite(a.wheelSteerRad[w], b.wheelSteerRad[w], t);
+            out.wheelSpeedMs[w] = lerpFinite(a.wheelSpeedMs[w], b.wheelSpeedMs[w], t);
+        }
+    }
     if (a.engineCount == b.engineCount) {
         const int ec = std::min(b.engineCount, sim::VehicleState::kMaxEngines);
         for (int e = 0; e < ec; ++e) {

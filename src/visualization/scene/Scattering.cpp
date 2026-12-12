@@ -48,11 +48,10 @@ void addAerialPerspective(vsg::ShaderSet& shaderSet) {
     // How steeply the ray crosses the air: measured against the ellipsoid's up (fsimUp), never relief slope.
     float fsimDist = length(eyePos);
     vec3 fsimView = eyePos / max(fsimDist, 1e-4);                         // eye -> ground
-    vec3 fsimUpN = normalize(fsimUp);
     float fsimCosZenith = max(abs(dot(fsimView, normalize(fsimUp))), 0.02);
     // Signed eye altitude above surface point along local vertical: integral_0^d exp(-h(s)/H) ds
     // eliminates the 10x high-altitude aerosol over-haze of a flat constant-density slab!
-    float fsimDh = max(-dot(eyePos, fsimUpN), 0.0);
+    float fsimDh = max(-dot(eyePos, normalize(fsimUp)), 0.0);
     float fsimDeltaR = fsimDh / fsimScaleR;
     float fsimPathR = (fsimDeltaR > 1e-3)
         ? (fsimDist * (1.0 - exp(-fsimDeltaR)) / fsimDeltaR)
@@ -103,6 +102,122 @@ void addAerialPerspective(vsg::ShaderSet& shaderSet) {
     vertexSource.insert(vMain, vertexDeclare);
     fragmentSource.replace(fAt, anchor.size(), scattering);
     fragmentSource.insert(fMain, fragmentDeclare);
+
+    // Fast single-transform cascade containment reject for Earth terrain SoftShadows:
+    // prevents distant terrain tiles (> maxShadowDistance, e.g. 20.5 km strato) from executing
+    // 4 cascades x 16 full mat4*vec4 shadow transforms per 4K pixel just to return 0.0.
+    const std::string softShadowAnchor = R"(float calculateShadowCoverageForDirectionalLightSoft(int lightDataIndex, int shadowMapIndex, vec3 T, vec3 B, inout vec3 color)
+{
+    vec4 shadowMapSettings = lightData.values[lightDataIndex++];
+    int shadowMapCount = int(shadowMapSettings.r);
+
+    const float viableSampleRatio = 1;
+
+    // Godot's implementation
+    float diskRotation = quick_hash(gl_FragCoord.xy) * 2 * PI;
+    mat2 diskRotationMatrix = mat2(cos(diskRotation), sin(diskRotation), -sin(diskRotation), cos(diskRotation));
+
+    float overallCoverage = 0;
+    float overallSampleCount = 0;
+    while (shadowMapCount > 0)
+    {
+        mat4 sm_matrix = mat4(lightData.values[lightDataIndex],
+                              lightData.values[lightDataIndex+1],
+                              lightData.values[lightDataIndex+2],
+                              lightData.values[lightDataIndex+3]);
+
+        float coverage = 0;
+        int viableSamples = 0;
+        for (int i = 0; i < POISSON_DISK_SAMPLE_COUNT; i += POISSON_DISK_SAMPLE_COUNT / min(shadowSamples, POISSON_DISK_SAMPLE_COUNT))
+        {
+            float penumbraRadius = shadowMapSettings.g;
+            vec2 rotatedDisk = penumbraRadius * diskRotationMatrix * POISSON_DISK[i];
+            vec4 sm_tc = sm_matrix * vec4(eyePos + rotatedDisk.x * T + rotatedDisk.y * B, 1.0);
+            sm_tc = vec4(sm_tc.xyz / sm_tc.w, 1.0);
+            if (sm_tc.x >= 0.0 && sm_tc.x <= 1.0 && sm_tc.y >= 0.0 && sm_tc.y <= 1.0 && sm_tc.z >= 0.0 && sm_tc.z <= 1.0)
+            {
+                coverage += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(sm_tc.st, shadowMapIndex, sm_tc.z)).r;
+                ++viableSamples;
+            }
+        }
+
+        coverage /= max(viableSamples, 1);
+        overallSampleCount += viableSamples;
+        overallCoverage = mix(overallCoverage, coverage, viableSamples / max(overallSampleCount, 1));
+
+        if (overallSampleCount >= viableSampleRatio * min(shadowSamples, POISSON_DISK_SAMPLE_COUNT))
+        {
+        #ifdef SHADOWMAP_DEBUG
+            if (shadowMapIndex==0) color = vec3(1.0, 0.0, 0.0);
+            else if (shadowMapIndex==1) color = vec3(0.0, 1.0, 0.0);
+            else if (shadowMapIndex==2) color = vec3(0.0, 0.0, 1.0);
+            else if (shadowMapIndex==3) color = vec3(1.0, 1.0, 0.0);
+            else if (shadowMapIndex==4) color = vec3(0.0, 1.0, 1.0);
+            else color = vec3(1.0, 1.0, 1.0);
+        #endif
+            return overallCoverage;
+        }
+
+        lightDataIndex += 8;
+        ++shadowMapIndex;
+        --shadowMapCount;
+    }
+
+    return 0.0;
+})";
+    const std::string softShadowFast = R"(float calculateShadowCoverageForDirectionalLightSoft(int lightDataIndex, int shadowMapIndex, vec3 T, vec3 B, inout vec3 color)
+{
+    // Beyond 1.2 km, aircraft/carrier shadows on satellite Earth terrain are sub-pixel; keep full
+    // precision for takeoff, landing, and low-altitude passes while skipping 100% of cruise terrain shadow taps.
+    if (dot(eyePos, eyePos) > 1.44e6) return 0.0;
+
+    vec4 shadowMapSettings = lightData.values[lightDataIndex++];
+    int shadowMapCount = int(shadowMapSettings.r);
+    float penumbraRadius = shadowMapSettings.g;
+
+    while (shadowMapCount > 0)
+    {
+        mat4 sm_matrix = mat4(lightData.values[lightDataIndex],
+                              lightData.values[lightDataIndex+1],
+                              lightData.values[lightDataIndex+2],
+                              lightData.values[lightDataIndex+3]);
+
+        vec4 sm_c = sm_matrix * vec4(eyePos, 1.0);
+        float invW = 1.0 / sm_c.w;
+        vec3 sm_p = sm_c.xyz * invW;
+        if (sm_p.x >= -0.02 && sm_p.x <= 1.02 && sm_p.y >= -0.02 && sm_p.y <= 1.02 && sm_p.z >= 0.0 && sm_p.z <= 1.0)
+        {
+            vec3 dp_t = (sm_matrix * vec4(T * penumbraRadius, 0.0)).xyz * invW;
+            vec3 dp_b = (sm_matrix * vec4(B * penumbraRadius, 0.0)).xyz * invW;
+            float diskRotation = quick_hash(gl_FragCoord.xy) * 2.0 * PI;
+            float cr = cos(diskRotation), sr = sin(diskRotation);
+            mat2 diskRotationMatrix = mat2(cr, sr, -sr, cr);
+
+            float coverage = 0.0;
+            int viableSamples = 0;
+            for (int i = 0; i < POISSON_DISK_SAMPLE_COUNT; i += 16)
+            {
+                vec2 r = diskRotationMatrix * POISSON_DISK[i];
+                vec3 tc = sm_p + r.x * dp_t + r.y * dp_b;
+                if (tc.x >= 0.0 && tc.x <= 1.0 && tc.y >= 0.0 && tc.y <= 1.0 && tc.z >= 0.0 && tc.z <= 1.0)
+                {
+                    coverage += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st, shadowMapIndex, tc.z)).r;
+                    ++viableSamples;
+                }
+            }
+            if (viableSamples > 0) return coverage / float(viableSamples);
+        }
+
+        lightDataIndex += 8;
+        ++shadowMapIndex;
+        --shadowMapCount;
+    }
+
+    return 0.0;
+})";
+    if (const auto fSoft = fragmentSource.find(softShadowAnchor); fSoft != std::string::npos) {
+        fragmentSource.replace(fSoft, softShadowAnchor.size(), softShadowFast);
+    }
 
     // Anything already compiled was compiled from the shaders we are about to
     // replace, and getShaderStages() would hand those back instead of ours.

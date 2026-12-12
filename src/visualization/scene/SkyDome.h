@@ -1,6 +1,10 @@
 #pragma once
 
+#include "visualization/scene/ShadingRate.h"
+
 #include <vsg/all.h>
+
+#include <cstdint>
 
 namespace fsim::world {
 
@@ -13,7 +17,11 @@ namespace fsim::world {
 /// Vulkan GLSL shader (with matching pure-CPU radiance fallback & test API).
 class SkyDome {
 public:
-    SkyDome(vsg::ref_ptr<const vsg::Options> options, const vsg::dvec3& sunDirectionEcef, double radiusM = 60000.0);
+    SkyDome(vsg::ref_ptr<const vsg::Options> options, const vsg::dvec3& sunDirectionEcef,
+            double radiusM = 60000.0, bool coarseShading = false);
+
+    /// Update screen dimensions for coarse 2x2 VRS shading on high-DPI / 4K displays.
+    void setScreen(std::uint32_t width, std::uint32_t height) noexcept;
 
     vsg::ref_ptr<vsg::Node> node() const { return transform_; }
 
@@ -41,6 +49,7 @@ private:
     vsg::ref_ptr<vsg::vec3Array> vertices_; ///< unit sphere, local frame (z up)
     vsg::ref_ptr<vsg::vec4Array> colors_;   ///< fallback CPU vertex colors when GPU shader unavailable
     vsg::ref_ptr<vsg::vec4Array> frameUbo_; ///< GPU uniform buffer (sunLocal, alt/betaM/overcast/sunRadius)
+    vsg::ref_ptr<ShadingRate> shadingRate_; ///< optional 2x2 VRS on >= 1440p/4K displays
     bool useGpuShader_ = false;
     vsg::dvec3 sun_;
     double radius_;
