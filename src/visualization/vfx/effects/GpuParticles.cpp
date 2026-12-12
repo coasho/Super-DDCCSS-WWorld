@@ -913,15 +913,19 @@ void GpuParticles::update(const ipc::CombatVfxFrameV1* vfxFrame, const ipc::Debr
                     particleIdleUntil_ = std::max(particleIdleUntil_, clock + 1.9);
                 } else {
                     const int nSparks = std::clamp(static_cast<int>((isMidair ? 14.0f : 7.0f) + 12.0f * energyScale), 6, 30);
+                    const vsg::dvec3 tangVel = vel - dir * vsg::dot(vel, dir);
+                    const double tangLen = vsg::length(tangVel);
+                    const vsg::dvec3 tangFwd = tangLen > 0.25 ? (tangVel / tangLen) : uAx;
+                    const vsg::dvec3 tangSide = vsg::normalize(vsg::cross(dir, tangFwd));
                     for (int i = 0; i < nSparks; ++i) {
+                        const double backBias = isMidair ? 0.0 : (0.03 + 0.22 * static_cast<double>(nextRand()));
                         const vsg::dvec3 sVel =
                             isMidair
                                 ? (vel * 0.65 + randomUnitVec() * ((18.0 + 0.35 * refSpd) * (0.4 + 0.8 * static_cast<double>(nextRand()))))
-                                : (vel * (0.22 + 0.42 * static_cast<double>(nextRand())) +
-                                   dir * (2.0 + (0.08 + 0.12 * static_cast<double>(nextRand())) * refSpd) +
-                                   (uAx * (static_cast<double>(nextRand()) - 0.5) + vAx * (static_cast<double>(nextRand()) - 0.5)) *
-                                       (6.0 + 0.18 * refSpd));
-                        queueParticle(pos + dir * (isMidair ? 0.0 : 0.08), sVel,
+                                : (tangVel * (0.14 + 0.36 * static_cast<double>(nextRand())) +
+                                   dir * (1.4 + (0.06 + 0.10 * static_cast<double>(nextRand())) * refSpd) +
+                                   tangSide * ((static_cast<double>(nextRand()) - 0.5) * (3.2 + 0.12 * refSpd)));
+                        queueParticle(pos - tangFwd * backBias + dir * (isMidair ? 0.0 : 0.05), sVel,
                                       (isMidair ? 0.35f : 0.22f) + (isMidair ? 0.65f : 0.45f) * nextRand(),
                                       vsg::vec3(1.0f, 0.72f + 0.14f * nextRand(), 0.20f + 0.12f * nextRand()),
                                       (isMidair ? 0.045f : 0.028f) + 0.022f * nextRand(), 1.0f,

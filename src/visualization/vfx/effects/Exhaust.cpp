@@ -774,10 +774,13 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
         t += here;
     }
     // up the nozzle from astern: the turbine and the pipe glowing dry, the burner's flame filling the pipe lit.
-    // Gate smoothly by aft aspect (dir.x < -0.18) so top-down/side views over shrouded 2-D paddles never see a
-    // flat orange bar bleeding out through the nozzle exit plane.
-    float aftView = smoothstep(-0.18, -0.42, dir.x);
-    if (max(glow, pipeFlame) > 0.0 && aftView > 0.0) {
+    // Physically gate dry pipe incandescence by metal temperature (>980 K), deep-aft line of sight (dir.x < -0.52),
+    // and ambient daylight exposure so dry nozzles never emit neon orange glow in broad daylight or oblique views!
+    float aftViewFlame = smoothstep(-0.22, -0.46, dir.x);
+    float aftViewDry   = smoothstep(-0.52, -0.82, dir.x);
+    float dryThermal   = smoothstep(980.0, 1380.0, glowT) * mix(1.0, 0.18, clamp(frame.y, 0.0, 1.0));
+    float dryGlowEff   = glow * dryThermal * aftViewDry;
+    if (max(dryGlowEff, pipeFlame * aftViewFlame) > 1e-4) {
         float er = max(exitRadius, EPS);
         float toExit = origin.x / -dir.x;
         float toTurbine = (origin.x + er * TURBINE_DEPTH) / -dir.x;
@@ -785,17 +788,17 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
         float atTurbine = frameAt(vec3(0.0, origin.yz + dir.yz * toTurbine), time).radial / er;
         // (seen where the ray passes the exit before anything solid: the nozzle's inside lit by its gas, as the material
         // has it; an airframe outside the exit stands in front of it)
-        float throughLip = (1.0 - smoothstep(0.97, 1.0, atExit)) * step(0.0, toExit) * step(toExit, solid) * aftView;
+        float throughLipBase = (1.0 - smoothstep(0.97, 1.0, atExit)) * step(0.0, toExit) * step(toExit, solid);
         float blades = smoothstep(0.25, 0.5, atTurbine) * 0.5 + 0.5;
         float turbine = (1.0 - smoothstep(0.85, 1.0, atTurbine)) * blades;
         float deep = clamp((1.0 - atExit) / max(atTurbine - atExit, EPS), 0.0, 1.0);
         float wall = mix(PIPE_GLOW_LIP, PIPE_GLOW, deep);
-        float seen = mix(wall, 1.0, turbine) * throughLip;
+        float seen = mix(wall, 1.0, turbine) * throughLipBase;
         vec3 hue = blackbody(glowT);
         float path = max(toTurbine - toExit, 0.0) * deep;
-        vec3 fl = hue * (1.0 - exp(-pipeFlame * path)) * throughLip;
-        light += Tr * (hue * (PIPE_EMISSIVITY * glow * seen) + fl);
-        if (first < 0.0 && throughLip > 0.0) first = toExit;
+        vec3 fl = hue * (1.0 - exp(-pipeFlame * path)) * (throughLipBase * aftViewFlame);
+        light += Tr * (hue * (PIPE_EMISSIVITY * dryGlowEff * seen) + fl);
+        if (first < 0.0 && throughLipBase > 0.0 && (dryGlowEff > 1e-3 || pipeFlame * aftViewFlame > 1e-3)) first = toExit;
     }
     // exposed (Exhaust::setFrame), then through three.js's AgX tone mapping, as aeronautic's examples draw it
     // (stage.tsx). (Theirs maps the whole frame, the scene behind included; here the plume's own light is mapped

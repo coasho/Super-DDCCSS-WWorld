@@ -271,7 +271,9 @@ void main() {
     jq = jq * 1664525u + 1013904223u;
     jq.x += jq.y * jq.z; jq.y += jq.z * jq.x; jq.z += jq.x * jq.y;
     jq ^= jq >> 16u;
-    float rayJitter = float((jq.x + jq.y * jq.z) & 0xffffffu) / 16777216.0;
+    float rayJitterRaw = float((jq.x + jq.y * jq.z) & 0xffffffu) / 16777216.0;
+    // Damp close-up per-pixel grain (< 45 m) while retaining full far-field anti-ring stratification
+    float rayJitter = mix(0.5, rayJitterRaw, smoothstep(8.0, 45.0, sc));
     float transmittance = 1.0;
     for (int j = 0; j < n; ++j) {
       float s = e0 + (float(j) + rayJitter) * ds;

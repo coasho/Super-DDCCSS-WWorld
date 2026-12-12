@@ -15,7 +15,7 @@ layout(std140, set = 0, binding = 1) uniform TacticalFrame {
     vec4 projDepth; // x = p22, y = p32, z = 1/width, w = 1/height
     vec4 timeMeta;  // x = simTime, y = wallTime, z = daylight, w = cloudBaseM
     vec4 upDir;     // xyz = localUp(eyeEcef), w = camAltM
-    vec4 keyLight;  // xyz = sculptural 3/4 directional key light (ECEF), w = unused
+    vec4 keyLight;  // xyz = sculptural 3/4 directional key light (ECEF), w = tacviewMode (0/1)
 } frame;
 
 layout(set = 0, binding = 2) uniform sampler2D sceneDepthTex;
@@ -162,7 +162,12 @@ void main() {
     // Chromatic-conflict & dusk-sky interference detector:
     // Ensures red/amber/gold tactical strokes and fills stay sharp over warm sunset/dusk clouds too!
     vec3 baseCol = v_color.rgb;
-    float baseAlpha = v_color.a;
+    float isTacview = clamp(frame.keyLight.w, 0.0, 1.0);
+    // In Tacview tactical observation mode, render 3-D volume shells gossamer-subtle (0.28x) while keeping
+    // crisp lines/locks legible (0.78x) so aircraft and especially active missiles stand out unmistakably!
+    bool isThinLineStyle = (style > 3.5 && style < 4.5) || (style > 5.5 && style < 6.5);
+    float tacviewAlphaMul = mix(1.0, isThinLineStyle ? 0.78 : 0.28, isTacview);
+    float baseAlpha = v_color.a * tacviewAlphaMul;
     float bgMax = max(max(bgCol.r, bgCol.g), bgCol.b);
     float bgMin = min(min(bgCol.r, bgCol.g), bgCol.b);
     float bgSat = (bgMax > 1e-4) ? ((bgMax - bgMin) / bgMax) : 0.0;

@@ -79,7 +79,8 @@ public:
                 double wallTime,
                 const vsg::dvec3& sunDirEcef = vsg::dvec3(0.0, 0.0, 0.0),
                 double cloudBaseM = 1500.0,
-                const vsg::dvec3& camFwdEcef = vsg::dvec3(0.0, 0.0, 0.0));
+                const vsg::dvec3& camFwdEcef = vsg::dvec3(0.0, 0.0, 0.0),
+                bool tacviewMode = false);
 
     std::uint32_t lastVertexCount() const noexcept { return lastVertexCount_; }
 

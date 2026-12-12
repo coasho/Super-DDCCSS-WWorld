@@ -195,7 +195,7 @@ public:
     static constexpr std::size_t kWireVertexCount = 4u * 2u * 6u;    // up to 4 wires x 2 V-legs x 2 tris (6 verts)
     static constexpr std::size_t kSteamVertexCount = 4u * 6u * 6u;   // up to 4 cats x 6 ribbon quads x 6 verts
     static constexpr std::size_t kIflolsVertexCount = 14u * 6u;      // datum bars + meatball + wave-off + cut lights
-    static constexpr std::size_t kHullNumberMaxVerts = 600u;         // dynamic 2-digit stencil numerals (bow deck, island P/S, bow hull P/S)
+    static constexpr std::size_t kHullNumberMaxVerts = 4096u;        // dynamic hollow-outline bow deck + USN island + shadowed PLAN bow hull stencils
     static constexpr std::size_t kJbdMaxVerts = 3200u;               // dynamic articulated 6-face solid JBDs & 3-D hydraulic rams (up to 4 spots)
 
 private:

@@ -156,11 +156,17 @@ void buildExtremityProbes(const ms::damage::Airframe* frame, const AirframeScale
                 }
             } else {
                 // Sample bottom 4 corners of body box (+Z is down).
+                // For nose radome/forward-fuselage boxes, sample the tapered lower chin instead of
+                // the sharp bottom-front AABB corner so runway scrape sparks never float in empty air
+                // ahead of the radome/nose-gear!
+                const bool isNosePanel = (secName == "nose") || (panel.centre.x > 0.28 * scale.lengthM);
+                const double xFrac = isNosePanel ? 0.55 : 1.0;
+                const double zFrac = isNosePanel ? 0.35 : 1.0;
                 for (int sx : {-1, 1}) {
                     for (int sy : {-1, 1}) {
-                        const ms::damage::V3 c{panel.centre.x + sx * panel.half.x,
+                        const ms::damage::V3 c{panel.centre.x + sx * xFrac * panel.half.x,
                                                panel.centre.y + sy * panel.half.y,
-                                               panel.centre.z + panel.half.z};
+                                               panel.centre.z + zFrac * panel.half.z};
                         consider(c, panel.section, static_cast<int>(pi), secName);
                     }
                 }
@@ -330,8 +336,23 @@ void World::stepGroundContacts(double dt) {
             cache.wreckHalfZ = scale.wreckHalfM[2];
 
             // Derive physically rated landing-gear sink limits from airframe class / load factor.
+            // Carrier-capable naval aircraft are structurally stressed to MIL-A-8863B Table I
+            // (24.0 ft/s = 7.32 m/s design limit sink speed; ~11.2 m/s ultimate collapse) so normal
+            // 5.0-6.5 m/s arrested traps NEVER falsely burst tires or collapse struts!
+            std::string acLower = e->info.aircraft;
+            for (char& ch : acLower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            const bool isCarrierNaval =
+                (acLower.find("fa18") != std::string::npos || acLower.find("f18") != std::string::npos ||
+                 acLower.find("ea18") != std::string::npos || acLower.find("f14") != std::string::npos ||
+                 acLower.find("su33") != std::string::npos || acLower.find("j15") != std::string::npos ||
+                 acLower.find("f35c") != std::string::npos || acLower.find("rafalem") != std::string::npos ||
+                 acLower.find("e2d") != std::string::npos || acLower.find("c2a") != std::string::npos ||
+                 acLower.find("s3b") != std::string::npos);
             const double nLimitPos = (frame && frame->nLimit[1] > 1.0) ? frame->nLimit[1] : 6.0;
-            if (massKg > 30000.0) {
+            if (isCarrierNaval) {
+                cache.gearDesignSinkMs = 7.32;
+                cache.gearCollapseSinkMs = 11.2;
+            } else if (massKg > 30000.0) {
                 cache.gearDesignSinkMs = 3.8;
                 cache.gearCollapseSinkMs = 8.8;
             } else if (nLimitPos >= 6.0 || massKg >= 3500.0) {
@@ -948,7 +969,7 @@ void World::stepGroundContacts(double dt) {
                         sp.tangentSpeedMs = vGround;
                         sp.sizeScale = cache.sizeScale;
                         sp.wetSurface = (wetnessW > 0.25);
-                        sp.spawnMetalFlakes = w.strutCollapsed && (rimPowerW > 120000.0);
+                        sp.spawnMetalFlakes = false; // Finite solid debris spawns strictly on discrete tire/strut failure
                         debrisField_.spawnScrapeSparks(sp, debrisRng_);
                     }
                 }
@@ -1293,7 +1314,7 @@ void World::stepGroundContacts(double dt) {
                     sp.tangentSpeedMs = pc.vTangentMs;
                     sp.sizeScale = cache.sizeScale;
                     sp.wetSurface = pc.wet;
-                    sp.spawnMetalFlakes = (emitPowerW > 140000.0);
+                    sp.spawnMetalFlakes = false; // Finite conserved debris spawns strictly on discrete rupture/shear
                     debrisField_.spawnScrapeSparks(sp, debrisRng_);
                 }
 
@@ -1372,6 +1393,64 @@ void World::stepGroundContacts(double dt) {
             if (impulseApplied) {
                 pool_->refreshState(s);
                 afterStates_[s] = pool_->states()[s];
+            }
+        }
+
+        // 4. Physical steel-on-non-skid arresting tailhook deck-drag sparks (strictly at the live J-hook shoe)
+        if (e->carrierDeckEffect && carriers_ && !after.crashed) {
+            const auto& tel = e->carrierDeckEffect->telemetry();
+            if (tel.carrierId != effects::kNoCarrier && tel.hookDeployed01 > 0.05 &&
+                tel.relativeDeckSpeedMs > 6.0 &&
+                (tel.arrestPhase == effects::ArrestPhase::Deployed || tel.arrestPhase == effects::ArrestPhase::Engaged ||
+                 tel.arrestPhase == effects::ArrestPhase::Bolter)) {
+                effects::CarrierState cs{};
+                if (carriers_->carrierState(tel.carrierId, cs) &&
+                    cs.geometry.isPointOnDeck(tel.hookTipShipLocal[0], tel.hookTipShipLocal[1])) {
+                    const double hookAboveDeckM = -cs.geometry.deckHeightMslM - tel.hookTipShipLocal[2];
+                    if (hookAboveDeckM <= 0.10 && hookAboveDeckM >= -0.35 &&
+                        (after.simTime - cache.lastHookSparkTimeS >= 0.045 || cache.lastHookSparkTimeS < 0.0)) {
+                        cache.lastHookSparkTimeS = after.simTime;
+                        const double* R = cs.rotationShipToEcef;
+                        const double hx = tel.hookTipShipLocal[0];
+                        const double hy = tel.hookTipShipLocal[1];
+                        const double hz = -cs.geometry.deckHeightMslM - 0.02;
+                        const ms::damage::V3 hookEcef{
+                            cs.positionEcef[0] + R[0] * hx + R[1] * hy + R[2] * hz,
+                            cs.positionEcef[1] + R[3] * hx + R[4] * hy + R[5] * hz,
+                            cs.positionEcef[2] + R[6] * hx + R[7] * hy + R[8] * hz};
+                        // Ship -Z in ECEF is deck outward normal (+up)
+                        const ms::damage::V3 deckUp{-R[2], -R[5], -R[8]};
+                        const ms::damage::V3 vEcef = rotate(
+                            after, ms::damage::V3{after.velocityBodyMs[0], after.velocityBodyMs[1], after.velocityBodyMs[2]});
+                        const double hookPowerW = std::clamp(2200.0 * tel.relativeDeckSpeedMs, 15000.0, 260000.0);
+
+                        ipc::CombatVfxEventWireV1 spEv{};
+                        spEv.positionEcef[0] = hookEcef.x; spEv.positionEcef[1] = hookEcef.y; spEv.positionEcef[2] = hookEcef.z;
+                        spEv.velocityEcef[0] = vEcef.x;    spEv.velocityEcef[1] = vEcef.y;    spEv.velocityEcef[2] = vEcef.z;
+                        spEv.dirEcef[0] = static_cast<float>(deckUp.x);
+                        spEv.dirEcef[1] = static_cast<float>(deckUp.y);
+                        spEv.dirEcef[2] = static_cast<float>(deckUp.z);
+                        spEv.magnitude = static_cast<float>(hookPowerW);
+                        spEv.param = static_cast<float>(tel.relativeDeckSpeedMs);
+                        spEv.sourceVehicleId = e->info.id;
+                        spEv.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::AirframeScrapeSparks);
+                        spEv.flags = (envWetness > 0.25) ? ipc::kScrapeFlagWetQuench : 0u;
+                        pushCombatVfxEvent(spEv);
+                        ++gc.scrapeSparkEvents;
+
+                        ScrapeSparkSpawn sp;
+                        sp.ownerVehicleId = e->info.id;
+                        std::copy_n(spEv.positionEcef, 3, sp.positionEcef);
+                        std::copy_n(spEv.velocityEcef, 3, sp.velocityEcef);
+                        sp.normalEcef[0] = deckUp.x; sp.normalEcef[1] = deckUp.y; sp.normalEcef[2] = deckUp.z;
+                        sp.frictionPowerW = hookPowerW;
+                        sp.tangentSpeedMs = tel.relativeDeckSpeedMs;
+                        sp.sizeScale = 0.45;
+                        sp.wetSurface = (envWetness > 0.25);
+                        sp.spawnMetalFlakes = false;
+                        debrisField_.spawnScrapeSparks(sp, debrisRng_);
+                    }
+                }
             }
         }
     }

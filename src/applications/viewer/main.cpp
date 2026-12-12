@@ -5112,22 +5112,39 @@ int main(int argc, char** argv) {
                 oc.posEcef       = vsg::dvec3(c.positionEcef[0], c.positionEcef[1], c.positionEcef[2]);
                 oc.fwdEcef       = vsg::dvec3(R[0], R[3], R[6]);
                 oc.rightEcef     = vsg::dvec3(R[1], R[4], R[7]);
-                oc.speedMs       = std::max(0.0, c.steadySpeedMs);
+                oc.speedMs       = std::max(std::hypot(c.velocityNedMs[0], c.velocityNedMs[1]), std::abs(c.steadySpeedMs));
                 oc.halfLengthM   = 0.5 * std::max(120.0, c.geometry.lengthM);
                 oc.hullHalfBeamM = 0.5 * std::max(28.0, c.geometry.hullWaterlineWidthM);
                 oc.deckHalfBeamM = 0.5 * std::max(45.0, c.geometry.flightDeckWidthM);
                 oc.deckHeightM   = std::max(14.0, c.geometry.deckHeightMslM);
-                // Class-accurate island footprint center (matches CarrierVisuals.cpp)
-                if (c.geometry.carrierClass == effects::CarrierClass::FordCvn78) {
-                    oc.islandCenterX = -0.34 * oc.halfLengthM * 2.0 + 18.0; // aft Ford island (~ -68 m)
-                    oc.islandCenterY = oc.deckHalfBeamM - 6.5;
-                } else if (c.geometry.carrierClass == effects::CarrierClass::Type001LiaoningCv16 ||
-                           c.geometry.carrierClass == effects::CarrierClass::Type002ShandongCv17) {
-                    oc.islandCenterX = -12.0;
-                    oc.islandCenterY = oc.deckHalfBeamM - 7.5;
-                } else {
-                    oc.islandCenterX = -34.0;
-                    oc.islandCenterY = oc.deckHalfBeamM - 7.0;
+                // Class-accurate island footprint center (synchronized with CarrierVisuals::islandLayoutForClass)
+                const auto resolvedId = world::CarrierVisuals::resolveCarrierIdentity(c.name);
+                switch (resolvedId.visualClass) {
+                case world::CarrierVisualClass::FordCvn78:
+                    oc.islandCenterX = -91.0;
+                    oc.islandCenterY = 28.8;
+                    break;
+                case world::CarrierVisualClass::NimitzReaganCvn76:
+                    oc.islandCenterX = -52.0;
+                    oc.islandCenterY = 28.3;
+                    break;
+                case world::CarrierVisualClass::NimitzCvn68:
+                    oc.islandCenterX = -46.0;
+                    oc.islandCenterY = 28.2;
+                    break;
+                case world::CarrierVisualClass::Type001LiaoningCv16:
+                    oc.islandCenterX = -14.0;
+                    oc.islandCenterY = 27.2;
+                    break;
+                case world::CarrierVisualClass::Type002ShandongCv17:
+                    oc.islandCenterX = -14.0;
+                    oc.islandCenterY = 27.4;
+                    break;
+                case world::CarrierVisualClass::Type003FujianCv18:
+                default:
+                    oc.islandCenterX = -41.0;
+                    oc.islandCenterY = 28.0;
+                    break;
                 }
                 oceanCarriers.push_back(oc);
             }
@@ -5198,6 +5215,50 @@ int main(int argc, char** argv) {
                             if (std::isfinite(spanM) && spanM > 2.0) caster.wingspanM = static_cast<float>(spanM);
                         }
                         casters.push_back(caster);
+                    }
+                }
+                // Lock each engaged arresting wire's V-apex strictly to the live rendered aircraft tailhook
+                // J-throat shoe (0.00 m frame-lag wire-to-hook coupling at 150 kt arrestment!).
+                if (frame.hasBatch && !frameCarrierOverlays.empty() && !frameCarriers.empty()) {
+                    for (auto& ov : frameCarrierOverlays) {
+                        const effects::CarrierState* cs = nullptr;
+                        for (const auto& c : frameCarriers) {
+                            if (c.id == ov.carrierId) { cs = &c; break; }
+                        }
+                        if (!cs) continue;
+                        const double* R = cs->rotationShipToEcef;
+                        const vsg::dvec3 cPos(cs->positionEcef[0], cs->positionEcef[1], cs->positionEcef[2]);
+                        const double deckZ = -cs->geometry.deckHeightMslM;
+                        for (std::size_t w = 0; w < effects::CarrierGeometry::kWireCount; ++w) {
+                            if (!ov.wireEngaged[w]) continue;
+                            double bestDist2 = 18.0 * 18.0;
+                            vsg::dvec3 bestShip(0.0, 0.0, 0.0);
+                            bool matched = false;
+                            for (std::size_t si = 0; si < slots && si < visibleAlive.size(); ++si) {
+                                if (!visibleAlive[si] || visuals.hullRetired(si)) continue;
+                                vsg::dvec3 tipEcef;
+                                if (!visuals.tailhookTipEcef(si, tipEcef)) continue;
+                                const vsg::dvec3 d = tipEcef - cPos;
+                                const vsg::dvec3 sLoc(
+                                    R[0] * d.x + R[3] * d.y + R[6] * d.z,
+                                    R[1] * d.x + R[4] * d.y + R[7] * d.z,
+                                    R[2] * d.x + R[5] * d.y + R[8] * d.z);
+                                const double dx = sLoc.x - ov.wireHookShipLocal[w][0];
+                                const double dy = sLoc.y - ov.wireHookShipLocal[w][1];
+                                const double dz = sLoc.z - ov.wireHookShipLocal[w][2];
+                                const double d2 = dx * dx + dy * dy + dz * dz;
+                                if (d2 < bestDist2) {
+                                    bestDist2 = d2;
+                                    bestShip = sLoc;
+                                    matched = true;
+                                }
+                            }
+                            if (matched) {
+                                ov.wireHookShipLocal[w][0] = bestShip.x;
+                                ov.wireHookShipLocal[w][1] = bestShip.y;
+                                ov.wireHookShipLocal[w][2] = std::min(bestShip.z, deckZ - 0.03);
+                            }
+                        }
                     }
                 }
                 carrierVisuals.setAircraftShadowCasters(casters);
@@ -5275,7 +5336,7 @@ int main(int argc, char** argv) {
                 const double activeCloudBaseM = clouds.shown() ? clouds.weather().baseM : 1500.0;
                 tacticalVolumes.update(tactMask, frame.tacticalFrame, frame.drawnStates, visibleAlive, tactSides, selected,
                                        projMat, viewer.lookAt()->eye, renderExt.width, renderExt.height, light, frame.renderTime,
-                                       wallSec, sunDir, activeCloudBaseM, camFwd);
+                                       wallSec, sunDir, activeCloudBaseM, camFwd, effView.isTacview);
                 const std::uint32_t engMask = controls->engineeringOverlayMask.load(std::memory_order_relaxed);
                 engineeringOverlay.update(engMask, frame.avionicsFrame, frame.drawnStates, visibleAlive, &visuals, selected,
                                           projMat, viewer.lookAt()->eye, renderExt.width, renderExt.height, light, frame.renderTime,

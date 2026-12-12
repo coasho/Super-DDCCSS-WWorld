@@ -1797,13 +1797,14 @@ void DebrisField::spawnScrapeSparks(const ScrapeSparkSpawn& in, Rng& rng) {
     for (int i = 0; i < nSparks; ++i) {
         auto& sp = allocate(ipc::DebrisArchetypeV1::SparkEmber);
         sp.ownerVehicleId = in.ownerVehicleId;
-        const double jitterSide = (rng.uniform() - 0.5) * 0.45 * sScale;
-        store(sp.positionEcef, pos + sideDir * jitterSide + normal * (0.08 + 0.12 * rng.uniform()));
-        // Sparks trail aft along the scraped surface with upward bounce and lateral fanout.
-        const double ret = 0.20 + 0.45 * rng.uniform();
-        const double upKick = 1.5 + (0.06 + 0.10 * rng.uniform()) * std::clamp(speed, 8.0, 180.0);
-        const double sideKick = (rng.uniform() - 0.5) * (4.0 + 0.12 * std::clamp(speed, 8.0, 180.0));
-        store(sp.velocityEcef, vel * ret + normal * upKick + sideDir * sideKick);
+        const double jitterSide = (rng.uniform() - 0.5) * 0.24 * sScale;
+        const double trailBack = (0.04 + 0.24 * rng.uniform()) * sScale;
+        store(sp.positionEcef, pos - fwd * trailBack + sideDir * jitterSide + normal * (0.04 + 0.08 * rng.uniform()));
+        // Sparks trail strictly aft along the scraped surface with upward bounce and narrow lateral fanout (zero forward overshoot).
+        const double ret = 0.14 + 0.36 * rng.uniform();
+        const double upKick = 1.2 + (0.05 + 0.09 * rng.uniform()) * std::clamp(speed, 8.0, 180.0);
+        const double sideKick = (rng.uniform() - 0.5) * (2.6 + 0.09 * std::clamp(speed, 8.0, 180.0));
+        store(sp.velocityEcef, tang * ret + normal * upKick + sideDir * sideKick);
         randomUnitQuat(rng, sp.quatBodyToEcef);
         sp.massKg = 0.025;
         sp.areaM2 = 0.006;

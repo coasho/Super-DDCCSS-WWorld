@@ -324,16 +324,9 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
                            : ((fsimAbsN.x >= fsimAbsN.z) ? v_fsimModelPos.zy : v_fsimModelPos.xy);
             float brush = fsimNoise2(vec2(mUv.x * 24.0, mUv.y * 86.0)) * 0.65 +
                           fsimNoise2(vec2(mUv.x * 6.5,  mUv.y * 19.0)) * 0.35;
-            baseColor.rgb *= mix(1.0, 0.88 + 0.24 * brush, fsimMetalFade);
-            perceptualRoughness = clamp(perceptualRoughness + (brush - 0.5) * 0.14 * fsimMetalFade, 0.14, 0.56);
-            if (fsimIsWarmNozzle)
-            {
-                // Subtle axial feather seams on convergent-divergent afterburner nozzles
-                float feather = abs(fract((mUv.y + mUv.x * 0.12) * 8.5) - 0.5);
-                float fSeam = (1.0 - smoothstep(0.0, max(0.06, fsimFoot3D * 4.5), feather)) * fsimMetalFade;
-                ambientOcclusion *= (1.0 - 0.30 * fSeam);
-                baseColor.rgb *= (1.0 - 0.18 * fSeam);
-            }
+            baseColor.rgb *= mix(1.0, 0.90 + 0.20 * brush, fsimMetalFade);
+            perceptualRoughness = clamp(perceptualRoughness + (brush - 0.5) * 0.12 * fsimMetalFade,
+                                        fsimIsWarmNozzle ? 0.24 : 0.18, 0.58);
         }
     }
     else if (!fsimIsDarkCavity && fsimFoot3D < 0.55)
@@ -540,6 +533,15 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
             vec3 fsimHemiDiff = mix(fsimGroundCol * 0.48, fsimSkyCol * 0.46, 0.5 + 0.5 * fsimNUp);
             color.rgb += (diffuseColor * fsimHemiDiff * (0.24 * ambientOcclusion * fsimBellyOccl))
                        + (fsimFresnel * fsimEnvRad * (fsimSpecWeight * fsimSpecAO));
+
+            // Gentle luminance-preserving highlight shoulder above 0.78 keeps 3-D cylindrical shading crisp
+            // on bright sunlit white missile airframes (Meteor / AIM-120 / PL-15) instead of clipping flat white.
+            float fsimLum = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
+            if (fsimLum > 0.78)
+            {
+                float fsimComp = 0.78 + 0.22 * (1.0 - exp(-(fsimLum - 0.78) / 0.32));
+                color.rgb *= (fsimComp / max(fsimLum, 1e-4));
+            }
         }
     })";
 
@@ -728,9 +730,9 @@ void tacviewColorsForForce(TacviewForce force,
         outRimColor  = vsg::vec4(1.68f, 0.34f, 0.18f, 1.12f);
         break;
     case TacviewForce::Weapon:
-        // High-visibility Solar Amber-Gold body (linear RGB) + incandescent gold Fresnel rim
-        outBaseColor = vsg::vec4(0.95f, 0.44f, 0.018f, 0.32f);
-        outRimColor  = vsg::vec4(1.92f, 1.32f, 0.28f, 1.24f);
+        // Ultra-high-visibility Incandescent Solar-Gold body + blazing white-gold rim so missiles dominate immediately
+        outBaseColor = vsg::vec4(1.00f, 0.72f, 0.08f, 0.34f);
+        outRimColor  = vsg::vec4(2.25f, 1.85f, 0.65f, 1.35f);
         break;
     case TacviewForce::Neutral:
     default:

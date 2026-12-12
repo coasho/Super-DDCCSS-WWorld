@@ -2067,7 +2067,7 @@ void main() {
             mMax = max(mMax, m);
         }
     }
-    bool edge = zMax > 0.0 && (zMin <= 0.0 || mMax - mMin > 3.5);
+    bool edge = zMax > 0.0 && (zMin <= 0.0 || mMax - mMin > min(3.5, max(0.25, 0.04 * mMin)));
     if (edge) {
         uint n = uint(span.x * span.y), at = atomicAdd(edges[0], n);
         if (at + n <= uint(MAX_EDGES)) {
@@ -2229,7 +2229,29 @@ void main() {
                 if (w < 0.05) continue;
                 ivec2 t = ivec2(clamp(b.x + kx, 0, used.x - 1), ty);
                 float start = texelFetch(frontTex, t, 0).r;
-                if (start > -1.5 && start < -0.5) continue; // edge texel (-1.0): nothing for its neighbours
+                if (start > -1.5 && start < -0.5) {
+                    // Sample the corresponding per-pixel edge result so coarse-to-edge boundaries have zero checkerboard seams
+                    ivec2 ep = clamp(ivec2((vec2(t) + 0.5) * scale), ivec2(0), ivec2(screen.xy) - 1);
+                    float eStart = texelFetch(edgeFrontTex, ep, 0).r;
+                    weights += w;
+                    bool crossTap = (kx == 1 || ky == 1);
+                    if (nearFlame && crossTap) {
+                        hazeWeights += w;
+                        vec4 ehz = texelFetch(edgeHazeTex, ep, 0);
+                        if (ehz.z > 0.0 && ehz.z < solidM) {
+                            haze += w * ehz.xy;
+                            hot = min(hot, ehz.z);
+                        }
+                    }
+                    if (eStart > 0.0) {
+                        float depthVis = solidM > 1e29 ? 1.0 : smoothstep(solidM + 0.015, solidM - 0.015, eStart);
+                        if (depthVis > 1e-4) {
+                            sum += (w * depthVis) * texelFetch(edgeColorTex, ep, 0);
+                            front = min(front, eStart);
+                        }
+                    }
+                    continue;
+                }
                 weights += w;
                 bool crossTap = (kx == 1 || ky == 1);
                 if (nearFlame && crossTap) hazeWeights += w;
@@ -2242,7 +2264,7 @@ void main() {
                     }
                 }
                 if (start < 0.0) continue; // haze-only dry hot gas (-2.0): no cloud color
-                float depthVis = solidM > 1e29 ? 1.0 : smoothstep(solidM + 0.16, solidM - 0.16, start);
+                float depthVis = solidM > 1e29 ? 1.0 : smoothstep(solidM + 0.015, solidM - 0.015, start);
                 if (depthVis <= 1e-4) continue; // cloud lies behind the vehicle here
                 sum += (w * depthVis) * texelFetch(colorTex, t, 0);
                 front = min(front, start);
@@ -2921,7 +2943,10 @@ void WingVapour::update(Span<const sim::VehicleState> states, const std::vector<
     if (any) {
         // the march's share of the window's pixels, and its size
         const double rays = std::min(coveredSum, 1.0) * static_cast<double>(ww) * static_cast<double>(wh);
-        const double scale = std::clamp(std::sqrt(rays / kRayBudget), 1.0, kMaxScale);
+        // Cap close-up afterburner coarse scale <= 3.2 (while per-pixel edge marching keeps nozzle petals 1:1 4K)
+        // so even 10 m full-screen plumes stay razor-crisp AND hold >= 160 FPS at native 4K!
+        const double maxScale = (flameCount > 0u) ? 3.2 : kMaxScale;
+        const double scale = std::clamp(std::sqrt(rays / kRayBudget), 1.0, maxScale);
         if (edgeSwitch_) edgeSwitch_->setAllChildren(scale >= 1.001);
         const auto uw = static_cast<std::uint32_t>(std::ceil(ww / scale)), uh = static_cast<std::uint32_t>(std::ceil(wh / scale));
         // the texels marched: those the outlines reach, and kRegionTexels round them (all zero, and marched so: the

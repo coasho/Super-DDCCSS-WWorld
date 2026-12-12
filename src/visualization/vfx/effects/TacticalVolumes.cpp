@@ -2112,7 +2112,8 @@ void TacticalVolumes::update(std::uint32_t overlayMask,
                              double wallTime,
                              const vsg::dvec3& sunDirEcef,
                              double cloudBaseM,
-                             const vsg::dvec3& camFwdEcef) {
+                             const vsg::dvec3& camFwdEcef,
+                             bool tacviewMode) {
     lastVertexCount_ = 0u;
     bool hasRefuelHardware = frame && !frame->refuels.empty();
     if (!hasRefuelHardware && frame) {
@@ -2197,7 +2198,8 @@ void TacticalVolumes::update(std::uint32_t overlayMask,
                                 static_cast<float>(std::clamp(cloudBaseM, 400.0, 8000.0))));
     frameUbo_->set(2, vsg::vec4(static_cast<float>(eyeUp.x), static_cast<float>(eyeUp.y), static_cast<float>(eyeUp.z),
                                 static_cast<float>(camAltM)));
-    frameUbo_->set(3, vsg::vec4(static_cast<float>(keyLight.x), static_cast<float>(keyLight.y), static_cast<float>(keyLight.z), 0.0f));
+    frameUbo_->set(3, vsg::vec4(static_cast<float>(keyLight.x), static_cast<float>(keyLight.y), static_cast<float>(keyLight.z),
+                                tacviewMode ? 1.0f : 0.0f));
     frameUbo_->dirty();
     // Hash active vertex slice (2 vec4 per vertex = 32 B) to skip full 4 MB staging PCIe upload when unchanged.
     std::uint64_t vHash = 14695981039346656037ull;

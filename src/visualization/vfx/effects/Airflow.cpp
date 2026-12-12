@@ -421,16 +421,17 @@ void Airflow::smokeFrom(std::size_t i, const sim::VehicleState& st, const Vehicl
     Source* src = source(static_cast<int>(i), burning);
     if (!src) return;
     src->used = true;
-    // Anchor missile white smoke right at the curved downstream tail of the glowing rocket flame so the flame
-    // transitions seamlessly into cooling exhaust smoke along the same curved centerline (no nozzle-lip V-split).
-    const double aftOffset = std::max(0.25, 2.5 * rocket.exitDiameterM);
+    // Anchor missile white smoke cleanly aft of the glowing rocket flame tail so exhaust never billows
+    // forward over the missile's aft steering fins.
+    const double aftOffset = std::max(0.65, 5.5 * rocket.exitDiameterM);
     vsg::dvec3 bodyAt = exit + jetDir * aftOffset;
-    double handoffRadius = 0.5 * rocket.exitDiameterM;
+    double handoffRadius = 0.45 * rocket.exitDiameterM;
     vsg::dvec3 anchorBody(0.0, 0.0, 0.0);
     double anchorRadius = 0.0;
     if (burning && exhaust && exhaust->smokeAnchorBody(i, engine, anchorBody, anchorRadius)) {
-        bodyAt = anchorBody;
-        handoffRadius = std::max(handoffRadius, anchorRadius);
+        const double anchorAft = vsg::dot(anchorBody - exit, jetDir);
+        if (anchorAft >= aftOffset) bodyAt = anchorBody;
+        handoffRadius = std::min(std::max(handoffRadius, anchorRadius), 0.72 * rocket.exitDiameterM);
     }
     const vsg::dvec3 at = bodyToEcef(st) * bodyAt;
     vsg::dvec3 curDir = bodyAxisEcef(st, 0);

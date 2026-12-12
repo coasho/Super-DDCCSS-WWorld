@@ -2910,6 +2910,12 @@ void VehicleVisuals::setTailhookPosition(std::size_t index, double deployed01) {
     tailhookPos_[index] = std::isfinite(deployed01) ? std::clamp(deployed01, 0.0, 1.0) : 0.0;
 }
 
+bool VehicleVisuals::tailhookTipEcef(std::size_t index, vsg::dvec3& outEcef) const noexcept {
+    if (index >= poses_.size() || !poses_[index].tailhookTipValid) return false;
+    outEcef = poses_[index].tailhookTipEcef;
+    return true;
+}
+
 void VehicleVisuals::setRefuelBoomActive(std::size_t index, bool active) {
     if (index >= refuelBoomActive_.size()) return;
     refuelBoomActive_[index] = active ? 1u : 0u;
@@ -3394,6 +3400,14 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                     const auto at = bayOpen_[i].find(tjnt.bay);
                     tjnt.opening = at == bayOpen_[i].end() ? 0.0 : at->second;
                 } else if (tjnt.kind == Joint::Tailhook) {
+                    const auto& gone = sectionsGone_[i];
+                    const bool tailGone = states[i].crashed ||
+                                          (i < hullRetired_.size() && hullRetired_[i] != 0) ||
+                                          std::find(gone.begin(), gone.end(), "tail") != gone.end();
+                    if (tailGone) {
+                        pose.tacviewTransforms[tj]->matrix = vsg::scale(0.0, 0.0, 0.0);
+                        continue;
+                    }
                     tjnt.opening = i < tailhookPos_.size() ? tailhookPos_[i] : 0.0;
                 } else if (tjnt.kind == Joint::StowedBoom) {
                     tjnt.shown = !(i < refuelBoomActive_.size() && refuelBoomActive_[i] != 0u);
@@ -3484,6 +3498,16 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                     const auto at = bayOpen_[i].find(joint.bay);
                     joint.opening = at == bayOpen_[i].end() ? 0.0 : at->second;
                 } else if (joint.kind == Joint::Tailhook) {
+                    const auto& gone = sectionsGone_[i];
+                    const bool tailGone = states[i].crashed ||
+                                          (i < hullRetired_.size() && hullRetired_[i] != 0) ||
+                                          std::find(gone.begin(), gone.end(), "tail") != gone.end();
+                    if (tailGone) {
+                        pose.transforms[j]->matrix = vsg::scale(0.0, 0.0, 0.0);
+                        pose.tailhookTipValid = false;
+                        liveInModel[j] = joint.inModel;
+                        continue;
+                    }
                     joint.opening = i < tailhookPos_.size() ? tailhookPos_[i] : 0.0;
                 } else if (joint.kind == Joint::StowedBoom) {
                     joint.shown = !(i < refuelBoomActive_.size() && refuelBoomActive_[i] != 0u);
@@ -3503,7 +3527,54 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                 vsg::dmat4 jm;
                 double wheelSpinRad = 0.0;
                 const bool useGpuTireSpin = (joint.kind == Joint::Wheel && j < pose.wheelUbos.size() && pose.wheelUbos[j]);
-                if (joint.kind == Joint::Oleo && joint.wheel >= 0 &&
+                if (joint.kind == Joint::Tailhook) {
+                    const vsg::dmat4 parentLivePre = (joint.parentJoint >= 0 && static_cast<std::size_t>(joint.parentJoint) < j)
+                                                         ? (liveInModel[static_cast<std::size_t>(joint.parentJoint)] * joint.preJoint)
+                                                         : joint.preJoint;
+                    const double cmdAng = joint.gearRad * std::clamp(joint.opening, 0.0, 1.0);
+                    double clampedAng = cmdAng;
+                    const TailhookGeomSpec hookSpec = slotModel ? resolveTailhookGeomSpec(slotModel->aircraftStem) : TailhookGeomSpec{};
+                    const double hookL = (hookSpec.lengthM > 0.2) ? hookSpec.lengthM : 2.50;
+                    // Analytical deck/runway anti-penetration clamp so the forged J-hook shoe rides flush
+                    // ON TOP of the flight deck or runway (0.00 m through-deck clipping!)
+                    if (std::abs(cmdAng) > 1e-4 && ellipsoid_ && (carrierDeckQuery_ || groundQuery_)) {
+                        const vsg::dmat4 hingeToEcef = m * parentLivePre * joint.rest;
+                        auto evalShoeBottomClearance = [&](double angRad, double& outTipAlt, double& outSurfH) -> bool {
+                            const vsg::dmat4 rot = vsg::rotate(angRad, vsg::dvec3(1.0, 0.0, 0.0));
+                            // Shoe bottom tip sits at local (0, hookL, 0.165) in buildArticulatedTailhookNode frame
+                            const vsg::dvec3 shoeEcef = hingeToEcef * (rot * vsg::dvec3(0.0, hookL, 0.165));
+                            const vsg::dvec3 lla = ellipsoid_->convertECEFToLatLongAltitude(shoeEcef);
+                            const double latR = vsg::radians(lla.x);
+                            const double lonR = vsg::radians(lla.y);
+                            std::optional<double> sh;
+                            if (carrierDeckQuery_) sh = carrierDeckQuery_(latR, lonR);
+                            if (!sh && groundQuery_) sh = groundQuery_(latR, lonR);
+                            if (!sh) return false;
+                            outTipAlt = lla.z;
+                            outSurfH = *sh;
+                            return true;
+                        };
+                        double tipAlt = 0.0, surfH = 0.0;
+                        if (evalShoeBottomClearance(cmdAng, tipAlt, surfH) && tipAlt < surfH + 0.025) {
+                            double lo = 0.0, hi = cmdAng;
+                            for (int iter = 0; iter < 8; ++iter) {
+                                const double mid = 0.5 * (lo + hi);
+                                double mAlt = 0.0, mSurf = 0.0;
+                                if (evalShoeBottomClearance(mid, mAlt, mSurf) && mAlt < mSurf + 0.025) {
+                                    hi = mid;
+                                } else {
+                                    lo = mid;
+                                }
+                            }
+                            clampedAng = lo;
+                        }
+                    }
+                    jm = joint.rest * vsg::rotate(clampedAng, vsg::dvec3(1.0, 0.0, 0.0));
+                    const vsg::dmat4 hookToEcef = m * parentLivePre * jm;
+                    // J-hook throat catch point sits at local (0, hookL, 0.08)
+                    pose.tailhookTipEcef = hookToEcef * vsg::dvec3(0.0, hookL, 0.08);
+                    pose.tailhookTipValid = (joint.opening > 0.01);
+                } else if (joint.kind == Joint::Oleo && joint.wheel >= 0 &&
                     joint.wheel < states[i].wheelCount && joint.wheel < sim::VehicleState::kMaxWheels &&
                     !states[i].crashed && std::isfinite(states[i].gearPosition) && states[i].gearPosition >= 0.05) {
                     jm = joint.rest * vsg::translate(joint.gain * legOleoLiftM[static_cast<std::size_t>(joint.wheel)], 0.0, 0.0);
@@ -3568,9 +3639,16 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                     double gOffsetM = 100.0;
                     if (gearNearGround && joint.wheel >= 0 && joint.wheel < sim::VehicleState::kMaxWheels) {
                         const std::size_t wi = static_cast<std::size_t>(joint.wheel);
-                        if (groundQuery_ && ellipsoid_) {
+                        if ((carrierDeckQuery_ || groundQuery_) && ellipsoid_) {
                             const vsg::dvec3 lla = ellipsoid_->convertECEFToLatLongAltitude(axleEcef);
-                            if (const auto gh = groundQuery_(vsg::radians(lla.x), vsg::radians(lla.y))) {
+                            const double latR = vsg::radians(lla.x);
+                            const double lonR = vsg::radians(lla.y);
+                            // Query moving carrier flight deck FIRST so carrier tire contact-patch flattening
+                            // works identically to land runways!
+                            std::optional<double> gh;
+                            if (carrierDeckQuery_) gh = carrierDeckQuery_(latR, lonR);
+                            if (!gh && groundQuery_) gh = groundQuery_(latR, lonR);
+                            if (gh) {
                                 const double liveAxleAgl = lla.z - *gh;
                                 if (liveAxleAgl < R) {
                                     deflM = std::clamp(R - liveAxleAgl, 0.0, maxDefl);
@@ -3701,9 +3779,8 @@ double VehicleVisuals::computeTacviewScale(double distanceM,
     const double safeR = std::max(std::isfinite(refRadiusM) ? refRadiusM : 7.5, 1.35);
 
     // DPI-consistent visual span: 68 px on 1080p (~136 px on 4K) for fighters,
-    // 84 px for heavy AWACS/tankers (refRadiusM > 14 m), 44 px for missiles, with gentle
-    // perspective range cue and high BVR scale cap so silhouettes stay bold & unmistakable at 60-150 km.
-    double baseTargetPx = isMissile ? 44.0 : (safeR > 14.0 ? 84.0 : 68.0);
+    // 84 px for heavy AWACS/tankers (refRadiusM > 14 m), 58 px for missiles so active weapons pop cleanly!
+    double baseTargetPx = isMissile ? 58.0 : (safeR > 14.0 ? 84.0 : 68.0);
     const double rangeFrac = std::clamp((distanceM - 2000.0) / 80000.0, 0.0, 1.0);
     const double depthCue = 1.08 - 0.16 * rangeFrac;
     const double dpiScale = std::clamp(safeH / 1080.0, 0.75, 2.5);
@@ -3738,6 +3815,8 @@ TacviewForce VehicleVisuals::classifyTacviewForce(const std::string& faction,
         comb.find("pl12") != std::string::npos || comb.find("r77") != std::string::npos ||
         comb.find("r73") != std::string::npos || comb.find("r27") != std::string::npos ||
         comb.find("agm") != std::string::npos || comb.find("gbu") != std::string::npos ||
+        comb.find("meteor") != std::string::npos || comb.find("mica") != std::string::npos ||
+        comb.find("r37") != std::string::npos || comb.find("aim174") != std::string::npos ||
         comb.find("mk8") != std::string::npos || comb.find("missile") != std::string::npos) {
         return TacviewForce::Weapon;
     }

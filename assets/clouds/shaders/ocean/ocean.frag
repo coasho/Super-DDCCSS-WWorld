@@ -239,6 +239,7 @@ void main() {
   // marshes.)
   // the local frame: up the ellipsoid's normal; the waves' plane's axes laid on it
   vec3 up = normalize(ecef * P_oceanRadii.xyz * P_oceanRadii.xyz);
+  float geomFade = geometry ? (1.0 - smoothstep(0.65 * OCEAN_REACH, 0.96 * OCEAN_REACH, length(vSurface))) : 0.0;
   // (the waves near the eye: their own surface, half a metre down - a vehicle's hull under the water stays under it)
   vec3 tested;
   if (shoreKnown) {
@@ -246,7 +247,10 @@ void main() {
     // a levee - not the terrain's mesh stepping between its land and its sea floor)
     tested = (geometry ? q : p) + up * 1.5;
   } else if (geometry) {
-    tested = q - up * mix(0.5, P_oceanRadii.w, smoothstep(0.5 * OCEAN_REACH, OCEAN_REACH, t));
+    // Near the camera (t <= 0.5*OCEAN_REACH), write exact 3-D displaced wave depth q so real FFT waves
+    // physically rise, fall, and lap across ship/carrier waterlines; beyond 0.5*OCEAN_REACH descend smoothly
+    // to seaFloorDepth/2 to match the far-field ellipsoid ray depth with zero seam.
+    tested = q - up * mix(0.0, max(-P_oceanRadii.w, 0.5), smoothstep(0.5 * OCEAN_REACH, OCEAN_REACH, t));
   } else {
     float cr = c + 2.0 * P_oceanRadii.w * P_oceanRadii.x;
     float discr = b * b - a * cr;
@@ -271,11 +275,13 @@ void main() {
   bool farSea = (t > 9500.0);
   for (int k = 0; k < OCEAN_CASCADES; ++k) {
     if ((k == 2 && t > 8000.0) || (k == 1 && t > 38000.0)) break;
+    float cFade = (k == 2) ? (1.0 - smoothstep(5200.0, 8000.0, t))
+                : ((k == 1) ? (1.0 - smoothstep(28000.0, 38000.0, t)) : 1.0);
     float tile = P_cascade[k].x;
     vec3 at = vec3(P_cascadePhase[k].xy + plane / tile, float(k));
     vec2 gx = planeDx / tile, gy = planeDy / tile;
     vec4 s = textureGrad(slopeMap, at, gx, gy);
-    float shallow = shallowAttenuation(k, depth);
+    float shallow = shallowAttenuation(k, depth) * cFade;
     s *= vec4(shallow, shallow, shallow * shallow, shallow * shallow);
     meanSlope += s.xy;
     // (the variance only where the pixel holds a texel or more: magnified, the bilinear filter's mean of squares less
@@ -468,28 +474,33 @@ void main() {
         carrierSunShadow = min(carrierSunShadow, vis);
       }
 
-      // Hull waterline half-beam hw(sx) matching CarrierVisuals hull loft
-      float fwdKnee = halfL * 0.57;
-      float aftKnee = -halfL * 0.69;
+      // Hull waterline half-beam hw(sx) matching CarrierVisuals::hullHalfBeamForClass exactly
+      float fwdKnee = halfL * 0.45;
+      float aftKnee = -halfL * 0.62;
       float hw = hullHB;
       if (sx > fwdKnee) {
         float u = clamp((sx - fwdKnee) / max(halfL - fwdKnee, 1.0), 0.0, 1.0);
-        hw = hullHB * (1.0 - 0.90 * u * u);
+        float entry = u * u * (1.75 - 0.75 * u);
+        hw = max(1.15, hullHB * (1.0 - 0.945 * entry));
       } else if (sx < aftKnee) {
         float u = clamp((aftKnee - sx) / max(halfL + aftKnee, 1.0), 0.0, 1.0);
-        hw = hullHB * (1.0 - 0.30 * u);
+        float run = u * u * (1.55 - 0.55 * u);
+        hw = hullHB * (1.0 - 0.38 * run);
       }
 
-      // Subtle sky ambient occlusion directly under the overhanging flight deck sponson
-      float underX = smoothstep(-halfL - 12.0, -halfL + 6.0, sx) * (1.0 - smoothstep(halfL - 8.0, halfL + 10.0, sx));
-      float underY = 1.0 - smoothstep(hullHB * 0.85, deckHB + 10.0, abs(sy));
-      carrierSkyAo = min(carrierSkyAo, mix(1.0, 0.52, underX * underY));
+      // Sky ambient occlusion directly under the overhanging flight deck sponson & tight waterline contact shadow
+      float distOutHull = abs(sy) - hw;
+      float underX = smoothstep(-halfL - 10.0, -halfL + 6.0, sx) * (1.0 - smoothstep(halfL - 6.0, halfL + 10.0, sx));
+      float underY = 1.0 - smoothstep(hullHB * 0.85, deckHB + 12.0, abs(sy));
+      float contactAo = underX * exp(-max(distOutHull, 0.0) * 0.22);
+      carrierSkyAo = min(carrierSkyAo, mix(1.0, 0.38, max(underX * underY * 0.82, contactAo * 0.92)));
 
-      // 2. Photorealistic 3-D wave-riding ship wake (advected cellular froth, Kelvin V-arms & turquoise propwash)
+      // 2. Photorealistic 3-D wave-riding ship wake + ambient sea-state waterline wave-slap meniscus
       float spd01 = smoothstep(0.5, 11.5, shipSpd);
-      if (spd01 > 0.01 && sx < halfL + 26.0 && sx > -halfL - 680.0 && abs(sy) < 340.0) {
-        // Exact algebraic wake-envelope pre-test: skips all 15 valueNoise evaluations on ~80% of bounding-box pixels!
-        float distOut = abs(sy) - hw;
+      float slap01 = smoothstep(0.05, 0.48, P_oceanGrid.w) * 0.85;
+      if ((spd01 > 0.01 || slap01 > 0.01) && sx < halfL + 26.0 && sx > -halfL - 680.0 && abs(sy) < 340.0) {
+        // Exact algebraic wake-envelope pre-test: skips all noise evaluations outside active footprint
+        float distOut = distOutHull;
         float behindBow = max(0.0, halfL * 0.92 - sx);
         float kelvinY = hw * 0.35 + behindBow * 0.3535; // tan(19.47 deg) = 0.3535
         float dKelvin = abs(abs(sy) - kelvinY);
@@ -497,12 +508,12 @@ void main() {
         float aftStern = -halfL - sx; // > 0 behind stern transom
         float spreadW = hullHB * (0.78 + 0.0028 * max(aftStern, 0.0));
         bool inBowOrHull = (sx > -halfL - 8.0 && sx < halfL + 19.0 && distOut < 28.0);
-        bool inKelvin = (behindBow > 8.0 && dKelvin < 2.6 * kWidth);
-        bool inStern = (aftStern > -14.0 && abs(sy) < 2.6 * spreadW);
+        bool inKelvin = (spd01 > 0.01 && behindBow > 8.0 && dKelvin < 2.6 * kWidth);
+        bool inStern = (spd01 > 0.01 && aftStern > -14.0 && abs(sy) < 2.6 * spreadW);
         if (inBowOrHull || inKelvin || inStern) {
-          float adv = OCEAN_TIME * max(shipSpd, 2.0);
+          float adv = OCEAN_TIME * max(shipSpd, 0.8);
           vec2 advUv = vec2(sx + adv * 0.88, sy) * 0.55;
-          // Single shared domain-warped multi-octave wake froth (6 valueNoise vs 15; identical spray/wake richness)
+          // Single shared domain-warped multi-octave wake froth
           const mat2 wRot1 = mat2(0.80, -0.60, 0.60, 0.80);
           const mat2 wRot2 = mat2(-0.36, 0.93, -0.93, -0.36);
           vec2 wWarp = vec2(
@@ -517,58 +528,71 @@ void main() {
           float fineLace = clamp(0.30 * wn1 + 0.36 * wRidged + 0.34 * wn3, 0.0, 1.0);
           float eddy = 0.62 * valueNoise(vec2(sx * 0.045 + adv * 0.05, sy * 0.085)) + 0.38 * wn1;
           float medLace = clamp(0.52 * wn1 + 0.48 * wRidged, 0.0, 1.0);
-          float outsideHull = smoothstep(-1.5, 1.0, distOut);
+          float outsideHull = smoothstep(-1.5, 0.8, distOut);
 
-          // A. Breaking bow stem wave & white curling mustache spray (prominent at 20-30 kt underway!)
+          // A. Breaking bow stem wave, hull-rub collar & ambient swell wave-slap meniscus at 0+ knots
           float bowSpray = 0.0;
           float hullRub = 0.0;
+          float slapCollar = 0.0;
           if (inBowOrHull) {
-            float bowZone = smoothstep(halfL * 0.42, halfL * 0.96, sx) * (1.0 - smoothstep(halfL + 2.5, halfL + 18.0, sx));
-            float bowBand = exp(-max(distOut, 0.0) * 0.16) * smoothstep(-3.5, 1.2, distOut + 1.8);
-            bowSpray = bowZone * bowBand * smoothstep(0.14, 0.72, 0.62 * fineLace + 0.38 * medLace) * 1.15;
+            float alongHull = smoothstep(-halfL - 3.0, -halfL + 8.0, sx) * (1.0 - smoothstep(halfL - 4.0, halfL + 3.0, sx));
+            // Subtle organic swell wave-slap whitewater meniscus hugging the steel hull even at zero speed
+            float slapBand = exp(-max(distOut, 0.0) * 0.68) * smoothstep(-1.2, 0.5, distOut);
+            float slapWave = 0.55 + 0.45 * sin(sx * 0.21 - OCEAN_TIME * 1.45 + eddy * 4.0);
+            slapCollar = alongHull * slapBand * slapWave * smoothstep(0.34, 0.82, 0.62 * fineLace + 0.38 * medLace) * slap01;
 
-            // B. Lively dynamic waterline hull-rub foam collar hugging the displacement waterline
-            float alongHull = smoothstep(-halfL - 6.0, -halfL + 12.0, sx) * (1.0 - smoothstep(halfL - 6.0, halfL + 6.0, sx));
-            hullRub = alongHull * outsideHull * exp(-max(distOut, 0.0) * 0.22)
-                    * smoothstep(0.18, 0.76, 0.65 * fineLace + 0.35 * eddy) * 0.92;
+            if (spd01 > 0.01) {
+              float bowZone = smoothstep(halfL * 0.52, halfL * 0.96, sx) * (1.0 - smoothstep(halfL + 1.5, halfL + 13.0, sx));
+              float bowBand = exp(-max(distOut, 0.0) * 0.24) * smoothstep(-2.5, 0.8, distOut + 1.4);
+              bowSpray = bowZone * bowBand * smoothstep(0.18, 0.74, 0.62 * fineLace + 0.38 * medLace) * 1.05;
+
+              hullRub = alongHull * outsideHull * exp(-max(distOut, 0.0) * 0.34)
+                      * smoothstep(0.24, 0.78, 0.65 * fineLace + 0.35 * eddy) * 0.78;
+            }
           }
 
-          // C. 19.5 deg Lord Kelvin divergent V-wake (both normal slope crests & lacy crest whitewater)
+          // C. Authentic Lord Kelvin 19.47 deg divergent V-wake:
+          //    Driven primarily by wave-slope surface normal ripples (sun/sky specular wave train) with only
+          //    delicate broken organic cusp whitewater near the bow shoulder — ZERO straight parallel white beams!
           float kelvinFoam = 0.0;
           if (inKelvin) {
-            float kEnv = exp(-pow(dKelvin / kWidth, 2.0)) * smoothstep(10.0, 55.0, behindBow) * exp(-behindBow / 540.0);
-            float kPhase = (behindBow * 0.28 - abs(sy) * 0.56) * 0.65 - OCEAN_TIME * 2.2;
-            float kCrest = sin(kPhase);
-            float kRipple = kEnv * spd01 * (0.14 * cos(kPhase));
+            float kNarrow = 4.2 + 0.032 * behindBow;
+            float kEnv = exp(-pow(dKelvin / kNarrow, 2.0)) * smoothstep(14.0, 58.0, behindBow) * exp(-behindBow / 460.0);
+            float warpPh = (eddy - 0.5) * 2.8 + (medLace - 0.5) * 1.6;
+            float kPhase = (behindBow * 0.19 - abs(sy) * 0.42) + warpPh - OCEAN_TIME * 1.8;
+            float kRipple = kEnv * spd01 * (0.115 * cos(kPhase) * (0.65 + 0.35 * medLace));
             vec2 shipFwd2 = vec2(dot(cFwd, tx), dot(cFwd, ty));
             vec2 shipRgt2 = vec2(dot(cRgt, tx), dot(cRgt, ty));
             wakeSlopeAdd += (shipRgt2 * sign(sy) * 0.85 - shipFwd2 * 0.52) * kRipple;
-            kelvinFoam = kEnv * smoothstep(0.10, 0.90, kCrest * 0.5 + 0.5)
-                       * smoothstep(0.28, 0.82, 0.58 * fineLace + 0.42 * medLace) * 0.72;
+            // Subtle organic broken foam flecks strictly on the breaking outer cusp crest near the ship
+            float cuspCrest = smoothstep(0.45, 0.96, sin(kPhase));
+            float nearShoulder = exp(-behindBow / 155.0);
+            kelvinFoam = kEnv * nearShoulder * cuspCrest
+                       * smoothstep(0.56, 0.90, fineLace * 0.72 + medLace * 0.28) * 0.28;
           }
 
           // D. Stern quad-screw turbulent whitewater & aerated subsurface turquoise bubble plume
           if (inStern) {
             float a = max(aftStern, 0.0);
-            float crossEnv = exp(-pow(sy / max(spreadW, 4.0), 2.0));
-            float sternStart = smoothstep(-14.0, 6.0, aftStern);
-            // Subsurface aerated milky turquoise-jade bubble trail (extends ~580 m astern, visible even from 3 km up!)
-            float plumeDecay = exp(-a / 360.0);
-            float plumeTex = smoothstep(0.18, 0.82, 0.55 * eddy + 0.45 * medLace);
-            carrierAeroPlume = max(carrierAeroPlume, sternStart * crossEnv * plumeDecay * (0.45 + 0.55 * plumeTex) * spd01);
+            float crossEnv = exp(-pow(sy / max(spreadW * 0.92, 4.0), 2.0));
+            float sternStart = smoothstep(-8.0, 7.0, aftStern);
+            // Subsurface aerated milky turquoise-jade microbubble plume trailing strictly astern of transom
+            float plumeDecay = exp(-a / 380.0);
+            float plumeTex = smoothstep(0.20, 0.84, 0.55 * eddy + 0.45 * medLace);
+            carrierAeroPlume = max(carrierAeroPlume, sternStart * crossEnv * plumeDecay * (0.42 + 0.58 * plumeTex) * spd01);
 
-            // Twin/quad propeller boiling froth ribbons + decaying lacy surface foam streaks
-            float propL = exp(-pow((sy + hullHB * 0.34) / (4.5 + 0.024 * a), 2.0));
-            float propR = exp(-pow((sy - hullHB * 0.34) / (4.5 + 0.024 * a), 2.0));
-            float propC = exp(-pow(sy / (6.2 + 0.034 * a), 2.0)) * 0.72;
+            // Coherent churning quad-propeller wash + organically decaying lacy foam streaks
+            float propL = exp(-pow((sy + hullHB * 0.30) / (4.2 + 0.026 * a), 2.0));
+            float propR = exp(-pow((sy - hullHB * 0.30) / (4.2 + 0.026 * a), 2.0));
+            float propC = exp(-pow(sy / (6.8 + 0.036 * a), 2.0)) * 0.85;
             float propBand = max(max(propL, propR), propC);
-            float nearSternBoil = exp(-a / 150.0) * smoothstep(0.16, 0.74, 0.60 * fineLace + 0.40 * medLace);
-            float farFoamStreaks = exp(-a / 360.0) * smoothstep(0.40, 0.84, fineLace * 0.7 + eddy * 0.3) * 0.54;
-            float sternFoam = sternStart * propBand * max(nearSternBoil * 0.96, farFoamStreaks);
+            float nearSternBoil = exp(-a / 130.0) * smoothstep(0.18, 0.76, 0.62 * fineLace + 0.38 * medLace);
+            float farFoamStreaks = exp(-a / 340.0) * smoothstep(0.44, 0.86, fineLace * 0.70 + eddy * 0.30) * 0.46;
+            float sternFoam = sternStart * propBand * max(nearSternBoil * 0.92, farFoamStreaks);
             carrierWakeFoam = max(carrierWakeFoam, sternFoam * spd01);
           }
 
-          float combinedLocalFoam = max(max(bowSpray, hullRub), kelvinFoam) * spd01;
+          float combinedLocalFoam = max(max(max(bowSpray, hullRub), kelvinFoam) * spd01, slapCollar);
           carrierWakeFoam = max(carrierWakeFoam, combinedLocalFoam);
         }
       }
@@ -586,6 +610,7 @@ void main() {
   // the light at the surface (Bruneton's atmosphere hoisted to ocean.vert for smooth 0.0001%-exact interpolation
   // across the WGS84 sea surface; dimmed by the clouds' shadow and active carrier hull/deck/island shadows)
   vec3 surface = P_camera.xyz + altitudeCorrection + p;
+  vec3 skyUnshadowed = vSkyIrrad;
   vec3 skyIrradiance = vSkyIrrad;
   vec3 sunIlluminance = vSunIrrad;
   vec3 sunUnshadowed = sunIlluminance;
@@ -610,7 +635,7 @@ void main() {
   // not (looking down from high up, the sea reflects the zenith - and only 2 % of it)
   float cover = P_ground.z;
   // Crisp clear sky reflection (keeps open-ocean reflections clean azure rather than muddy olive haze)
-  vec3 clearZenithTint = vec3(0.18, 0.42, 0.82) * max(dot(skyIrradiance, vec3(0.3, 0.6, 0.1)), 0.01) / PI;
+  vec3 clearZenithTint = vec3(0.18, 0.42, 0.82) * max(dot(skyUnshadowed, vec3(0.3, 0.6, 0.1)), 0.01) / PI;
   vec3 skyClarity = mix(sky, max(sky, clearZenithTint * 0.72), (1.0 - cover) * 0.35 * (1.0 - smoothstep(0.05, 0.45, dot(r, up))));
   vec3 overcast = (sunIlluminance * cosSun + skyIrradiance) * (0.35 / PI);
   vec3 skyCovered = mix(skyClarity, overcast, cover * cover);
@@ -622,7 +647,105 @@ void main() {
   } else {
     sky = skyCovered;
   }
-  vec3 reflected = fresnel * sky + 1.30 * reflectedSun(sunDirection, v, n, nx, ny, sigmaSq) * sunIlluminance;
+
+  // Physical wave-distorted analytical ocean reflection & specular occlusion of nearby aircraft carriers:
+  // traces the reflected wave ray r against each carrier's hull, flight-deck overhang, and island so the sea
+  // holds a real rippling silhouette reflection instead of punching blinding sky/sun glare straight through the ship!
+  float carrierSpecVis = 1.0;
+  if (nCarriers > 0 && t < 8500.0 && fresnel >= 0.025) {
+    float reflCov = 0.0;
+    vec3 reflCol = vec3(0.0);
+    vec3 ambientShipRad = skyUnshadowed / PI;
+    vec3 directShipRad  = sunUnshadowed / PI;
+    for (int ci = 0; ci < 4; ++ci) {
+      if (ci >= nCarriers) break;
+      vec3 rel = q - P_carrierPos[ci].xyz;
+      if (dot(rel, rel) > 550.0 * 550.0) continue;
+      vec3 cFwd = P_carrierFwd[ci].xyz;
+      vec3 cRgt = P_carrierRight[ci].xyz;
+      float halfL  = max(P_carrierFwd[ci].w, 80.0);
+      float hullHB = max(P_carrierRight[ci].w, 12.0);
+      float deckHB = max(P_carrierDims[ci].x, hullHB + 8.0);
+      // Fast directional rejection: skip all 3 AABB tests when reflected ray points away from the carrier
+      float roY = dot(rel, cRgt);
+      float rdY = dot(r, cRgt);
+      if ((roY > deckHB + 4.0 && rdY >= 0.0) || (roY < -deckHB - 4.0 && rdY <= 0.0)) continue;
+      float roX = dot(rel, cFwd);
+      float rdX = dot(r, cFwd);
+      if ((roX > halfL + 6.0 && rdX >= 0.0) || (roX < -halfL - 6.0 && rdX <= 0.0)) continue;
+
+      vec3 cUp  = normalize(cross(cRgt, cFwd));
+      float deckH  = max(P_carrierDims[ci].y, 12.0);
+      float islX   = P_carrierDims[ci].z;
+      float islY   = P_carrierDims[ci].w;
+
+      vec3 ro = vec3(roX, roY, dot(rel, cUp));
+      vec3 rd = vec3(rdX, rdY, dot(r, cUp));
+      vec3 invRd = 1.0 / (rd + sign(rd + 1e-6) * 1e-5);
+      vec3 sunShip = vec3(dot(sunDirection, cFwd), dot(sunDirection, cRgt), dot(sunDirection, cUp));
+
+      // Test Hull (Box 0), Overhanging Flight Deck (Box 1), and Starboard Island/Mast (Box 2)
+      float bestT = 1e9;
+      float bestCov = 0.0;
+      vec3 bestAlbedo = vec3(0.16, 0.19, 0.22);
+      float bestSunSide = 0.35;
+      for (int bi = 0; bi < 3; ++bi) {
+        vec3 bMin, bMax;
+        if (bi == 0) {
+          bMin = vec3(-halfL, -hullHB, -1.5);
+          bMax = vec3(halfL * 0.96, hullHB, deckH * 0.78);
+        } else if (bi == 1) {
+          bMin = vec3(-halfL, -deckHB * 1.02, deckH * 0.70);
+          bMax = vec3(halfL,   deckHB * 0.92, deckH + 0.8);
+        } else {
+          bMin = vec3(islX - 22.0, islY - 6.0, deckH);
+          bMax = vec3(islX + 20.0, islY + 6.5, deckH + 34.0);
+        }
+        vec3 t0 = (bMin - ro) * invRd;
+        vec3 t1 = (bMax - ro) * invRd;
+        float tEnter = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), min(t0.z, t1.z));
+        float tExit  = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z));
+        if (tExit > max(tEnter, 0.0)) {
+          float hitT = max(tEnter, 0.05);
+          if (hitT < bestT) {
+            bestT = hitT;
+            // Rougher waves smear and soften distant carrier reflections physically via sigmaV
+            float distFade = exp(-hitT / (165.0 / max(1.0 + 4.5 * sigmaV, 1.0)));
+            float thickness = smoothstep(0.0, 2.4 + hitT * sigmaV * 1.4, tExit - max(tEnter, 0.0));
+            bestCov = clamp(thickness * distFade, 0.0, 0.94);
+            vec3 hitP = ro + rd * hitT;
+            float sideSign = (ro.y >= 0.0) ? 1.0 : -1.0;
+            float litSide = clamp(sideSign * sunShip.y * 0.85 + max(sunShip.z, 0.0) * 0.25, 0.0, 1.0);
+            if (bi == 1 && hitP.z < deckH * 0.84) {
+              // Dark shadowed flight-deck underside overhang
+              bestAlbedo = vec3(0.055, 0.068, 0.085);
+              bestSunSide = 0.06;
+            } else if (bi == 2) {
+              bestAlbedo = vec3(0.24, 0.27, 0.30);
+              bestSunSide = litSide;
+            } else {
+              // Vertical armored hull darkened near wet waterline
+              float hFrac = clamp(hitP.z / max(deckH, 1.0), 0.0, 1.0);
+              bestAlbedo = mix(vec3(0.075, 0.090, 0.105), vec3(0.20, 0.23, 0.26), hFrac);
+              bestSunSide = litSide * (0.35 + 0.65 * hFrac);
+            }
+          }
+        }
+      }
+      if (bestCov > reflCov) {
+        reflCov = bestCov;
+        reflCol = bestAlbedo * (ambientShipRad * 0.65 + directShipRad * bestSunSide * 1.05);
+      }
+    }
+    if (reflCov > 0.005) {
+      sky = mix(sky, reflCol, reflCov * 0.92);
+      carrierSpecVis = 1.0 - reflCov * 0.96;
+    }
+    // Physically darken sky reflection tucked directly under the flight deck overhang & hull shadow
+    sky *= mix(1.0, 0.42 + 0.58 * carrierSkyAo, 0.92);
+  }
+
+  vec3 reflected = fresnel * sky + 1.30 * reflectedSun(sunDirection, v, n, nx, ny, sigmaSq) * sunIlluminance * carrierSpecVis;
 
   // Light from below: deep cobalt-azure volume scattering + trough-to-crest depth modulation + shallow floor
   vec3 down = (sunIlluminance * cosSun + skyIrradiance) / PI;
@@ -632,7 +755,9 @@ void main() {
   // (at most 0.7 of it: the imagery's own water - a photograph of it, mosaicked from different days - showed through
   // shallows as rectangles of another colour with no surface over them)
   vec3 floorSeen = (1.0 - fresnel) * 0.7 * exp(-seaDepth / FLOOR_DEPTH);
-  float waveElev = geometry ? clamp(dot(q - p, up) / max(0.45 * P_oceanGrid.w, 0.08), -1.0, 1.5) : clamp(-divMean * 1.1, -0.5, 1.0);
+  float waveElevNear = clamp(dot(q - p, up) / max(0.45 * P_oceanGrid.w, 0.08), -1.0, 1.5);
+  float waveElevFar = clamp(-divMean * 1.1, -0.5, 1.0);
+  float waveElev = mix(waveElevFar, waveElevNear, geomFade);
   // Deep troughs stay rich indigo-navy while elevated sunlit wave shoulders shift toward luminous sapphire-teal
   vec3 deepTint = mix(DEEP_REFLECTANCE * vec3(0.62, 0.72, 0.88), DEEP_REFLECTANCE * vec3(0.95, 1.28, 1.18), smoothstep(-0.6, 0.9, waveElev));
   // Aerated subsurface turquoise-emerald propeller bubble plume trailing carriers
@@ -645,7 +770,7 @@ void main() {
   // Sunlit wave-crest turquoise subsurface scattering (SSS): combines forward backlit transmission through wave
   // peaks AND top-down thin-crest volume scatter so crests glow translucent emerald-teal from all view angles!
   {
-    float crestGeom = geometry ? saturate((dot(q - p, up) + 0.12 * P_oceanGrid.w) / max(0.55 * P_oceanGrid.w, 0.08)) : 0.0;
+    float crestGeom = geomFade * saturate((dot(q - p, up) + 0.12 * P_oceanGrid.w) / max(0.55 * P_oceanGrid.w, 0.08));
     float crestSlope = saturate(-divMean * 1.45) * (1.0 - smoothstep(2500.0, 12000.0, t));
     float crest = max(crestGeom, crestSlope * 0.72);
     float backlit = pow(max(dot(sunDirection, d), 0.0), 3.0) * pow(0.5 - 0.5 * dot(sunDirection, n), 2.0);
@@ -665,7 +790,7 @@ void main() {
   // Lit as the land beside it is, using luminance-balanced ocean scaling so warm low-sun P_oceanLight never
   // crushes cobalt-azure deep water and turquoise SSS into muddy olive-brown!
   float seen = dot(vec3(0.2126, 0.7152, 0.0722), through);
-  vec3 white = max((sunUnshadowed * cosSun + skyIrradiance) / PI, vec3(1e-6));
+  vec3 white = max((sunUnshadowed * cosSun + skyUnshadowed) / PI, vec3(1e-6));
   float lightLum = dot(P_oceanLight.rgb, vec3(0.2126, 0.7152, 0.0722));
   vec3 oceanScale = mix(P_oceanLight.rgb, vec3(lightLum), 0.42);
   vec3 color = own / white * oceanScale;

@@ -306,6 +306,9 @@ public:
     /// Used for per-wheel tire contact-patch deformation WITHOUT applying visual CG offset snapping
     /// (JSBSim and CarrierVisuals share exact analytical CarrierGeometry with 0.000 m origin parity).
     void setCarrierDeckQuery(GroundQuery query) { carrierDeckQuery_ = std::move(query); }
+    /// Live rendered ECEF position of slot `index`'s articulated arresting tailhook J-throat shoe
+    /// (after visual deck-contact clamping), enabling 0.00 m lag arresting wire apex locking.
+    bool tailhookTipEcef(std::size_t index, vsg::dvec3& outEcef) const noexcept;
 
     /// Where a model's exhausts and lifting surfaces are, and how big it is:
     /// what the viewer's airflow effects hang on (body axes from the vehicle's
@@ -498,6 +501,8 @@ public:
         std::vector<vsg::ref_ptr<vsg::vec4Array>> wheelUbos;
         std::vector<TireProfile> wheelProfiles;
         std::array<double, sim::VehicleState::kMaxWheels> lastTireDeflectionM{};
+        bool tailhookTipValid = false;
+        vsg::dvec3 tailhookTipEcef{0.0, 0.0, 0.0};
         /// Separate 3-D Tacview force-colored mesh copy & dynamic UBO (kept disjoint from `joints`/`transforms`).
         vsg::ref_ptr<vsg::Node> tacviewNode;
         vsg::ref_ptr<vsg::StateGroup> tacviewState;

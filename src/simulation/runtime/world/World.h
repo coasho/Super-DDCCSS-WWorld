@@ -1013,6 +1013,7 @@ private:
             double massKgEstimate = 8000.0;
             double sizeScale = 1.0;
             double wreckHalfZ = 1.4;
+            double lastHookSparkTimeS = -1.0;
         } groundContactCache;
         bool slidePoseActive = false;
         std::uint32_t slideWreckBodyId = 0;

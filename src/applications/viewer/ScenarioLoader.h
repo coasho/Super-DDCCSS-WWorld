@@ -806,6 +806,25 @@ inline void CarrierPlaybackTrack::sample(double simTimeS,
                     c.simTimeS = last.simTimeS + dt;
                 }
             }
+            // Extrapolate engaged arresting-wire apex smoothly during live dead-reckoning
+            if (prev != nullptr && span > 1e-6) {
+                for (std::size_t oi = 0; oi < overlaysOut.size(); ++oi) {
+                    auto& ov = overlaysOut[oi];
+                    const effects::CarrierVisualOverlayState* prevOv = nullptr;
+                    for (const auto& po : prev->overlays) {
+                        if (po.carrierId == ov.carrierId) { prevOv = &po; break; }
+                    }
+                    if (!prevOv) continue;
+                    for (std::size_t w = 0; w < effects::CarrierGeometry::kWireCount; ++w) {
+                        if (ov.wireEngaged[w] && prevOv->wireEngaged[w]) {
+                            for (std::size_t k = 0; k < 3u; ++k) {
+                                const double rate = std::clamp((ov.wireHookShipLocal[w][k] - prevOv->wireHookShipLocal[w][k]) / span, -95.0, 95.0);
+                                ov.wireHookShipLocal[w][k] += rate * dt;
+                            }
+                        }
+                    }
+                }
+            }
         }
         return;
     }

@@ -293,7 +293,8 @@ struct CarrierGeometry {
     }
 
     /// Ship-body port and starboard flight-deck edge coordinates (yPort < 0 < yStbd) at longitudinal station x.
-    /// Synchronized 1:1 with CarrierVisuals.cpp deckEdgesForClass() across all 6 USN & PLAN classes.
+    /// Photo-traced stepped supercarrier planform (narrow bow catapult/ski-jump finger + sharp angled-deck
+    /// waist shoulder + aft taper) synchronized 1:1 with CarrierVisuals.cpp across all 6 USN & PLAN classes.
     bool deckEdgesAtX(double x, double& yPort, double& yStbd) const noexcept {
         const double halfLen = 0.5 * lengthM;
         if (x < -halfLen || x > halfLen) {
@@ -301,84 +302,65 @@ struct CarrierGeometry {
             yStbd = 0.0;
             return false;
         }
+        auto lerpSeg = [](double xv, double x0, double y0, double x1, double y1) noexcept -> double {
+            const double t = std::clamp((xv - x0) / std::max(x1 - x0, 1e-6), 0.0, 1.0);
+            return y0 + t * (y1 - y0);
+        };
         if (carrierClass == CarrierClass::Type001LiaoningCv16 ||
             carrierClass == CarrierClass::Type002ShandongCv17) {
-            // PLAN Type 001/002: 75.0 m beam (+33.5 stbd / -41.5 port), tapering to +/-16.5 m at curved bow ski-jump lip.
-            yStbd = (carrierClass == CarrierClass::Type002ShandongCv17 && x < -40.0) ? 34.5 : 33.5;
-            if (x > 62.0) {
-                const double t = std::clamp((x - 62.0) / std::max(halfLen - 62.0, 1.0), 0.0, 1.0);
-                yStbd = 33.5 + t * (16.5 - 33.5);
-            } else if (x < -112.0) {
-                const double t = std::clamp((-112.0 - x) / std::max(halfLen - 112.0, 1.0), 0.0, 1.0);
-                yStbd = yStbd + t * (25.0 - yStbd);
-            }
-            yPort = -41.5;
-            if (x > 48.0) {
-                const double t = std::clamp((x - 48.0) / std::max(halfLen - 48.0, 1.0), 0.0, 1.0);
-                yPort = -41.5 + t * (-16.5 - (-41.5));
-            } else if (x < -72.0) {
-                const double t = std::clamp((-72.0 - x) / std::max(halfLen - 72.0, 1.0), 0.0, 1.0);
-                yPort = -41.5 + t * (-24.5 - (-41.5));
-            }
+            // PLAN Type 001/002: iconic narrow sweeping ski-jump bow (+/-13.5 m lip) + sharp 45-deg port waist shoulder.
+            const double stbdAft = (carrierClass == CarrierClass::Type002ShandongCv17 && x < -40.0) ? 34.5 : 33.5;
+            if (x >= 70.0)       yStbd = lerpSeg(x, 70.0, 19.5, halfLen, 13.5);
+            else if (x >= 46.0)  yStbd = lerpSeg(x, 46.0, 33.5, 70.0, 19.5);
+            else if (x >= -108.0) yStbd = stbdAft;
+            else                 yStbd = lerpSeg(x, -halfLen, 24.5, -108.0, stbdAft);
+
+            if (x >= 62.0)       yPort = lerpSeg(x, 62.0, -17.5, halfLen, -13.5);
+            else if (x >= 36.0)  yPort = lerpSeg(x, 36.0, -41.5, 62.0, -17.5);
+            else if (x >= -72.0) yPort = -41.5;
+            else if (x >= -112.0) yPort = lerpSeg(x, -112.0, -28.0, -72.0, -41.5);
+            else                 yPort = lerpSeg(x, -halfLen, -24.0, -112.0, -28.0);
             return true;
         }
         if (carrierClass == CarrierClass::Type003FujianCv18) {
-            // PLAN Type 003 Fujian (CV-18): 316.0 m x 76.5 m flat CATOBAR supercarrier deck.
-            yStbd = 34.5;
-            if (x > 78.0) {
-                const double t = std::clamp((x - 78.0) / std::max(halfLen - 78.0, 1.0), 0.0, 1.0);
-                yStbd = 34.5 + t * (20.0 - 34.5);
-            } else if (x < -115.0) {
-                const double t = std::clamp((-115.0 - x) / std::max(halfLen - 115.0, 1.0), 0.0, 1.0);
-                yStbd = 34.5 + t * (27.0 - 34.5);
-            }
-            yPort = -42.0;
-            if (x > 68.0) {
-                const double t = std::clamp((x - 68.0) / std::max(halfLen - 68.0, 1.0), 0.0, 1.0);
-                yPort = -42.0 + t * (-20.0 - (-42.0));
-            } else if (x < -72.0) {
-                const double t = std::clamp((-72.0 - x) / std::max(halfLen - 72.0, 1.0), 0.0, 1.0);
-                yPort = -42.0 + t * (-26.0 - (-42.0));
-            }
+            // PLAN Type 003 Fujian (CV-18): sleek rectangular flat bow finger (+/-16.5 m) + sharp angled waist shoulder.
+            if (x >= 82.0)       yStbd = lerpSeg(x, 82.0, 21.5, halfLen, 16.5);
+            else if (x >= 62.0)  yStbd = lerpSeg(x, 62.0, 34.5, 82.0, 21.5);
+            else if (x >= -116.0) yStbd = 34.5;
+            else                 yStbd = lerpSeg(x, -halfLen, 26.5, -116.0, 34.5);
+
+            if (x >= 74.0)       yPort = lerpSeg(x, 74.0, -20.5, halfLen, -16.5);
+            else if (x >= 48.0)  yPort = lerpSeg(x, 48.0, -42.0, 74.0, -20.5);
+            else if (x >= -72.0) yPort = -42.0;
+            else if (x >= -115.0) yPort = lerpSeg(x, -115.0, -29.0, -72.0, -42.0);
+            else                 yPort = lerpSeg(x, -halfLen, -25.5, -115.0, -29.0);
             return true;
         }
         if (carrierClass == CarrierClass::FordCvn78) {
-            // USN Gerald R. Ford-class (CVN-78/79): 337.0 m x 78.0 m (+35.0 stbd / -43.0 port).
-            yStbd = 35.0;
-            if (x > 92.0) {
-                const double t = std::clamp((x - 92.0) / std::max(halfLen - 92.0, 1.0), 0.0, 1.0);
-                yStbd = 35.0 + t * (20.5 - 35.0);
-            } else if (x < -126.0) {
-                const double t = std::clamp((-126.0 - x) / std::max(halfLen - 126.0, 1.0), 0.0, 1.0);
-                yStbd = 35.0 + t * (28.5 - 35.0);
-            }
-            yPort = -43.0;
-            if (x > 80.0) {
-                const double t = std::clamp((x - 80.0) / std::max(halfLen - 80.0, 1.0), 0.0, 1.0);
-                yPort = -43.0 + t * (-20.5 - (-43.0));
-            } else if (x < -76.0) {
-                const double t = std::clamp((-76.0 - x) / std::max(halfLen - 76.0, 1.0), 0.0, 1.0);
-                yPort = -43.0 + t * (-27.5 - (-43.0));
-            }
+            // USN Gerald R. Ford-class (CVN-78/79): sleek tapered bow finger (+/-15.8 m) + sharp port waist flare + wide aft deck.
+            if (x >= 102.0)      yStbd = lerpSeg(x, 102.0, 21.5, halfLen, 15.8);
+            else if (x >= 80.0)  yStbd = lerpSeg(x, 80.0, 35.0, 102.0, 21.5);
+            else if (x >= -130.0) yStbd = 35.0;
+            else                 yStbd = lerpSeg(x, -halfLen, 27.5, -130.0, 35.0);
+
+            if (x >= 88.0)       yPort = lerpSeg(x, 88.0, -20.0, halfLen, -15.8);
+            else if (x >= 58.0)  yPort = lerpSeg(x, 58.0, -43.0, 88.0, -20.0);
+            else if (x >= -74.0) yPort = -43.0;
+            else if (x >= -112.0) yPort = lerpSeg(x, -112.0, -30.5, -74.0, -43.0);
+            else                 yPort = lerpSeg(x, -halfLen, -25.0, -112.0, -30.5);
             return true;
         }
-        // USN Nimitz-class (CVN-68..CVN-77): 332.8 m x 76.8 m (+34.3 stbd / -42.5 port).
-        yStbd = 34.3;
-        if (x > 85.0) {
-            const double t = std::clamp((x - 85.0) / std::max(halfLen - 85.0, 1.0), 0.0, 1.0);
-            yStbd = 34.3 + t * (19.5 - 34.3);
-        } else if (x < -125.0) {
-            const double t = std::clamp((-125.0 - x) / std::max(halfLen - 125.0, 1.0), 0.0, 1.0);
-            yStbd = 34.3 + t * (28.0 - 34.3);
-        }
-        yPort = -42.5;
-        if (x > 72.0) {
-            const double t = std::clamp((x - 72.0) / std::max(halfLen - 72.0, 1.0), 0.0, 1.0);
-            yPort = -42.5 + t * (-19.5 - (-42.5));
-        } else if (x < -75.0) {
-            const double t = std::clamp((-75.0 - x) / std::max(halfLen - 75.0, 1.0), 0.0, 1.0);
-            yPort = -42.5 + t * (-26.5 - (-42.5));
-        }
+        // USN Nimitz-class (CVN-68..CVN-77): sleek tapered bow finger (+/-15.5 m) + sharp waist flare + classic aft deck.
+        if (x >= 96.0)       yStbd = lerpSeg(x, 96.0, 20.5, halfLen, 15.5);
+        else if (x >= 76.0)  yStbd = lerpSeg(x, 76.0, 34.3, 96.0, 20.5);
+        else if (x >= -125.0) yStbd = 34.3;
+        else                 yStbd = lerpSeg(x, -halfLen, 25.5, -125.0, 34.3);
+
+        if (x >= 82.0)       yPort = lerpSeg(x, 82.0, -19.5, halfLen, -15.5);
+        else if (x >= 52.0)  yPort = lerpSeg(x, 52.0, -42.5, 82.0, -19.5);
+        else if (x >= -74.0) yPort = -42.5;
+        else if (x >= -112.0) yPort = lerpSeg(x, -112.0, -29.5, -74.0, -42.5);
+        else                 yPort = lerpSeg(x, -halfLen, -24.5, -112.0, -29.5);
         return true;
     }
 
@@ -394,15 +376,17 @@ struct CarrierGeometry {
     double hullHalfBeamAtX(double x) const noexcept {
         const double halfLen = 0.5 * lengthM;
         const double halfW = 0.5 * hullWaterlineWidthM;
-        const double fwdKnee = halfLen * 0.57;
-        const double aftKnee = -halfLen * 0.69;
+        const double fwdKnee = halfLen * 0.45;
+        const double aftKnee = -halfLen * 0.62;
         if (x > fwdKnee) {
             const double t = std::clamp((x - fwdKnee) / std::max(halfLen - fwdKnee, 1.0), 0.0, 1.0);
-            return halfW * (1.0 - 0.90 * t * t);
+            const double entry = t * t * (1.75 - 0.75 * t);
+            return std::max(1.15, halfW * (1.0 - 0.945 * entry));
         }
         if (x < aftKnee) {
             const double t = std::clamp((aftKnee - x) / std::max(halfLen + aftKnee, 1.0), 0.0, 1.0);
-            return halfW * (1.0 - 0.30 * t);
+            const double run = t * t * (1.55 - 0.55 * t);
+            return halfW * (1.0 - 0.38 * run);
         }
         return halfW;
     }
