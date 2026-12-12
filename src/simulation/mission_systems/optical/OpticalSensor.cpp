@@ -1362,14 +1362,22 @@ OpticalTurbulenceMetrics opticalTurbulenceAlongPath(double rangeM, double hSenso
     // 3-point Gauss-Legendre quadrature on u in [0, 1] along the slant path.
     static constexpr double kU[3] = {0.11270166537925831, 0.5, 0.88729833462074169};
     static constexpr double kW[3] = {5.0 / 18.0, 8.0 / 18.0, 5.0 / 18.0};
+    // Exact once-initialized quadrature weights eliminating 6 std::pow calls per optical path evaluation.
+    static const double kWFried[3] = {
+        kW[0] * std::pow(1.0 - kU[0], 5.0 / 3.0),
+        kW[1] * std::pow(1.0 - kU[1], 5.0 / 3.0),
+        kW[2] * std::pow(1.0 - kU[2], 5.0 / 3.0)};
+    static const double kWRytov[3] = {
+        kW[0] * std::pow(kU[0] * (1.0 - kU[0]), 5.0 / 6.0),
+        kW[1] * std::pow(kU[1] * (1.0 - kU[1]), 5.0 / 6.0),
+        kW[2] * std::pow(kU[2] * (1.0 - kU[2]), 5.0 / 6.0)};
     double intFried = 0.0;
     double intRytov = 0.0;
     for (int i = 0; i < 3; ++i) {
-        const double u = kU[i];
-        const double hu = h0 + (h1 - h0) * u;
+        const double hu = h0 + (h1 - h0) * kU[i];
         const double cn2 = hufnagelValleyCn2(hu, wMs, t01);
-        intFried += kW[i] * cn2 * std::pow(1.0 - u, 5.0 / 3.0);
-        intRytov += kW[i] * cn2 * std::pow(u * (1.0 - u), 5.0 / 6.0);
+        intFried += cn2 * kWFried[i];
+        intRytov += cn2 * kWRytov[i];
     }
     const double friedIntegral = 0.423 * k * k * rangeM * intFried;
     if (friedIntegral > 1e-18 && std::isfinite(friedIntegral)) {

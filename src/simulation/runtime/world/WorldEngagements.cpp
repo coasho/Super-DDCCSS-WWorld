@@ -3256,8 +3256,21 @@ void World::sampleOnRailSeekers() {
         const auto& stores=launcher->ms.stores();
         if(stores.empty()) {
             if(!launcher->onRailSeekers.empty())launcher->onRailSeekers.clear();
+            launcher->hasIrStores = false;
+            launcher->irStoresRev = launcher->ms.storeRevision();
             continue;
         }
+        const std::uint64_t curStoreRev = launcher->ms.storeRevision();
+        if(launcher->irStoresRev != curStoreRev) {
+            bool anyIr = false;
+            for(const auto& s : stores) {
+                const auto* c = launcher->ms.storeCard(s.index);
+                if(c && infrared(c->seeker)) { anyIr = true; break; }
+            }
+            launcher->hasIrStores = anyIr;
+            launcher->irStoresRev = curStoreRev;
+        }
+        if(!launcher->hasIrStores && launcher->onRailSeekers.empty()) continue;
         const auto& payloads=launcher->ms.payloads();
         const auto stationOperating=[&](std::uint16_t payloadIndex) noexcept -> bool {
             if(payloadIndex<payloads.size()&&payloads[payloadIndex].index==payloadIndex)
@@ -3266,13 +3279,14 @@ void World::sampleOnRailSeekers() {
             return false;
         };
         const bool hadExisting=!launcher->onRailSeekers.empty();
-        std::vector<std::uint16_t> installed;
-        if(hadExisting)installed.reserve(launcher->onRailSeekers.size()+stores.size());
+        auto& installed = onRailInstalledBuf_;
+        installed.clear();
         // Authentic fighter SMS cools only the priority (first) Loaded rail per IR store card
         // when StoreStation is Operate, plus any store explicitly PoweringUp/Ready/Releasing
         // or already observed via seekerTarget(). Spare Loaded rails stay uncooled until
         // promoted by release or selected for a multi-missile salvo.
-        std::vector<const ms::StoreCard*> activeIrCards;
+        auto& activeIrCards = onRailActiveCardsBuf_;
+        activeIrCards.clear();
         for(const auto& s:stores) {
             const bool obs=ms::weapon::onRailObservationAvailable(s.status);
             const bool act=s.status==ms::StoreStatus::PoweringUp||

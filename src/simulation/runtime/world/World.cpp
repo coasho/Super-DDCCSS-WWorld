@@ -25,6 +25,7 @@
 #include "simulation/mission_systems/comm/CommTerminal.h"
 #include "simulation/mission_systems/ea/Jammer.h"
 #include "simulation/mission_systems/gun/Gun.h"
+#include "simulation/mission_systems/radar/Errors.h"
 #include "simulation/mission_systems/radar/Radar.h"
 #include "simulation/mission_systems/rcs/StoreRcs.h"
 #include "simulation/mission_systems/refuel/AerialRefuel.h"
@@ -771,8 +772,15 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
     }
     sim::FlightModel& model = pool_->vehicle(slot);
     e->jsbsimModel = dynamic_cast<sim::JsbsimModel*>(&model);
+    e->rigidMassSource = dynamic_cast<const sim::RigidMassSourceV1*>(&model);
     if (e->jsbsimModel) {
         e->aeroQbar = model.property("aero/qbar-psf");
+    }
+    for (const auto& p : e->ms.payloads()) {
+        if (p.family == ms::Family::Gun) {
+            e->hasGunPayload = true;
+            break;
+        }
     }
     e->cachedRefuelHw = ms::refuel::lookupRefuelHardware(aircraft);
     e->fixedRefuelProbe = ms::refuel::aircraftHasFixedRefuelProbe(aircraft);
@@ -817,10 +825,20 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
                 e->cachedAirframeOriginRadiusM = std::sqrt(maxR2);
             }
             for (const auto& c : frame.components) {
-                if (c.kind == "crew") {
+                if (c.kind == "crew" && !hasCrew) {
                     hasCrew = true;
                     e->crewSectionIndex = c.section;
-                    break;
+                } else if (c.kind == "engine" && e->cachedEngines.size() < 8u) {
+                    constexpr double kPi = 3.14159265358979323846;
+                    Entry::CachedEngineGeo ce{};
+                    ce.engineIndex = c.engine;
+                    ce.centreBodyM[0] = c.centre.x;
+                    ce.centreBodyM[1] = c.centre.y;
+                    ce.centreBodyM[2] = c.centre.z;
+                    const double ry = std::max(0.08, std::abs(c.half.y));
+                    const double rz = std::max(0.08, std::abs(c.half.z));
+                    ce.inletAreaM2 = std::clamp(kPi * ry * rz, 0.08, 12.0);
+                    e->cachedEngines.push_back(ce);
                 }
             }
             hasGSuit = (frame.nLimit[1] >= 6.0);
@@ -921,6 +939,7 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
             e->fuelFeed.configure(true, 6.0, 1.5, 4.0);
         }
 
+        e->highBypassTurbofan = isHeavyTransport;
         if (e->info.role != ms::Role::Aircraft || isElectricUav || isLightGa || isTurboprop || isHeli) {
             e->turbineStall.configure(sim::TurbineClass::Disabled);
         } else if (isU2) {
@@ -934,6 +953,9 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
     model.seed(e->rng.next());
     applyEnvironment(model);
     model.state(e->working);
+    e->hadPositiveFuel = (std::isfinite(e->working.fuelKg) && e->working.fuelKg > 1.0);
+    e->powerBus = sim::evaluatePowerBus(e->working.engineCount, e->working.engineCount, 0,
+                                        e->working.onGround, e->working.airspeedCalibratedMs);
     e->sensed.state = e->working;
     pool_->refreshState(slot);
     pool_->setActive(slot, true);
@@ -1110,6 +1132,7 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     e->icing.reset();
     e->fuelFeed.reset();
     e->turbineStall.reset();
+    e->ms.setMainBusPower(true, simTime_);
     e->fireBlowoffAccumS = 0.0;
     e->lastPilotNzG = 1.0;
     e->pilotEventMask = 0;
@@ -1124,6 +1147,10 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     e->storeFlight.loadPublished();
     poolInputs_[e->slot] = e->inputs;
     model.state(e->working);
+    e->hadPositiveFuel = (std::isfinite(e->working.fuelKg) && e->working.fuelKg > 1.0);
+    e->powerBus = sim::evaluatePowerBus(e->working.engineCount, e->working.engineCount, 0,
+                                        e->working.onGround, e->working.airspeedCalibratedMs);
+    e->irStoresRev = ~0ull;
     e->sensed.state = e->working;
     pool_->refreshState(e->slot);
     resetWeaponNavigationV1(*e);
@@ -2721,6 +2748,16 @@ void World::applyEnvironmentRain(ms::rf::PathOptions& po) const noexcept {
         const double hMidM = cloudBase + 0.5 * thickM;
         po.cloudTempK = std::clamp(tSl - 0.0065 * std::min(hMidM, 11000.0), 243.15, 310.0);
     }
+    // ITU-R P.453-14 surface refractivity N_s: exact 0-ULP 301.0 (k = 4/3) in default clear ISA;
+    // adjusts effective Earth radius k(N_s) for humid maritime super-refraction or cold/dry sub-refraction.
+    const bool nonDefaultAtm =
+        (std::isfinite(environment_.humidity) && environment_.humidity > 0.0) ||
+        (std::isfinite(environment_.temperatureSeaLevelK) && std::fabs(environment_.temperatureSeaLevelK - 288.15) > 0.5) ||
+        (std::isfinite(environment_.pressureSeaLevelPa) && std::fabs(environment_.pressureSeaLevelPa - 101325.0) > 200.0);
+    if (nonDefaultAtm) {
+        po.surfaceRefractivity = ms::radar::MeasurementErrors::surfaceRefractivityN(
+            environment_.temperatureSeaLevelK, environment_.pressureSeaLevelPa, environment_.humidity);
+    }
 }
 
 void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim::ControlInputs& inputs) {
@@ -3009,7 +3046,7 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
         iceEnv.cloudBaseM = environment_.cloudBaseM;
         iceEnv.precipitation = environment_.precipitation;
         iceEnv.onGround = e->working.onGround;
-        iceEnv.antiIceActive = !(e->damage && e->damage->anyEngineOut());
+        iceEnv.antiIceActive = !(e->damage && e->damage->anyEngineOut()) && e->powerBus.mainBusPowered;
         iceEnv.pitotHeatActive = iceEnv.antiIceActive;
         iceEnv.ambientPressurePa = sim::PilotPhysiology::isaPressurePa(
             e->working.altitudeMslM, environment_.temperatureSeaLevelK, environment_.pressureSeaLevelPa);
@@ -3050,6 +3087,24 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
                 }
                 pushed = true;
             }
+        }
+    }
+    // MIL-STD-704F main electrical bus / RAT hydraulic authority & ESDU 81009 dead-engine
+    // windmilling / locked-rotor parasitic drag and asymmetric OEI yaw/pitch moments.
+    // Exact O(1) 0-ULP skip during normal powered flight when all engines are healthy.
+    if (e->info.role == ms::Role::Aircraft && e->working.engineCount > 0 &&
+        !e->working.crashed && !e->working.diverged) {
+        const bool anyEngDmg = (e->damage && e->damage->anyEngineOut());
+        const bool flamedOut = e->turbineStall.state().flamedOut;
+        const bool fuelDry = (e->hadPositiveFuel && !e->working.onGround && e->working.fuelKg <= 0.05);
+        if (anyEngDmg || flamedOut || fuelDry) {
+            if (stepDeadEnginePowerBusAndAero(*e, model, anyEngDmg, flamedOut, fuelDry, push, turn)) {
+                pushed = true;
+            }
+        } else if (!e->powerBus.mainBusPowered || e->powerBus.ratDeployed ||
+                   e->powerBus.enginesRunning != e->working.engineCount) {
+            e->powerBus = sim::evaluatePowerBus(e->working.engineCount, e->working.engineCount, 0,
+                                                e->working.onGround, e->working.airspeedCalibratedMs);
         }
     }
     if (pushed) {
@@ -3145,9 +3200,11 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
         }
         control::OwnRotorPlantScope ownPlant(&stepView_,e->info.id,rotor);
         e->stack.update(ctx, e->inputs);
-        // Smooth stick authority attenuation during physiological greyout / blackout / post-GLOC confusion.
-        if (e->info.role == ms::Role::Aircraft && e->pilot.manned()) {
-            const double auth = e->pilot.state().controlAuthority;
+        // Smooth stick authority attenuation during physiological greyout / blackout / post-GLOC confusion
+        // and RAT emergency hydraulic pressure reduction when all engines are inoperative.
+        if (e->info.role == ms::Role::Aircraft) {
+            double auth = e->pilot.manned() ? e->pilot.state().controlAuthority : 1.0;
+            if (e->powerBus.hydraulicAuthority < auth) auth = e->powerBus.hydraulicAuthority;
             if (auth < 0.999) {
                 e->inputs.aileron *= auth;
                 e->inputs.elevator *= auth;
@@ -3225,6 +3282,63 @@ sim::TurbineStallState World::turbineStallState(std::uint32_t id) const noexcept
     const Entry* e = entry(id);
     if (!e) return {};
     return e->turbineStall.state();
+}
+
+sim::PowerBusState World::powerBusState(std::uint32_t id) const noexcept {
+    const Entry* e = entry(id);
+    if (!e) return {};
+    return e->powerBus;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+bool World::stepDeadEnginePowerBusAndAero(Entry& e, sim::FlightModel& model, bool anyEngDmg, bool flamedOut,
+                                          bool fuelDry, double push[3], double turn[3]) noexcept {
+    const int nEng = std::min(e.working.engineCount, sim::VehicleState::kMaxEngines);
+    int seized = 0;
+    int deadCount = 0;
+    sim::DeadEngineGeometry deadBuf[8]{};
+    for (int ei = 0; ei < nEng; ++ei) {
+        const bool isSeized = (anyEngDmg && e.damage->engineOut(ei));
+        const bool isWindmilling = (!isSeized && (flamedOut || fuelDry));
+        if (isSeized) ++seized;
+        if (isSeized || isWindmilling) {
+            sim::DeadEngineGeometry dg{};
+            dg.seized = isSeized;
+            bool matched = false;
+            for (const auto& ce : e.cachedEngines) {
+                if (ce.engineIndex == ei) {
+                    for (int k = 0; k < 3; ++k) dg.centreBodyM[k] = ce.centreBodyM[k];
+                    dg.inletAreaM2 = ce.inletAreaM2;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched && static_cast<std::size_t>(ei) < e.cachedEngines.size()) {
+                const auto& ce = e.cachedEngines[static_cast<std::size_t>(ei)];
+                for (int k = 0; k < 3; ++k) dg.centreBodyM[k] = ce.centreBodyM[k];
+                dg.inletAreaM2 = ce.inletAreaM2;
+            }
+            if (deadCount < 8) deadBuf[deadCount++] = dg;
+        }
+    }
+    const int running = std::max(0, nEng - deadCount);
+    e.powerBus = sim::evaluatePowerBus(nEng, running, seized, e.working.onGround, e.working.airspeedCalibratedMs);
+    if (e.working.onGround || deadCount <= 0 || !e.aeroQbar.valid()) return false;
+    constexpr double kPsfToPa = 47.880258888889;
+    const double qPa = e.aeroQbar.get() * kPsfToPa;
+    double cg[3] = {0.0, 0.0, 0.0};
+    model.cgFromOriginBodyM(cg);
+    const double ca = std::cos(e.working.alphaRad), sa = std::sin(e.working.alphaRad);
+    const double cb = std::cos(e.working.betaRad), sb = std::sin(e.working.betaRad);
+    const double vAirBody[3] = {
+        e.working.airspeedTrueMs * ca * cb,
+        e.working.airspeedTrueMs * sb,
+        e.working.airspeedTrueMs * sa * cb};
+    return sim::accumulateDeadEngineAero(deadBuf, static_cast<std::size_t>(deadCount),
+                                         qPa, e.working.mach, e.highBypassTurbofan,
+                                         vAirBody, cg, push, turn);
 }
 
 void World::step(unsigned n) {
@@ -3313,6 +3427,9 @@ void World::step(unsigned n) {
                         if (e->flapsPosition.valid()) positions.flaps = e->flapsPosition.get();
                     }
                     if (e->host.afterStep(after[s], positions, simTime_)) levelChanged(*e); // (what waited started)
+                    if (e->info.role == ms::Role::Aircraft && e->powerBus.mainBusPowered != e->ms.mainBusPowered()) {
+                        e->ms.setMainBusPower(e->powerBus.mainBusPowered, simTime_);
+                    }
                     e->ms.step(simTime_);
                     e->ms.takeDispenseRequests(dispenseReqBuf_);
                     for (const auto& req : dispenseReqBuf_) {
@@ -3366,7 +3483,7 @@ void World::step(unsigned n) {
             // an aircraft, or a piece of one, that struck the ground: what the strike does to it (MS-7g)
             for (std::size_t s = 0; s < entries_.size() && s < after.size() && s < stepStates_.size(); ++s)
                 if (Entry* e = entries_[s].get(); e && e->info.role != ms::Role::Weapon && after[s].crashed && !stepStates_[s].crashed &&
-                    !e->impactedHandled && e->info.type.rfind("surface:", 0) != 0)
+                    !e->impactedHandled && !e->surfaceModel)
                     impacted(*e, stepStates_[s], after[s]);
             // Enforce physical subsystem kill on damaged ground SAM sites:
             // once radar or launcher is knocked out or site is destroyed, fail those payloads immediately.
@@ -3393,8 +3510,7 @@ void World::step(unsigned n) {
                     }
                     e->pilotEventMask = 0;
                 }
-                if (e->info.type.rfind("surface:", 0) != 0) continue;
-                const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(&pool_->vehicle(e->slot));
+                const auto* surf = e->surfaceModel;
                 if (!surf) continue;
                 const auto& dm = surf->damageState();
                 if (dm.radarDisabled || dm.launcherDisabled || dm.destroyed) {
@@ -3410,6 +3526,20 @@ void World::step(unsigned n) {
             }
             flyReleases(); // (the stores the store management released this step)
             stepDamage();  // (the damaged: their leaks, fires and loads - MS-7g)
+            // Enforce same-tick MIL-STD-704F main-bus load-shedding if battle damage just killed the final engine.
+            for (std::size_t s = 0; s < entries_.size() && s < after.size(); ++s) {
+                Entry* e = entries_[s].get();
+                if (!e || e->info.role != ms::Role::Aircraft || !e->damage || !e->damage->anyEngineOut()) continue;
+                const int nEng = std::min(after[s].engineCount, sim::VehicleState::kMaxEngines);
+                if (nEng <= 0) continue;
+                int seized = 0;
+                for (int ei = 0; ei < nEng; ++ei)
+                    if (e->damage->engineOut(ei)) ++seized;
+                if (seized >= nEng) {
+                    e->powerBus = sim::evaluatePowerBus(nEng, 0, seized, after[s].onGround, after[s].airspeedCalibratedMs);
+                    if (e->ms.mainBusPowered()) e->ms.setMainBusPower(false, simTime_);
+                }
+            }
             debrisField_.step(options_.dt * options_.frameSkip, baseGround_.get(), environment_, simTime_, carriers_.get());
         }
         // Keep the tiles around every vehicle warm (background loaders) so the

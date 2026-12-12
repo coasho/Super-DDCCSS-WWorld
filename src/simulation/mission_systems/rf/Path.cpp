@@ -48,6 +48,21 @@ void geodeticToEcef(double lat, double lon, double h, double out[3]) noexcept {
     out[2] = (nr * (1.0 - kE2) + h) * s;
 }
 
+double effectiveEarthRadiusM(double surfaceRefractivityN) noexcept {
+    if (!std::isfinite(surfaceRefractivityN) || std::fabs(surfaceRefractivityN - 301.0) <= 1e-9) {
+        return kEffectiveRadiusM; // Exact 0-ULP 4/3 Earth median atmosphere at N_s = 301 N-units
+    }
+    constexpr double kMeanEarthRadiusM = 6371e3;
+    // ITU-R P.453-14 / Bean & Dutton (NBS TN 101) lower-troposphere gradient:
+    //   Delta_N = -7.32 * exp(0.005577 * N_s)  [N-units/km]
+    //   k = 1 / (1 + R_E_km * 1e-6 * Delta_N)
+    const double ns = std::clamp(surfaceRefractivityN, 200.0, 450.0);
+    const double deltaNPerKm = -7.32 * std::exp(0.005577 * ns);
+    const double denom = 1.0 + 6371.0e-6 * deltaNPerKm;
+    const double k = (denom > 0.25) ? std::clamp(1.0 / denom, 0.85, 4.0) : 4.0;
+    return kMeanEarthRadiusM * k;
+}
+
 double knifeEdgeLossDb(double v) noexcept {
     if (v <= -0.78) return 0.0;
     const double w = v - 0.1;
@@ -272,7 +287,8 @@ PathResult computePathCore(const Terminal& a, const Terminal& b, const PathOptio
         n = std::clamp(static_cast<int>(std::ceil(d / spacing)) + 1, 3, 2001);
         spacing = d / (n - 1);
     }
-    const double rise = (b.heightM - a.heightM) / std::max(d, 1e-9), bulge = 1.0 / (2.0 * kEffectiveRadiusM);
+    const double effRadiusM = effectiveEarthRadiusM(o.surfaceRefractivity);
+    const double rise = (b.heightM - a.heightM) / std::max(d, 1e-9), bulge = 1.0 / (2.0 * effRadiusM);
     double stackProfile[2001];
     bool hasProfile = false;
     bool profileAllEqual = false;
@@ -410,18 +426,26 @@ PathResult computePathCore(const Terminal& a, const Terminal& b, const PathOptio
             r.gasDb = ntia::p676SlantIntegralDb(o.frequencyHz / 1e9, slant / 1000.0, a.heightM / 1000.0, b.heightM / 1000.0);
             r.basicDb = r.freeSpaceDb + r.gasDb;
         }
+        // Smooth-earth refractive horizon shift relative to P.528's fixed k=4/3 median atmosphere
+        // (exact 0-ULP no-op at N_s = 301; lowers diffraction loss in maritime super-refraction ducts
+        // and raises it in dry sub-refraction while strictly preserving free-space + gas lower bound).
+        if (effRadiusM != kEffectiveRadiusM && d > 100.0) {
+            const double smoothRefr = bullingtonFlatDb(n, spacing, hte, hre, lambda, effRadiusM);
+            const double smoothStd = bullingtonFlatDb(n, spacing, hte, hre, lambda, kEffectiveRadiusM);
+            r.basicDb = std::max(r.freeSpaceDb + r.gasDb, r.basicDb + (smoothRefr - smoothStd));
+        }
         // The terrain's excess over the smooth earth: delta-Bullington (P.526-15 4.5.4)
         if (!hasProfile || profileAllEqual) {
             if (groundA == hte && groundB == hre) {
                 r.terrainDb = 0.0;
             } else {
-                const double actual = bullingtonFlatDb(n, spacing, groundA, groundB, lambda, kEffectiveRadiusM);
-                const double smooth = bullingtonFlatDb(n, spacing, hte, hre, lambda, kEffectiveRadiusM);
+                const double actual = bullingtonFlatDb(n, spacing, groundA, groundB, lambda, effRadiusM);
+                const double smooth = bullingtonFlatDb(n, spacing, hte, hre, lambda, effRadiusM);
                 r.terrainDb = std::max(0.0, actual - smooth);
             }
         } else {
-            const double actual = bullingtonFastDb(stackProfile, n, spacing, a.heightM, b.heightM, lambda, kEffectiveRadiusM);
-            const double smooth = bullingtonFlatDb(n, spacing, hte, hre, lambda, kEffectiveRadiusM);
+            const double actual = bullingtonFastDb(stackProfile, n, spacing, a.heightM, b.heightM, lambda, effRadiusM);
+            const double smooth = bullingtonFlatDb(n, spacing, hte, hre, lambda, effRadiusM);
             r.terrainDb = std::max(0.0, actual - smooth);
         }
     }

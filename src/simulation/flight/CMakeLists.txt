@@ -21,6 +21,8 @@ add_library(fsim_sim STATIC
     NativeThermalSourceV1.h
     PilotPhysiology.h
     PilotPhysiology.cpp
+    PowerBusModel.h
+    PowerBusModel.cpp
     SimRunner.h
     SimRunner.cpp
     SnapshotBuffer.h

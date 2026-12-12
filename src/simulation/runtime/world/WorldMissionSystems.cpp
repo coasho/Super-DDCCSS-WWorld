@@ -993,22 +993,40 @@ void World::fuseTracksV1() {
     const auto states=pool_->states();
     for(auto& pointer:entries_) {
         if(!pointer)continue;
-        auto& e=*pointer;std::vector<ms::track::Fusion::Observation> observations;
-        const auto system=dms_.systemOf(e.info.id);
+        auto& e=*pointer;
+        bool hasRadarTracks = false;
         for(const auto& payload:e.ms.payloads()) {
             if(payload.family!=ms::Family::AirRadar)continue;
-            for(const auto& track:e.ms.amtiTracks(payload.index,simTime_,states[e.slot])) {
-                ms::track::Fusion::Observation o;
-                o.source.system=system;o.source.payload=track.payload;o.source.track=track.id;
-                o.source.sampleTimeS=o.source.receivedTimeS=track.lastUpdateS;
-                o.estimate.t=track.timeS;
-                std::copy(std::begin(track.stateEcef),std::end(track.stateEcef),o.estimate.x.a.begin());
-                std::copy(std::begin(track.covarianceEcef),std::end(track.covarianceEcef),o.estimate.p.a.begin());
-                observations.push_back(std::move(o));
+            const auto* rad = e.ms.radar(payload.index);
+            if(rad && !rad->tracks().empty()) { hasRadarTracks = true; break; }
+        }
+        const auto* links = dms_.linkTracksOf(e.info.id);
+        const bool hasLinkTracks = (links != nullptr && !links->empty());
+        // Exact 0-ULP O(1) skip when an entity has no radar tracks, no link tracks, and no active fused rows.
+        if(!hasRadarTracks && !hasLinkTracks && e.fusion.empty()) {
+            e.fusion.advanceEmpty(simTime_);
+            continue;
+        }
+        fusionObsBuf_.clear();
+        const auto system=dms_.systemOf(e.info.id);
+        if(hasRadarTracks) {
+            for(const auto& payload:e.ms.payloads()) {
+                if(payload.family!=ms::Family::AirRadar)continue;
+                const auto* rad = e.ms.radar(payload.index);
+                if(!rad || rad->tracks().empty())continue;
+                for(const auto& track:e.ms.amtiTracks(payload.index,simTime_,states[e.slot])) {
+                    ms::track::Fusion::Observation o;
+                    o.source.system=system;o.source.payload=track.payload;o.source.track=track.id;
+                    o.source.sampleTimeS=o.source.receivedTimeS=track.lastUpdateS;
+                    o.estimate.t=track.timeS;
+                    std::copy(std::begin(track.stateEcef),std::end(track.stateEcef),o.estimate.x.a.begin());
+                    std::copy(std::begin(track.covarianceEcef),std::end(track.covarianceEcef),o.estimate.p.a.begin());
+                    fusionObsBuf_.push_back(std::move(o));
+                }
             }
         }
         // Read the modeled DMS picture, never the consuming public inbox.
-        if(const auto* links=dms_.linkTracksOf(e.info.id))for(const auto& link:*links) {
+        if(hasLinkTracks)for(const auto& link:*links) {
             ms::track::Fusion::Observation o;
             o.source.kind=ms::FusionSourceKindV1::DeliveredLink;o.source.system=link.source;
             o.source.payload=link.report.payload;o.source.track=link.report.track;
@@ -1027,9 +1045,9 @@ void World::fuseTracksV1() {
                     o.estimate.p(2*i+1,2*i+1)=v>0&&std::isfinite(v)?6*v*v:0;
                 }
             }
-            observations.push_back(std::move(o)); // missing/invalid covariance is explicitly rejected by fusion
+            fusionObsBuf_.push_back(std::move(o)); // missing/invalid covariance is explicitly rejected by fusion
         }
-        e.fusion.advance(simTime_,std::move(observations));
+        e.fusion.advanceInPlace(simTime_,fusionObsBuf_);
     }
 }
 
@@ -1539,11 +1557,11 @@ void World::sense() {
         else deceptionJammers_.push_back(em);
     }
     // Collect active pyrotechnic flare decoys (optical/IR) and chaff dipole clouds (airborne AMTI radar)
-    // once before parallel worker sensing using physically calibrated cartridge models.
+    // once before parallel worker sensing using physically calibrated cartridge models (zero per-tick heap alloc).
     activeFlares_.clear();
     activeChaff_.clear();
-    for (const auto* dispenser : dispensers()) {
-        if (!dispenser) continue;
+    auto collectDispenser = [&](const ms::countermeasure::Dispenser* dispenser) {
+        if (!dispenser) return;
         for (const auto& d : dispenser->decoys()) {
             const double ageS = std::max(0.0, simTime_ - d.launchTimeS);
             if (ageS >= d.lifeS) continue;
@@ -1604,7 +1622,9 @@ void World::sense() {
                 activeChaff_.push_back(ch);
             }
         }
-    }
+    };
+    for (const auto& up : entries_) if (up && up->dispenser) collectDispenser(up->dispenser.get());
+    for (const auto& d : retiredDispensers_) if (d) collectDispenser(d.get());
     // Build a flat direct id->Entry* lookup table for lock-free O(1) Scene::pathLossDb/sigma lookups,
     // pre-resolve per-entry & per-store RCS table pointers on the main thread when store loadouts change
     // (eliminating global rcsTablesMutex_ contention and substr() heap churn inside parallel radar dwells),
@@ -2091,11 +2111,13 @@ void World::stepGunProjectiles(double dt) {
     const auto states = pool_->states();
 
     // 1. Collect newly shed gun ammunition mass (B-33) and newly fired bursts from all alive aircraft.
-    std::vector<ms::GunBurst> bursts;
-    std::vector<std::pair<GunProjectile, double>> spawned;
+    auto& bursts = gunBurstsBuf_;
+    auto& spawned = gunSpawnedBuf_;
+    bursts.clear();
+    spawned.clear();
     for (std::size_t s = 0; s < entries_.size(); ++s) {
         Entry* e = entries_[s].get();
-        if (!e || e->info.role != ms::Role::Aircraft || s >= states.size()) continue;
+        if (!e || !e->hasGunPayload || e->info.role != ms::Role::Aircraft || s >= states.size()) continue;
         const std::uint64_t prevRev = e->ms.massRevision();
         e->ms.collectShedMass();
         if (e->ms.massRevision() != prevRev) applyStoreMasses(*e);
@@ -2178,6 +2200,13 @@ void World::stepGunProjectiles(double dt) {
                     totalImpulseNs * seRec};
                 const double zeroMoment[3] = {0.0, 0.0, 0.0};
                 pool_->vehicle(s).applyImpulse(recoilBodyNs, zeroMoment);
+            }
+            // Propellant gun-gas ingestion into turbine engine inlets (A-10 / F-14A / F-86 phenomenon):
+            // ~0.55 kg hot oxygen-depleted propellant gas per kg of projectile mass.
+            if (e->turbineStall.spec().enabled && !st.onGround) {
+                const double propKg = static_cast<double>(b.rounds) * 0.55 * b.projectileKg;
+                const double airRho = 1.225 * ms::geom::densityRatio(std::max(0.0, st.altitudeMslM));
+                e->turbineStall.injectGunGas(propKg, airRho, st.airspeedTrueMs);
             }
         }
     }

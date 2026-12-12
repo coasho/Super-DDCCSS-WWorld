@@ -63,12 +63,28 @@ void TurbineStallModel::reset() noexcept {
     stallPhaseS_ = 0.0;
     stallClearAccumS_ = 0.0;
     altFlameoutAccumS_ = 0.0;
+    gunGasDistortion_ = 0.0;
 }
 
 void TurbineStallModel::trackNominalThrottle(double throttle) noexcept {
     if (std::isfinite(throttle)) {
         prevThrottle_ = std::clamp(throttle, 0.0, 1.0);
         hasPrevThrottle_ = true;
+    }
+}
+
+void TurbineStallModel::injectGunGas(double propellantMassKg, double airDensityKgM3, double airspeedTrueMs) noexcept {
+    if (!spec_.enabled || !std::isfinite(propellantMassKg) || !(propellantMassKg > 0.0)) return;
+    const double rhoRatio = std::clamp((std::isfinite(airDensityKgM3) && airDensityKgM3 > 0.0) ? (airDensityKgM3 / 1.225) : 1.0,
+                                       0.08, 1.25);
+    const double tas = std::clamp((std::isfinite(airspeedTrueMs) && airspeedTrueMs > 0.0) ? airspeedTrueMs : 120.0,
+                                  65.0, 450.0);
+    const double velDilute = 220.0 / tas;
+    const double classGain = (spec_.turbineClass == TurbineClass::SubsonicTransport) ? 1.25 : 1.0;
+    constexpr double kGunGasGainPerKg = 0.12;
+    const double delta = propellantMassKg * (1.0 / rhoRatio) * velDilute * classGain * kGunGasGainPerKg;
+    if (std::isfinite(delta) && delta > 0.0) {
+        gunGasDistortion_ = std::min(3.0, gunGasDistortion_ + delta);
     }
 }
 
@@ -96,6 +112,13 @@ void TurbineStallModel::step(const TurbineStallEnv& env, double dtS) noexcept {
         state_.distortionIndex = 0.0;
         state_.thrustScale = 1.0;
         return;
+    }
+
+    // Ram-air purge of ingested cannon propellant gun gas (tau_flush ~= 0.45 s).
+    const double liveGunGas = gunGasDistortion_;
+    if (gunGasDistortion_ > 0.0) {
+        gunGasDistortion_ *= std::exp(-dtS / 0.45);
+        if (gunGasDistortion_ < 1e-5) gunGasDistortion_ = 0.0;
     }
 
     // Windmill airstart / relight state machine when flamed out (MIL-E-5007D / NATOPS).
@@ -131,8 +154,9 @@ void TurbineStallModel::step(const TurbineStallEnv& env, double dtS) noexcept {
         return;
     }
 
-    // High-altitude low-pressure lean combustor extinction (below minimum flame-stabilization static pressure).
-    if (!env.onGround && pAmb < spec_.flameoutPressurePa && thr > 0.05) {
+    // High-altitude low-pressure lean combustor extinction (below minimum flame-stabilization static pressure;
+    // idle throttle is even more susceptible to lean blowout than military power).
+    if (!env.onGround && pAmb < spec_.flameoutPressurePa) {
         altFlameoutAccumS_ += dtS;
         if (altFlameoutAccumS_ >= 1.5) {
             state_.flamedOut = true;
@@ -146,14 +170,14 @@ void TurbineStallModel::step(const TurbineStallEnv& env, double dtS) noexcept {
     }
 
     // SAE ARP1420 circumferential total-pressure distortion index from high AoA, asymmetric sideslip,
-    // low-Reynolds high-altitude pressure erosion, and rapid forward slam-throttle excursion.
+    // low-Reynolds high-altitude pressure erosion, rapid forward slam-throttle excursion, and cannon gun-gas ingestion.
     double distortion = 0.0;
     if (!env.onGround && tas > 20.0 && thr > 0.15) {
         const double dInlet = (excessAlpha + spec_.sideslipWeight * excessBeta) / 0.22;
         const double deltaP = std::clamp(pAmb / kSeaLevelPa, 0.02, 1.2);
         const double altMarginErosion = 1.0 + 0.50 * std::clamp((0.35 - deltaP) / 0.35, 0.0, 1.0);
         const double slamPenalty = (dInlet > 0.35 && dThrDt > 0.60) ? (0.45 * std::min(dThrDt, 2.5)) : 0.0;
-        distortion = dInlet * altMarginErosion + slamPenalty;
+        distortion = dInlet * altMarginErosion + slamPenalty + liveGunGas;
     }
     state_.distortionIndex = distortion;
 

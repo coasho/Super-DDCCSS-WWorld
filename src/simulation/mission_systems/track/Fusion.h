@@ -47,15 +47,20 @@ public:
         if(!std::isfinite(s.maximumAgeS)||s.maximumAgeS<=0||!std::isfinite(s.processNoise)||s.processNoise<0||
            !std::isfinite(s.gateSquared)||s.gateSquared<=0||s.capacity==0||s.sourcesPerEntity==0)throw std::invalid_argument("Invalid fusion policy");
     }
-    void advance(double now,std::vector<Observation> observations) {
+    bool empty() const noexcept { return rows_.empty(); }
+    void advanceEmpty(double now) {
         if(!std::isfinite(now)||now<now_)throw std::invalid_argument("Fusion clock moved backwards");
         now_=now;
-        // A bounded lost-record tail preserves explicit loss transitions.
-        // Release expired retention before enforcing this tick's admission
-        // capacity. Otherwise an already expired row can refuse a new source.
+    }
+    void advanceInPlace(double now,std::vector<Observation>& observations) {
+        if(!std::isfinite(now)||now<now_)throw std::invalid_argument("Fusion clock moved backwards");
+        now_=now;
         rows_.erase(std::remove_if(rows_.begin(),rows_.end(),[&](const auto& r){return now_-r.lastReceived>2*settings_.maximumAgeS;}),rows_.end());
         std::stable_sort(observations.begin(),observations.end(),[](const auto& a,const auto& b){return key(a.source)<key(b.source);});
         for(const auto& observation:observations)ingest(observation);
+    }
+    void advance(double now,std::vector<Observation> observations) {
+        advanceInPlace(now, observations);
     }
     std::vector<FusedEntityV1> snapshot() const {
         std::vector<FusedEntityV1> result;

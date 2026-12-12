@@ -16,6 +16,7 @@
 #include "simulation/flight/AirframeIcing.h"
 #include "simulation/flight/NegativeGFuelFeed.h"
 #include "simulation/flight/PilotPhysiology.h"
+#include "simulation/flight/PowerBusModel.h"
 #include "simulation/flight/TurbineStallModel.h"
 #include "simulation/communications/network/Comm.h"
 #include "simulation/flight_control/Adapter.h"
@@ -548,6 +549,8 @@ public:
     sim::NegativeGFuelState fuelFeedState(std::uint32_t id) const noexcept;
     /// Current turbine inlet-distortion compressor stall / flameout / windmill relight telemetry for `id`.
     sim::TurbineStallState turbineStallState(std::uint32_t id) const noexcept;
+    /// Current MIL-STD-704F electrical bus & RAT hydraulic authority telemetry for `id`.
+    sim::PowerBusState powerBusState(std::uint32_t id) const noexcept;
     /// A radar payload's picture (empty for an unknown vehicle or a payload that is not a radar).
     ms::RadarStatus radarStatus(std::uint32_t id, std::uint16_t payload) const noexcept;
     /// A radar payload's detections with serial >= `since` that it still keeps (its last 2048), oldest first.
@@ -951,6 +954,19 @@ private:
         bool rcsTableResolved = false;
         const sim::SurfaceUnitModel* surfaceModel = nullptr;
         sim::JsbsimModel* jsbsimModel = nullptr;
+        const sim::RigidMassSourceV1* rigidMassSource = nullptr; ///< cached RigidMassSourceV1 view (0 dynamic_cast/tick)
+        bool hasGunPayload = false;                              ///< cached Family::Gun presence for O(1) gun step skip
+        bool highBypassTurbofan = false;                         ///< high-BPR podded turbofan flag for ESDU 81009 OEI drag
+        bool hadPositiveFuel = false;                            ///< true if aircraft initialized with > 1 kg fuel
+        mutable bool hasIrStores = false;                        ///< cached IR store presence for O(1) on-rail skip
+        mutable std::uint64_t irStoresRev = ~0ull;               ///< storeRevision at last hasIrStores check
+        struct CachedEngineGeo {
+            int engineIndex = -1;
+            double centreBodyM[3] = {0.0, 0.0, 0.0};
+            double inletAreaM2 = 0.65;
+        };
+        std::vector<CachedEngineGeo> cachedEngines;              ///< cold per-engine geometry (empty until read on OEI)
+        sim::PowerBusState powerBus{};                           ///< live MIL-STD-704F main-bus / RAT / OEI engine state
         int crewSectionIndex = -1;
         std::uint64_t cachedStoreRcsRev = ~0ull;
         std::vector<std::shared_ptr<const ms::rcs::Table>> cachedStoreRcsTables;
@@ -1164,6 +1180,8 @@ private:
     control::CommandResult updateMarshall(control::Caller caller, control::ActivityId activity, const control::MarshallCommand& marshall,
                                           const control::PatternShape* shape);
     void preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim::ControlInputs& inputs);
+    bool stepDeadEnginePowerBusAndAero(Entry& e, sim::FlightModel& model, bool anyEngDmg, bool flamedOut, bool fuelDry,
+                                       double push[3], double turn[3]) noexcept;
     void applyEnvironment(sim::FlightModel& model) const;
     /// Populate ITU-R P.838-3 rain parameters from live EnvironmentState::precipitation (exact no-op when clear).
     void applyEnvironmentRain(ms::rf::PathOptions& po) const noexcept;
@@ -1468,6 +1486,10 @@ private:
     std::vector<std::uint32_t> stepImpactsBuf_;      ///< reusable ground-impact weapon ID list inside World::step
     std::vector<sim::VehicleState> pubStatesBuf_;    ///< reusable publisher state buffer inside World::step
     std::vector<ms::Host::DispenseRequest> dispenseReqBuf_; ///< reusable per-vehicle dispense request scratch
+    std::vector<ms::track::Fusion::Observation> fusionObsBuf_; ///< reusable fuseTracksV1 scratch (0 alloc/tick)
+    std::vector<ms::GunBurst> gunBurstsBuf_;                   ///< reusable stepGunProjectiles burst scratch
+    std::vector<std::uint16_t> onRailInstalledBuf_;            ///< reusable sampleOnRailSeekers installed store IDs
+    std::vector<const ms::StoreCard*> onRailActiveCardsBuf_;   ///< reusable sampleOnRailSeekers active IR cards
     std::vector<sim::VehicleState> c2EmissionStates_; ///< synthetic carrier states for C2 nodes emitting datalink traffic
     std::vector<ms::Decoy> activeFlares_; ///< active pyrotechnic flares visible to optical/IR sensors this step
     /// Active radar chaff dipole cloud exposed to airborne AMTI radars this step.
@@ -1496,6 +1518,7 @@ private:
         bool tracer = false;
     };
     std::vector<GunProjectile> gunProjectiles_;
+    std::vector<std::pair<GunProjectile, double>> gunSpawnedBuf_; ///< reusable stepGunProjectiles spawn scratch
     std::uint32_t nextGunProjectileId_ = 1;
     std::uint64_t gunRoundsFiredCount_ = 0;
     Rng gunRng_;

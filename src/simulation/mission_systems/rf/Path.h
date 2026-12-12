@@ -101,6 +101,10 @@ PathResult computePathFromProfile(const Terminal& a, const Terminal& b, const Pa
 
 /// WGS-84 geodetic to ECEF (m).
 void geodeticToEcef(double latitudeRad, double longitudeRad, double heightM, double out[3]) noexcept;
+/// ITU-R P.453-14 / Bean & Dutton CRPL exponential atmosphere effective Earth radius a_e = k(N_s) * R_E (m).
+/// Returns exact 4/3 * 6371 km when `surfaceRefractivityN == 301.0` (0-ULP standard median atmosphere),
+/// extending the radar/comm horizon in humid super-refractive ducts (k > 4/3) and shortening it in dry sub-refraction.
+double effectiveEarthRadiusM(double surfaceRefractivityN) noexcept;
 /// ITU-R P.526-15 equation (31): the knife-edge diffraction loss J(v) (dB), 0 below v = -0.78.
 double knifeEdgeLossDb(double v) noexcept;
 /// ITU-R P.526-15 section 4.5.1, the Bullington loss (dB) of a profile: `heightsM[0..n-1]` the terrain at equal

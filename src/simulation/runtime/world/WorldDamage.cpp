@@ -268,7 +268,7 @@ PreparedDamageBoundary prepareDamageBoundaryV1(
 } // namespace
 
 bool World::captureMatterInto(const Entry& e, sim::FlightModel& model, Entry::Matter& out) {
-    const auto* source=dynamic_cast<const sim::RigidMassSourceV1*>(&model);
+    const auto* source = e.rigidMassSource;
     out.rigid={};
     out.pressurePa=0; out.temperatureK=0; out.densityKgM3=0;
     out.tankFuelKg.clear();

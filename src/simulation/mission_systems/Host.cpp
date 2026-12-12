@@ -51,6 +51,7 @@ void Host::bind(std::uint32_t vehicle, std::shared_ptr<const Fit> fit, std::uint
         releases_.clear(), carriage_.clear(), lostStations_.clear();
     gunShedKg_ = 0.0;
     gunMassRevision_ = 0;
+    mainBusPowered_ = true;
     ++storeRevision_;
     if (!fit_) return;
     for (const auto& entry : fit_->payloads) {
@@ -199,6 +200,11 @@ CapabilityStatus Host::status(std::size_t capability) const noexcept {
         return out;
     }
     if (c.type == CapabilityType::Status) return out; // (it commands the payload's state: always, unless failed)
+    if (!mainBusPowered_ && requiresMainBus(payloads_[c.payload].family)) {
+        out.availability = control::Availability::TemporarilyUnavailable;
+        out.reason = Reason::Restricted;
+        return out;
+    }
     switch (p.state) {
     case PayloadState::Operate: break;
     case PayloadState::Off: out.availability = control::Availability::TemporarilyUnavailable, out.reason = Reason::PayloadOff; break;
@@ -302,6 +308,8 @@ CommandResult Host::submit(const StateCommand& command, const CommandOptions& op
     if (command.payload >= payloads_.size()) return r.reason = Reason::UnknownPayload, r;
     if (command.state != PayloadState::Off && command.state != PayloadState::Standby && command.state != PayloadState::Operate)
         return r.reason = Reason::InvalidParameter, r;
+    if (command.state != PayloadState::Off && !mainBusPowered_ && requiresMainBus(payloads_[command.payload].family))
+        return r.reason = Reason::Restricted, r;
     const std::size_t capability = statusCapability_[command.payload];
     if ((r.reason = admit(capability, options)) != Reason::None) return r;
     Payload& p = state_[command.payload];
@@ -786,6 +794,34 @@ Reason Host::setFailed(std::uint16_t payload, bool failed, double simTime) {
         setState(payload, PayloadState::Off);
     }
     return Reason::None;
+}
+
+bool Host::requiresMainBus(Family family) noexcept {
+    switch (family) {
+    case Family::AirRadar:
+    case Family::Sar:
+    case Family::Smti:
+    case Family::WeatherRadar:
+    case Family::GroundMapRadar:
+    case Family::ElectronicAttack:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void Host::setMainBusPower(bool powered, double simTime) {
+    if (powered == mainBusPowered_) return;
+    now_ = simTime;
+    mainBusPowered_ = powered;
+    if (powered) return;
+    for (std::uint16_t i = 0; i < payloads_.size(); ++i) {
+        if (!requiresMainBus(payloads_[i].family)) continue;
+        Payload& p = state_[i];
+        if (p.state == PayloadState::Off || p.state == PayloadState::Failed) continue;
+        if (p.activity != 0) end(p.activity, control::ActivityState::Canceled, Reason::Restricted, simTime);
+        setState(i, PayloadState::Off);
+    }
 }
 
 const ActivityRecord* Host::activity(ActivityId id) const noexcept {

@@ -20,7 +20,8 @@ namespace fsim::ms {
 double Emission::gainTowardsDbi(const double placeEcef[3]) const noexcept {
     if (!state) return sidelobeDbi;
     if (peakGainDbi == sidelobeDbi) return sidelobeDbi;
-    if (allRound && elevationCentreRad - elevationHalfWidthRad <= -0.5 * geom::kPi &&
+    if (allRound && mode != EmitterMode::Jammer &&
+        elevationCentreRad - elevationHalfWidthRad <= -0.5 * geom::kPi &&
         elevationCentreRad + elevationHalfWidthRad >= 0.5 * geom::kPi) {
         const double dx = placeEcef[0] - state->positionEcef[0];
         const double dy = placeEcef[1] - state->positionEcef[1];
@@ -32,7 +33,20 @@ double Emission::gainTowardsDbi(const double placeEcef[3]) const noexcept {
     geom::toBody(*state, los, body);
     const double elevation = std::atan2(-body[2], std::hypot(body[0], body[1]));
     if (std::fabs(elevation - elevationCentreRad) > elevationHalfWidthRad) return sidelobeDbi;
-    if (allRound) return peakGainDbi;
+    if (allRound) {
+        // Airborne omnidirectional ECM blade/dipole antenna zenith/nadir cone-of-silence roll-off
+        // above |el| > 55 deg (fuselage/wing masking & dipole cos^2(theta) pattern; Adamy/Schleher).
+        if (mode == EmitterMode::Jammer) {
+            constexpr double kPoleStartRad = 55.0 * geom::kPi / 180.0;
+            constexpr double kCosPoleStart = 0.57357643635104609611; // cos(55 deg)
+            const double absEl = std::fabs(elevation);
+            if (absEl > kPoleStartRad) {
+                const double cosRatio = std::max(1e-4, std::cos(absEl) / kCosPoleStart);
+                return std::max(sidelobeDbi, peakGainDbi + 20.0 * std::log10(cosRatio));
+            }
+        }
+        return peakGainDbi;
+    }
     const double azimuth = std::atan2(body[1], body[0]);
     return std::fabs(std::remainder(azimuth - azimuthCentreRad, 2.0 * geom::kPi)) <= azimuthHalfWidthRad ? peakGainDbi : sidelobeDbi;
 }

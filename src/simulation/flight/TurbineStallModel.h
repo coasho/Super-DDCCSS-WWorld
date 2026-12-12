@@ -63,9 +63,13 @@ public:
     /// Record baseline throttle during O(1) normal-flight fast-path skips so slam-rate stays accurate.
     void trackNominalThrottle(double throttle) noexcept;
 
+    /// Inject oxygen-depleted hot cannon propellant gun gas ahead of engine inlets (A-10 / F-14A / F-86).
+    /// Distortion scales with propellant mass flux diluted by ambient air density and ram airspeed.
+    void injectGunGas(double propellantMassKg, double airDensityKgM3, double airspeedTrueMs) noexcept;
+
     bool active() const noexcept {
         return state_.stalled || state_.flamedOut || state_.surgeMargin < 0.9999 ||
-               state_.stallExposureS > 0.0 || altFlameoutAccumS_ > 0.0;
+               state_.stallExposureS > 0.0 || altFlameoutAccumS_ > 0.0 || gunGasDistortion_ > 1e-4;
     }
 
     const TurbineStallSpec& spec() const noexcept { return spec_; }
@@ -79,6 +83,7 @@ private:
     double stallPhaseS_ = 0.0;
     double stallClearAccumS_ = 0.0;
     double altFlameoutAccumS_ = 0.0;
+    double gunGasDistortion_ = 0.0;
 };
 
 } // namespace fsim::sim

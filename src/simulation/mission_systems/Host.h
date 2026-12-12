@@ -52,6 +52,12 @@ public:
     CommandResult cancel(control::Caller caller, ActivityId activity, double simTime);
     /// The platform fails a payload (a contingency: A-GRA's sensor and payload failures), or repairs it (back to Off).
     Reason setFailed(std::uint16_t payload, bool failed, double simTime);
+    /// MIL-STD-704F main IDG electrical power bus state: losing main bus sheds high-power transmitters
+    /// (AirRadar, SAR, SMTI, WeatherRadar, GroundMapRadar, ElectronicAttack) to Off and blocks power-up
+    /// until restored, while keeping essential/emergency-bus payloads (ESM, Comm, PNT, EO, CM, Gun, Jettison) alive.
+    void setMainBusPower(bool powered, double simTime);
+    bool mainBusPowered() const noexcept { return mainBusPowered_; }
+    static bool requiresMainBus(Family family) noexcept;
 
     // --- Activities ---
     const ActivityRecord* activity(ActivityId id) const noexcept;
@@ -318,6 +324,7 @@ private:
     std::deque<ActivityRecord> ended_;
     std::uint32_t serial_ = 0;
     double now_ = 0.0; ///< the last step's time (a search a state change ends, ends then)
+    bool mainBusPowered_ = true; ///< MIL-STD-704F main IDG electrical power bus energized
     // stores
     std::vector<int> strikeCapability_, storeCapability_; ///< by payload: its strike and store management capabilities (-1: none)
     std::vector<StoreSlot> stores_;

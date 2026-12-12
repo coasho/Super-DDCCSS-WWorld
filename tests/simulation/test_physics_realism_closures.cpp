@@ -8,6 +8,7 @@
 #include "simulation/flight/AirframeIcing.h"
 #include "simulation/flight/NegativeGFuelFeed.h"
 #include "simulation/flight/PilotPhysiology.h"
+#include "simulation/flight/PowerBusModel.h"
 #include "simulation/flight/SurfaceUnitModel.h"
 #include "simulation/flight/TurbineStallModel.h"
 #include "simulation/flight_control/Atmosphere.h"
@@ -9683,6 +9684,507 @@ TEST_CASE("Pass 23: Undamaged over-G/overspeed breakup, turbine stall/relight, P
             std::array<double, 6> out{};
             const auto* s1 = w.vehicleState(b1);
             const auto* s2 = w.vehicleState(b2);
+            for (int k = 0; k < 3; ++k) {
+                out[static_cast<std::size_t>(k)] = s1->positionEcef[k];
+                out[static_cast<std::size_t>(k + 3)] = s2->positionEcef[k];
+            }
+            return out;
+        };
+        const auto d1 = runDet(1);
+        const auto d4 = runDet(4);
+        for (std::size_t k = 0; k < 6; ++k) CHECK(d1[k] == d4[k]);
+    }
+}
+
+TEST_CASE("Pass 24: Power-bus load shedding, ESDU 81009 OEI aero, gun cook-off/gun-gas stall, jammer thermal/pole roll-off & ITU-R P.453 k(Ns)",
+          "[physics][pass24]") {
+    // 1. Closure 1: MIL-STD-704F emergency electrical power-bus load-shedding & RAT hydraulic authority.
+    {
+        const auto norm = sim::evaluatePowerBus(2, 2, 0, false, 180.0);
+        CHECK(norm.mainBusPowered);
+        CHECK(!norm.ratDeployed);
+        CHECK(norm.hydraulicAuthority == Catch::Approx(1.0).margin(1e-12));
+
+        // Parked ground cold aircraft without total engine destruction retains APU / GPU power.
+        const auto parked = sim::evaluatePowerBus(1, 0, 0, true, 0.0);
+        CHECK(parked.mainBusPowered);
+        CHECK(!parked.ratDeployed);
+        CHECK(parked.hydraulicAuthority == Catch::Approx(1.0).margin(1e-12));
+
+        // Airborne all-engines-dead deploys RAT, sheds Main Bus, and scales hydraulic authority with CAS.
+        const auto ratFast = sim::evaluatePowerBus(1, 0, 0, false, 140.0);
+        const auto ratSlow = sim::evaluatePowerBus(1, 0, 0, false, 45.0);
+        const auto ratStall = sim::evaluatePowerBus(1, 0, 0, false, 30.0);
+        CHECK(!ratFast.mainBusPowered);
+        CHECK(ratFast.ratDeployed);
+        CHECK(ratFast.enginesWindmilling == 1);
+        CHECK(ratFast.hydraulicAuthority == Catch::Approx(0.78).margin(1e-9));
+        CHECK(ratSlow.hydraulicAuthority < ratFast.hydraulicAuthority);
+        CHECK(ratSlow.hydraulicAuthority > ratStall.hydraulicAuthority);
+        CHECK(ratStall.hydraulicAuthority == Catch::Approx(0.30).margin(1e-9));
+
+        // Live World verification: normal flight powers AirRadar & ESM; stratospheric flameout sheds AirRadar while preserving ESM.
+        auto opt = makeOpts("pass24-powerbus", 24001);
+        session::World w(opt);
+        session::VehicleSpec f16;
+        f16.name = "viper-bus";
+        f16.type = "jsbsim:f16c";
+        f16.initial.latitudeDeg = 35.0;
+        f16.initial.longitudeDeg = -117.0;
+        f16.initial.altitudeMslM = 5000.0;
+        f16.initial.airspeedTrueMs = 240.0;
+        f16.initial.headingDeg = 90.0;
+        const auto id = w.createVehicle(f16);
+        REQUIRE(id != 0u);
+
+        const auto* host = w.missionSystems(id);
+        REQUIRE(host != nullptr);
+        std::uint16_t radarIdx = 0xFFFFu, esmIdx = 0xFFFFu;
+        for (const auto& p : host->payloads()) {
+            if (p.family == ms::Family::AirRadar && radarIdx == 0xFFFFu) radarIdx = p.index;
+            if (p.family == ms::Family::Esm && esmIdx == 0xFFFFu) esmIdx = p.index;
+        }
+        REQUIRE(radarIdx != 0xFFFFu);
+        REQUIRE(esmIdx != 0xFFFFu);
+
+        ms::StateCommand onCmd{};
+        onCmd.state = ms::PayloadState::Operate;
+        onCmd.payload = radarIdx;
+        REQUIRE(w.submit(id, onCmd).status == control::CommandStatus::Accepted);
+        onCmd.payload = esmIdx;
+        REQUIRE(w.submit(id, onCmd).status == control::CommandStatus::Accepted);
+        w.step(120); // 4.0 s warm-up at 5 km -> both Operating
+        CHECK(w.powerBusState(id).mainBusPowered);
+        CHECK(host->payloads()[radarIdx].state == ms::PayloadState::Operate);
+        CHECK(host->payloads()[esmIdx].state == ms::PayloadState::Operate);
+
+        // Now force sustained stratospheric flameout by climbing/starting at 24 km with radar already armed:
+        // verify Main Bus sheds radar to Off while keeping ESM Operating, and refuses radar restart with Restricted.
+        auto optHi = makeOpts("pass24-powerbus-hi", 24002);
+        session::World wHi(optHi);
+        f16.initial.altitudeMslM = 24000.0;
+        f16.initial.airspeedTrueMs = 450.0;
+        const auto hiId = wHi.createVehicle(f16);
+        REQUIRE(hiId != 0u);
+        const auto* hiHost = wHi.missionSystems(hiId);
+        REQUIRE(hiHost != nullptr);
+        onCmd.payload = radarIdx;
+        REQUIRE(wHi.submit(hiId, onCmd).status == control::CommandStatus::Accepted);
+        onCmd.payload = esmIdx;
+        REQUIRE(wHi.submit(hiId, onCmd).status == control::CommandStatus::Accepted);
+        wHi.step(90); // 3.0 s at 24 km -> combustor flameout -> main bus shed!
+        const auto* hiSt = wHi.vehicleState(hiId);
+        REQUIRE(hiSt != nullptr);
+        CAPTURE(hiSt->altitudeMslM, hiSt->airspeedTrueMs, hiSt->crashed, hiSt->diverged, hiSt->throttlePosition[0],
+                wHi.turbineStallState(hiId).flamedOut, wHi.turbineStallState(hiId).stalled, wHi.turbineStallState(hiId).surgeMargin);
+        REQUIRE(wHi.turbineStallState(hiId).flamedOut);
+        const auto pb = wHi.powerBusState(hiId);
+        CHECK(!pb.mainBusPowered);
+        CHECK(pb.ratDeployed);
+        CHECK(pb.hydraulicAuthority <= 0.78 + 1e-9);
+        CHECK(hiHost->payloads()[radarIdx].state == ms::PayloadState::Off);
+        CHECK(hiHost->payloads()[esmIdx].state != ms::PayloadState::Off);
+        onCmd.payload = radarIdx;
+        const auto refused = wHi.submit(hiId, onCmd);
+        CHECK(refused.status != control::CommandStatus::Accepted);
+        CHECK(refused.reason == ms::Reason::Restricted);
+
+        // Reset restores normal IDG power and radar availability.
+        f16.initial.altitudeMslM = 5000.0;
+        REQUIRE(wHi.resetVehicle(hiId, &f16.initial));
+        CHECK(wHi.powerBusState(hiId).mainBusPowered);
+        CHECK(wHi.submit(hiId, onCmd).status == control::CommandStatus::Accepted);
+    }
+
+    // 2. Closure 2: ESDU 81009 / Roskam / Raymer dead-engine windmilling vs seized drag & OEI asymmetric yaw.
+    {
+        const double cdFighterWm = sim::deadEngineDragCoeff(0.7, false, false);
+        const double cdFighterSz = sim::deadEngineDragCoeff(0.7, false, true);
+        const double cdTransWm = sim::deadEngineDragCoeff(0.7, true, false);
+        const double cdTransSz = sim::deadEngineDragCoeff(0.7, true, true);
+        CHECK(cdFighterWm > 0.45);
+        CHECK(cdFighterSz > cdFighterWm * 1.35);
+        CHECK(cdTransWm > cdFighterWm * 2.0);
+        CHECK(cdTransSz <= 1.80 + 1e-12);
+
+        // Exact F-15C starboard engine geometry from f15c.damage.json: centre = (-5.8743, +0.65, +0.15), A = 0.657 m^2
+        sim::DeadEngineGeometry stbd{};
+        stbd.centreBodyM[0] = -5.8743;
+        stbd.centreBodyM[1] = 0.65;
+        stbd.centreBodyM[2] = 0.15;
+        stbd.inletAreaM2 = 0.657;
+        stbd.seized = true;
+        const double vAir[3] = {240.0, 0.0, 0.0};
+        const double cg[3] = {0.0, 0.0, 0.0};
+        double fStbd[3] = {0, 0, 0}, mStbd[3] = {0, 0, 0};
+        REQUIRE(sim::accumulateDeadEngineAero(&stbd, 1, 25000.0, 0.72, false, vAir, cg, fStbd, mStbd));
+        CHECK(fStbd[0] < -8000.0); // Substantial locked-rotor drag (> 8 kN at q = 25 kPa)
+        CHECK(mStbd[2] > 5000.0);  // +Mz = yaw right INTO dead starboard engine!
+
+        // Symmetric port engine produces exact opposite yaw moment.
+        sim::DeadEngineGeometry port = stbd;
+        port.centreBodyM[1] = -0.65;
+        double fPort[3] = {0, 0, 0}, mPort[3] = {0, 0, 0};
+        REQUIRE(sim::accumulateDeadEngineAero(&port, 1, 25000.0, 0.72, false, vAir, cg, fPort, mPort));
+        CHECK(fPort[0] == Catch::Approx(fStbd[0]).margin(1e-6));
+        CHECK(mPort[2] == Catch::Approx(-mStbd[2]).margin(1e-6));
+
+        // Backward tumbling airflow stays strictly dissipative (Fx > 0 when air flows aft-to-forward).
+        const double vBack[3] = {-100.0, 0.0, 0.0};
+        double fBack[3] = {0, 0, 0}, mBack[3] = {0, 0, 0};
+        REQUIRE(sim::accumulateDeadEngineAero(&stbd, 1, 5000.0, 0.3, false, vBack, cg, fBack, mBack));
+        CHECK(fBack[0] > 0.0);
+    }
+
+    // 3. Closure 3: Gun barrel thermal stoppage, MIL-STD-3029 single-barrel cook-off & gun-gas compressor stall.
+    {
+        auto readRep = [](const ms::Model& m, std::string_view key) -> double {
+            std::vector<ms::PayloadValue> vals;
+            m.report(vals);
+            for (const auto& v : vals)
+                if (v.name == key) return v.value;
+            return std::numeric_limits<double>::quiet_NaN();
+        };
+        auto makeGunCard = [](const char* id, double cal, double rof, double muz, double mass, int cap) {
+            ms::Card c;
+            c.id = id;
+            c.family = ms::Family::Gun;
+            c.parameters["calibre_m"].value = cal;
+            c.parameters["rate_of_fire_rpm"].value = rof;
+            c.parameters["muzzle_velocity_ms"].value = muz;
+            c.parameters["projectile_kg"].value = mass;
+            c.parameters["shed_mass_kg"].value = mass * 1.55;
+            c.parameters["capacity"].value = static_cast<double>(cap);
+            return c;
+        };
+        struct DummyScene final : ms::Scene {
+            std::vector<ms::Emission> em;
+            sim::EnvironmentState env{};
+            std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+            double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+            double pathLossDb(std::uint32_t, double) const override { return 100.0; }
+            const std::vector<ms::Emission>& emissions() const override { return em; }
+            const sim::EnvironmentState& environment() const override { return env; }
+        } scene;
+        sim::VehicleState own{};
+        own.altitudeMslM = 2000.0;
+        own.airspeedTrueMs = 200.0;
+        Rng rng(24003);
+
+        // Single-barrel closed-bolt GSh-30-1: sustained dump past 800 K triggers thermal stoppage & MIL-STD-3029 cook-off!
+        auto gsh = ms::gun::makeGun(makeGunCard("gsh-30-1", 0.030, 1500.0, 860.0, 0.390, 260), 1);
+        ms::PayloadTask dump{};
+        dump.kind = ms::TaskKind::Fire;
+        dump.rounds = 240;
+        REQUIRE(gsh->begin(dump, 0.0) == ms::Reason::None);
+        ms::GunBurst gb{};
+        double t = 0.0;
+        bool stoppedEarly = false;
+        for (int k = 1; k <= 240; ++k) {
+            t = k * 0.05;
+            gsh->step(t, own, scene, rng);
+            (void)gsh->takeBurst(gb);
+            if (gsh->finished() == ms::Reason::Restricted) {
+                stoppedEarly = true;
+                break;
+            }
+        }
+        CHECK(stoppedEarly);
+        CHECK(readRep(*gsh, "thermal_stoppage") == Catch::Approx(1.0));
+        CHECK(readRep(*gsh, "rounds_remaining") > 20.0);
+        // Immediate re-fire while thermally locked out is refused with Restricted.
+        CHECK(gsh->begin(dump, t + 0.05) == ms::Reason::Restricted);
+
+        // Hot chamber soak above 680 K on closed-bolt single-barrel gun triggers 1 spontaneous cook-off round!
+        int cookOffTaken = 0;
+        for (int k = 1; k <= 80; ++k) {
+            t += 0.05;
+            gsh->step(t, own, scene, rng);
+            if (gsh->takeBurst(gb)) cookOffTaken += gb.rounds;
+        }
+        CHECK(cookOffTaken == 1);
+        CHECK(readRep(*gsh, "cookoff_rounds") == Catch::Approx(1.0));
+
+        // Forced ram-air cooling clears thermal stoppage once barrel drops below 600 K.
+        own.airspeedTrueMs = 320.0;
+        for (int k = 1; k <= 400; ++k) {
+            t += 0.25;
+            gsh->step(t, own, scene, rng);
+        }
+        CHECK(readRep(*gsh, "barrel_temp_k") <= 600.0);
+        CHECK(readRep(*gsh, "thermal_stoppage") == Catch::Approx(0.0));
+        ms::PayloadTask tap{};
+        tap.kind = ms::TaskKind::Fire;
+        tap.rounds = 5;
+        CHECK(gsh->begin(tap, t + 0.05) == ms::Reason::None);
+
+        // Open-bolt rotary M61A1 (6 barrels) clears chambers on pause -> zero cook-off when paused hot!
+        auto m61 = ms::gun::makeGun(makeGunCard("m61a1", 0.020, 6000.0, 1050.0, 0.101, 700), 1);
+        ms::PayloadTask hot450{};
+        hot450.kind = ms::TaskKind::Fire;
+        hot450.rounds = 450;
+        REQUIRE(m61->begin(hot450, 0.0) == ms::Reason::None);
+        double tm = 0.0;
+        for (int k = 1; k <= 120; ++k) {
+            tm = k * 0.05;
+            m61->step(tm, own, scene, rng);
+            (void)m61->takeBurst(gb);
+        }
+        CHECK(readRep(*m61, "barrel_temp_k") > 680.0);
+        int rotaryCookOff = 0;
+        for (int k = 1; k <= 100; ++k) {
+            tm += 0.05;
+            m61->step(tm, own, scene, rng);
+            if (m61->takeBurst(gb)) rotaryCookOff += gb.rounds;
+        }
+        CHECK(rotaryCookOff == 0);
+        CHECK(readRep(*m61, "cookoff_rounds") == Catch::Approx(0.0));
+
+        // Propellant gun-gas ingestion into TurbineStallModel:
+        // safe during normal low-alt 20 mm tactical burst; stalls during sustained high-alt thin-air heavy burst!
+        sim::TurbineStallModel lowAltStall, hiAltStall;
+        lowAltStall.configure(sim::TurbineClass::AgileFighter);
+        hiAltStall.configure(sim::TurbineClass::AgileFighter);
+        sim::TurbineStallEnv lowEnv{0.08, 0.0, 240.0, 210.0, 3000.0, 70121.0, 0.85, false};
+        sim::TurbineStallEnv hiEnv{0.12, 0.0, 175.0, 95.0, 12500.0, 17874.0, 0.90, false};
+        for (int k = 0; k < 25; ++k) { // 0.83 s tactical burst at 3 km (M61A1 5.5 kg/s propellant)
+            lowAltStall.injectGunGas(5.5 / 30.0, 0.909, lowEnv.airspeedTrueMs);
+            lowAltStall.step(lowEnv, 1.0 / 30.0);
+        }
+        CHECK(!lowAltStall.state().stalled);
+        CHECK(lowAltStall.state().surgeMargin > 0.50);
+
+        for (int k = 0; k < 45; ++k) { // 1.5 s sustained burst at 12.5 km thin air (rho = 0.289 kg/m^3)
+            hiAltStall.injectGunGas(5.5 / 30.0, 0.289, hiEnv.airspeedTrueMs);
+            hiAltStall.step(hiEnv, 1.0 / 30.0);
+        }
+        CHECK(hiAltStall.state().stalled);
+        CHECK(hiAltStall.state().thrustScale < 0.50);
+
+        // Live World causal coupling: high-altitude F-16C firing M61A1 erodes turbine surge margin.
+        auto optGun = makeOpts("pass24-gungas", 24004);
+        session::World wGun(optGun);
+        session::VehicleSpec f16g;
+        f16g.name = "viper-gun";
+        f16g.type = "jsbsim:f16c";
+        f16g.initial.latitudeDeg = 35.0;
+        f16g.initial.longitudeDeg = -117.0;
+        f16g.initial.altitudeMslM = 12500.0;
+        f16g.initial.airspeedTrueMs = 190.0;
+        f16g.initial.headingDeg = 90.0;
+        const auto gid = wGun.createVehicle(f16g);
+        REQUIRE(gid != 0u);
+        holdLevel(wGun, gid, 90.0, 190.0);
+        const auto* gHost = wGun.missionSystems(gid);
+        REQUIRE(gHost != nullptr);
+        std::uint16_t gunIdx = 0xFFFFu;
+        for (const auto& p : gHost->payloads()) {
+            if (p.family == ms::Family::Gun) { gunIdx = p.index; break; }
+        }
+        REQUIRE(gunIdx != 0xFFFFu);
+        ms::StateCommand gunOn{};
+        gunOn.payload = gunIdx;
+        gunOn.state = ms::PayloadState::Operate;
+        REQUIRE(wGun.submit(gid, gunOn).status == control::CommandStatus::Accepted);
+        wGun.step(10);
+        CHECK(wGun.turbineStallState(gid).surgeMargin == Catch::Approx(1.0).margin(1e-6));
+        ms::PayloadTask fireTask{};
+        fireTask.payload = gunIdx;
+        fireTask.kind = ms::TaskKind::Fire;
+        fireTask.rounds = 180;
+        REQUIRE(wGun.submit(gid, fireTask).status == control::CommandStatus::Accepted);
+        wGun.step(45); // 1.5 s continuous firing at 12.5 km
+        CHECK(wGun.turbineStallState(gid).surgeMargin < 0.80);
+    }
+
+    // 4. Closure 4: RF ECM jammer TWT/SSPA thermal duty-cycle & all-round zenith/nadir antenna pole roll-off.
+    {
+        auto readRep = [](const ms::Model& m, std::string_view key) -> double {
+            std::vector<ms::PayloadValue> vals;
+            m.report(vals);
+            for (const auto& v : vals)
+                if (v.name == key) return v.value;
+            return std::numeric_limits<double>::quiet_NaN();
+        };
+        ms::Card jamCard;
+        jamCard.id = "alq-99-test";
+        jamCard.family = ms::Family::ElectronicAttack;
+        jamCard.parameters["power_w"].value = 1000.0;
+        jamCard.parameters["peak_gain_dbi"].value = 12.0;
+        jamCard.parameters["sidelobe_dbi"].value = -6.0;
+        jamCard.parameters["frequency_min_hz"].value = 2.0e9;
+        jamCard.parameters["frequency_max_hz"].value = 18.0e9;
+        jamCard.parameters["drfm_capable"].value = 1.0;
+
+        struct JamScene final : ms::Scene {
+            std::vector<ms::Emission> em;
+            sim::EnvironmentState env{};
+            std::size_t targets(std::uint32_t*, const sim::VehicleState**, std::size_t) const override { return 0; }
+            double sigma(std::uint32_t, double, double, double&) const override { return 0.0; }
+            double pathLossDb(std::uint32_t, double) const override { return 100.0; }
+            const std::vector<ms::Emission>& emissions() const override { return em; }
+            const sim::EnvironmentState& environment() const override { return env; }
+        } scene;
+        sim::VehicleState own{};
+        own.altitudeMslM = 5000.0;
+        own.airspeedTrueMs = 180.0;
+        Rng rng(24005);
+
+        auto cwJam = ms::ea::makeJammer(jamCard, 1);
+        auto drfmJam = ms::ea::makeJammer(jamCard, 1);
+        ms::PayloadTask cwTask{};
+        cwTask.kind = ms::TaskKind::Jam;
+        cwTask.frequencyHz = 10.0e9;
+        cwTask.bandwidthHz = 200.0e6;
+        REQUIRE(cwJam->begin(cwTask, 0.0) == ms::Reason::None);
+        ms::EaDeceptionCommandV1 drfmCmd{};
+        drfmCmd.mode = ms::EaDeceptionModeV1::Rgpo;
+        drfmCmd.frequencyHz = 10.0e9;
+        drfmCmd.bandwidthHz = 50.0e6;
+        drfmCmd.rangePullRateMs = 100.0;
+        drfmCmd.rangePullMaxM = 1200.0;
+        REQUIRE(drfmJam->beginDeception(drfmCmd, 0.0) == ms::Reason::None);
+
+        ms::Emission emOut{};
+        // Short burst (15 s): exact 1.0x rated power (zero regression for tactical bursts).
+        for (int k = 0; k <= 15; ++k) {
+            cwJam->step(static_cast<double>(k), own, scene, rng);
+            drfmJam->step(static_cast<double>(k), own, scene, rng);
+        }
+        REQUIRE(cwJam->emission(emOut));
+        CHECK(emOut.powerW == Catch::Approx(1000.0).margin(1e-6));
+        CHECK(readRep(*cwJam, "thermal_scale") == Catch::Approx(1.0).margin(1e-9));
+
+        // Sustained nonstop CW barrage (to 140 s) triggers smooth TWT power foldback then thermal lockout,
+        // while pulsed DRFM repeater stays cool at 1.0x rated power!
+        bool sawDerate = false, sawLockout = false;
+        double t = 15.0;
+        for (int k = 1; k <= 140; ++k) {
+            t = 15.0 + static_cast<double>(k);
+            cwJam->step(t, own, scene, rng);
+            drfmJam->step(t, own, scene, rng);
+            const double sc = readRep(*cwJam, "thermal_scale");
+            const double lo = readRep(*cwJam, "thermal_lockout");
+            if (sc < 0.95 && lo < 0.5) sawDerate = true;
+            if (lo > 0.5) {
+                sawLockout = true;
+                CHECK(!cwJam->emission(emOut));
+                break;
+            }
+        }
+        CHECK(sawDerate);
+        CHECK(sawLockout);
+        CHECK(readRep(*drfmJam, "thermal_lockout") == Catch::Approx(0.0));
+        CHECK(readRep(*drfmJam, "thermal_scale") == Catch::Approx(1.0).margin(1e-9));
+
+        // Continued stepping during lockout cools collector below 360 K and auto-recovers transmission.
+        bool recovered = false;
+        for (int k = 1; k <= 120; ++k) {
+            t += 1.0;
+            cwJam->step(t, own, scene, rng);
+            if (readRep(*cwJam, "thermal_lockout") < 0.5 && cwJam->emission(emOut)) {
+                recovered = true;
+                break;
+            }
+        }
+        CHECK(recovered);
+
+        // All-round airborne jammer zenith/nadir cone-of-silence roll-off vs horizontal level aspect.
+        sim::VehicleState tx{};
+        tx.positionEcef[0] = 6.4e6;
+        // Identity body-to-ECEF: body +x=ECEF+x, +y=ECEF+y, +z(down)=ECEF+z -> body up = ECEF-z
+        tx.rotationBodyToEcef[0] = 1.0;
+        tx.rotationBodyToEcef[4] = 1.0;
+        tx.rotationBodyToEcef[8] = 1.0;
+        ms::Emission omniJam{};
+        omniJam.mode = ms::EmitterMode::Jammer;
+        omniJam.allRound = true;
+        omniJam.peakGainDbi = 3.0;
+        omniJam.sidelobeDbi = -12.0;
+        omniJam.elevationCentreRad = 0.0;
+        omniJam.elevationHalfWidthRad = 0.5 * 3.14159265358979323846;
+        omniJam.state = &tx;
+
+        const double ptHorizon[3] = {6.4e6 + 10000.0, 0.0, 0.0};        // el = 0 deg -> full 3 dBi
+        const double pt30Deg[3] = {6.4e6 + 8660.25, 0.0, -5000.0};      // el = +30 deg <= 55 deg -> full 3 dBi
+        const double pt75Deg[3] = {6.4e6 + 2588.19, 0.0, -9659.26};     // el = +75 deg -> dipole roll-off
+        const double ptZenith[3] = {6.4e6, 0.0, -10000.0};              // el = +90 deg -> cone-of-silence sidelobe
+        const double ptNadir[3] = {6.4e6, 0.0, 10000.0};                // el = -90 deg -> cone-of-silence sidelobe
+        CHECK(omniJam.gainTowardsDbi(ptHorizon) == Catch::Approx(3.0).margin(1e-12));
+        CHECK(omniJam.gainTowardsDbi(pt30Deg) == Catch::Approx(3.0).margin(1e-12));
+        const double g75 = omniJam.gainTowardsDbi(pt75Deg);
+        CHECK(g75 < 3.0 - 5.0);
+        CHECK(g75 > -12.0);
+        CHECK(omniJam.gainTowardsDbi(ptZenith) == Catch::Approx(-12.0).margin(1e-12));
+        CHECK(omniJam.gainTowardsDbi(ptNadir) == Catch::Approx(-12.0).margin(1e-12));
+    }
+
+    // 5. Closure 5: ITU-R P.453-14 refractivity-driven effective Earth radius k(N_s) & horizon shift.
+    {
+        const double reStd = ms::rf::effectiveEarthRadiusM(301.0);
+        const double reDry = ms::rf::effectiveEarthRadiusM(250.0);
+        const double reTrop = ms::rf::effectiveEarthRadiusM(400.0);
+        CHECK(reStd == 6371e3 * 4.0 / 3.0); // Exact 0-ULP at standard N_s = 301
+        CHECK(reDry < reStd);
+        CHECK(reTrop > reStd * 1.25);
+
+        // Over smooth ocean at 88 km range with both antennas at 100 m MSL (standard 4/3 horizon ~= 82.5 km):
+        // super-refractive humid maritime air (N_s=400) clears the horizon while dry air (N_s=250) deepens masking.
+        const ms::rf::Terminal a{0.0, 0.0, 100.0};
+        const ms::rf::Terminal b{0.0, 88000.0 / 6378137.0, 100.0};
+        ms::rf::PathOptions oStd{}, oDry{}, oTrop{};
+        oStd.frequencyHz = oDry.frequencyHz = oTrop.frequencyHz = 10.0e9;
+        oStd.surfaceRefractivity = 301.0;
+        oDry.surfaceRefractivity = 250.0;
+        oTrop.surfaceRefractivity = 400.0;
+        const auto pStd = ms::rf::computePath(a, b, oStd);
+        const auto pDry = ms::rf::computePath(a, b, oDry);
+        const auto pTrop = ms::rf::computePath(a, b, oTrop);
+        const auto pTropRev = ms::rf::computePath(b, a, oTrop);
+        CHECK(pStd.terrainMasked);
+        CHECK(pDry.clearanceM < pStd.clearanceM);
+        CHECK(!pTrop.terrainMasked);
+        CHECK(pTrop.clearanceM > 0.0);
+        CHECK(pTrop.basicDb < pStd.basicDb - 1.0);
+        CHECK(pDry.basicDb > pStd.basicDb + 0.5);
+        CHECK(pTrop.basicDb == Catch::Approx(pTropRev.basicDb).margin(1e-9)); // Exact reciprocity
+    }
+
+    // 6. Closure 6: Track fusion fast-path equivalence & World workers=1 vs 4 bit-exact determinism.
+    {
+        ms::track::Fusion fA, fB;
+        CHECK(fA.empty());
+        fA.advanceEmpty(1.0);
+        fB.advance(1.0, {});
+        CHECK(fA.snapshot().empty());
+        CHECK(fB.snapshot().empty());
+
+        auto runDet = [](unsigned workers) {
+            auto opt = makeOpts("pass24-det", 24099);
+            opt.workers = workers;
+            session::World w(opt);
+            sim::EnvironmentState env = w.environment();
+            env.humidity = 0.82;
+            env.temperatureSeaLevelK = 303.15;
+            w.setEnvironment(env);
+            session::VehicleSpec f15;
+            f15.name = "eagle-1";
+            f15.type = "jsbsim:f15c";
+            f15.initial.latitudeDeg = 35.0;
+            f15.initial.longitudeDeg = -117.0;
+            f15.initial.altitudeMslM = 5000.0;
+            f15.initial.airspeedTrueMs = 240.0;
+            f15.initial.headingDeg = 90.0;
+            const auto e1 = w.createVehicle(f15);
+            f15.name = "eagle-2";
+            f15.initial.latitudeDeg = 35.05;
+            const auto e2 = w.createVehicle(f15);
+            REQUIRE(e1 != 0u);
+            REQUIRE(e2 != 0u);
+            w.step(90);
+            std::array<double, 6> out{};
+            const auto* s1 = w.vehicleState(e1);
+            const auto* s2 = w.vehicleState(e2);
             for (int k = 0; k < 3; ++k) {
                 out[static_cast<std::size_t>(k)] = s1->positionEcef[k];
                 out[static_cast<std::size_t>(k + 3)] = s2->positionEcef[k];

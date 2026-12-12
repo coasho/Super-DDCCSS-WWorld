@@ -10,6 +10,15 @@ namespace {
 
 constexpr double kPi = geom::kPi;
 constexpr double kDeg = kPi / 180.0;
+constexpr double kTwtDerateStartK = 375.0; // ~102 C TWT/SSPA collector thermal power-foldback onset (Adamy/Schleher)
+constexpr double kTwtLockoutK = 415.0;     // ~142 C TWT helix/collector over-temperature protection cutoff
+constexpr double kTwtRecoverK = 360.0;     // ~87 C hysteresis cool-down reset threshold
+
+double localAmbientTempK(double altitudeMslM, double seaLevelK) noexcept {
+    const double tSl = (std::isfinite(seaLevelK) && seaLevelK > 180.0 && seaLevelK < 340.0) ? seaLevelK : 288.15;
+    const double h = std::isfinite(altitudeMslM) ? std::max(0.0, altitudeMslM) : 0.0;
+    return std::max(216.65, tSl - 0.0065 * std::min(h, 11000.0));
+}
 
 // Generic RF self-protection jammer fallback used only when a synthetic card omits parameters;
 // all maintained electronic_attack cards declare their own parameters in assets/payloads/*.json.
@@ -188,7 +197,51 @@ public:
         contactAcquired_ = true;
     }
 
-    void step(double now, const sim::VehicleState& own, const Scene&, Rng&) override {
+    void step(double now, const sim::VehicleState& own, const Scene& scene, Rng&) override {
+        const double tAmbK = localAmbientTempK(own.altitudeMslM, scene.environment().temperatureSeaLevelK);
+        if (!twtTempInit_) {
+            twtTempK_ = tAmbK;
+            twtTempInit_ = true;
+        }
+        const double dt = hasStepTime_ ? std::clamp(now - lastStepS_, 0.0, 2.0) : 0.0;
+        lastStepS_ = now;
+        hasStepTime_ = true;
+
+        // TWT / SSPA collector thermal duty-cycle dynamics (Adamy EW 101/102, Schleher):
+        // continuous CW noise barrage (duty=1.0) drives full waste heat vs pulsed DRFM repeater (duty=0.25),
+        // rejected into ambient ram airflow scaled by (rho/rho0 * TAS/200)^0.6.
+        if (dt > 0.0) {
+            const bool radiating = active_ && contactAcquired_ && !thermalLockout_ && !own.crashed && !own.diverged;
+            const double rhoRatio = geom::densityRatio(std::isfinite(own.altitudeMslM) ? std::max(0.0, own.altitudeMslM) : 0.0);
+            const double tasMs = std::isfinite(own.airspeedTrueMs) ? std::max(0.0, own.airspeedTrueMs) : 0.0;
+            const double coolFactor = 0.25 + 0.75 * std::pow(std::max(0.0, rhoRatio * tasMs / 200.0), 0.6);
+            const double tauCoolS = 65.0 / coolFactor;
+            double heatRateKs = 0.0;
+            if (radiating) {
+                const double duty = (deceptionMode_ == EaDeceptionModeV1::Noise) ? 1.0 : 0.25;
+                // Class-A/AB TWT/SSPA beam/bias waste heat retains ~55% quiescent dissipation under RF foldback.
+                heatRateKs = 3.2 * duty * (0.55 + 0.45 * thermalScale_);
+            }
+            const double tEq = tAmbK + heatRateKs * tauCoolS;
+            twtTempK_ = tEq + (twtTempK_ - tEq) * std::exp(-dt / tauCoolS);
+            if (twtTempK_ < tAmbK) twtTempK_ = tAmbK;
+
+            if (thermalLockout_) {
+                if (twtTempK_ <= kTwtRecoverK) thermalLockout_ = false;
+            } else if (twtTempK_ >= kTwtLockoutK) {
+                thermalLockout_ = true;
+            }
+
+            if (thermalLockout_) {
+                thermalScale_ = 0.0;
+            } else if (twtTempK_ <= kTwtDerateStartK) {
+                thermalScale_ = 1.0;
+            } else {
+                const double frac = std::clamp((twtTempK_ - kTwtDerateStartK) / (kTwtLockoutK - kTwtDerateStartK), 0.0, 1.0);
+                thermalScale_ = 1.0 - 0.65 * frac; // Smooth foldback to 0.35x (-4.5 dB ERP) before lockout
+            }
+        }
+
         if (!active_) return;
         if (own.crashed || own.diverged) {
             active_ = false;
@@ -206,11 +259,11 @@ public:
     void idle(double now) override { stop(now); }
 
     bool emission(Emission& out) const override {
-        if (!active_ || !contactAcquired_) return false;
+        if (!active_ || !contactAcquired_ || thermalLockout_ || !(thermalScale_ > 0.0)) return false;
         out.mode = EmitterMode::Jammer;
         out.frequencyHz = frequencyHz_;
         out.bandwidthHz = bandwidthHz_;
-        out.powerW = powerW_;
+        out.powerW = powerW_ * thermalScale_;
         out.peakPowerW = 0.0; // Continuous noise jamming: average power equals instantaneous power.
         out.peakGainDbi = allRound_ ? std::min(peakGainDbi_, 3.0) : peakGainDbi_;
         out.sidelobeDbi = sidelobeDbi_;
@@ -234,11 +287,12 @@ public:
     }
 
     void report(std::vector<PayloadValue>& out) const override {
-        const bool radiating = active_ && contactAcquired_;
+        const bool radiating = active_ && contactAcquired_ && !thermalLockout_ && (thermalScale_ > 0.0);
+        const double effPowerW = radiating ? (powerW_ * thermalScale_) : 0.0;
         const double gain = allRound_ ? std::min(peakGainDbi_, 3.0) : peakGainDbi_;
-        const double erpDbw = radiating ? (10.0 * std::log10(std::max(powerW_, 1e-12)) + gain) : -std::numeric_limits<double>::infinity();
+        const double erpDbw = radiating ? (10.0 * std::log10(std::max(effPowerW, 1e-12)) + gain) : -std::numeric_limits<double>::infinity();
         out.push_back({"active", radiating ? 1.0 : 0.0, ""});
-        out.push_back({"power", radiating ? powerW_ : 0.0, "W"});
+        out.push_back({"power", effPowerW, "W"});
         out.push_back({"frequency", radiating ? frequencyHz_ : std::numeric_limits<double>::quiet_NaN(), "Hz"});
         out.push_back({"bandwidth", radiating ? bandwidthHz_ : std::numeric_limits<double>::quiet_NaN(), "Hz"});
         out.push_back({"erp", radiating ? erpDbw : std::numeric_limits<double>::quiet_NaN(), "dBW"});
@@ -246,6 +300,9 @@ public:
         out.push_back({"band_max", bandMaxHz_, "Hz"});
         out.push_back({"deception_mode", radiating ? static_cast<double>(deceptionMode_) : 0.0, ""});
         out.push_back({"false_targets", radiating ? static_cast<double>(falseTargetCount_) : 0.0, ""});
+        out.push_back({"twt_temp_k", twtTempK_, "K"});
+        out.push_back({"thermal_scale", thermalScale_, "1"});
+        out.push_back({"thermal_lockout", thermalLockout_ ? 1.0 : 0.0, "1"});
     }
 
 private:
@@ -285,6 +342,12 @@ private:
     double velocityPullRateMs2_ = 0.0;
     double velocityPullMaxMs_ = 0.0;
     double falseTargetRcsM2_ = std::numeric_limits<double>::quiet_NaN();
+    bool twtTempInit_ = false;
+    bool hasStepTime_ = false;
+    bool thermalLockout_ = false;
+    double lastStepS_ = 0.0;
+    double twtTempK_ = 288.15;
+    double thermalScale_ = 1.0;
 };
 
 } // namespace

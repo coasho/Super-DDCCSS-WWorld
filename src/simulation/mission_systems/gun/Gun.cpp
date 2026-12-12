@@ -16,6 +16,9 @@ constexpr double kStefanBoltzmann = 5.670374419e-8;
 constexpr double kBarrelEmissivity = 0.72; // Parkerized / blackened gun steel
 constexpr double kThermalDispersionOnsetK = 500.0; // ~227 C bore-whip / thermal droop onset
 constexpr double kThermalWarningK = 620.0;         // ~347 C cook-off / severe overheat warning
+constexpr double kCookOffThresholdK = 680.0;       // ~407 C closed-bolt hot-chamber nitrocellulose cook-off soak (MIL-STD-3029)
+constexpr double kThermalStoppageK = 800.0;        // ~527 C Cr-Mo-V steel thermal bind / cook-off safety lockout
+constexpr double kThermalResumeK = 600.0;          // ~327 C hysteresis cool-down clearance for thermal lockout
 constexpr double kThermalSevereK = 820.0;          // ~547 C cherry-hot sustained barrel abuse
 
 double localAmbientTempK(double altitudeMslM, double seaLevelK) noexcept {
@@ -40,6 +43,7 @@ public:
         if (task.rounds < 0) return Reason::InvalidParameter;
         if (std::isfinite(task.durationS) && !(task.durationS > 0.0)) return Reason::InvalidParameter;
         if (roundsRemaining_ <= 0) return Reason::Expended;
+        if (thermalStoppage_) return Reason::Restricted;
 
         firing_ = true;
         finishedReason_ = Reason::None;
@@ -107,6 +111,9 @@ public:
             barrelTempK_ = tAmbK;
         }
         overheated_ = (barrelTempK_ >= kThermalWarningK);
+        if (thermalStoppage_ && barrelTempK_ <= kThermalResumeK) {
+            thermalStoppage_ = false;
+        }
 
         if (own.crashed || own.diverged) {
             if (firing_) {
@@ -115,9 +122,39 @@ public:
                 roundAccumulator_ = 0.0;
                 finishedReason_ = Reason::PayloadFailed;
             }
+            chamberHotLoaded_ = false;
+            cookOffSoak_ = 0.0;
             return;
         }
         if (!firing_) {
+            // MIL-STD-3029 hot-gun chamber cook-off on single-barrel closed-bolt autocannons
+            // (open-bolt rotary Gatlings declutch & clear their chambers on trigger release).
+            if (spec_.barrels == 1 && chamberHotLoaded_ && roundsRemaining_ > 0 && barrelTempK_ >= kCookOffThresholdK) {
+                cookOffSoak_ += dt * (1.0 + (barrelTempK_ - kCookOffThresholdK) / 100.0);
+                if (cookOffSoak_ >= 2.5) {
+                    --roundsRemaining_;
+                    ++roundsFiredTotal_;
+                    ++cookOffRoundsTotal_;
+                    ++pendingBurstRounds_;
+                    pendingShedKg_ += spec_.shedMassPerRoundKg;
+                    barrelTempK_ = std::min(1400.0, barrelTempK_ + heatPerRoundJ_ / barrelHeatCapJK_);
+                    peakBarrelTempK_ = std::max(peakBarrelTempK_, barrelTempK_);
+                    overheated_ = (barrelTempK_ >= kThermalWarningK);
+                    chamberHotLoaded_ = false;
+                    cookOffSoak_ = 0.0;
+                }
+            } else {
+                cookOffSoak_ = std::max(0.0, cookOffSoak_ - 0.5 * dt);
+            }
+            return;
+        }
+        cookOffSoak_ = 0.0;
+
+        if (thermalStoppage_) {
+            firing_ = false;
+            burstTarget_ = 0;
+            roundAccumulator_ = 0.0;
+            finishedReason_ = Reason::Restricted;
             return;
         }
 
@@ -136,10 +173,19 @@ public:
                 burstFired_ += due;
                 pendingBurstRounds_ += due;
                 pendingShedKg_ += static_cast<double>(due) * spec_.shedMassPerRoundKg;
+                if (spec_.barrels == 1 && roundsRemaining_ > 0) chamberHotLoaded_ = true;
                 // Propellant gas bore heat transfer (~9-10% propellant chemical energy ~= 0.24 * muzzle KE; Lawton 2001).
                 barrelTempK_ = std::min(1400.0, barrelTempK_ + (static_cast<double>(due) * heatPerRoundJ_) / barrelHeatCapJK_);
                 peakBarrelTempK_ = std::max(peakBarrelTempK_, barrelTempK_);
                 overheated_ = (barrelTempK_ >= kThermalWarningK);
+                if (barrelTempK_ >= kThermalStoppageK) {
+                    thermalStoppage_ = true;
+                    firing_ = false;
+                    burstTarget_ = 0;
+                    roundAccumulator_ = 0.0;
+                    finishedReason_ = Reason::Restricted;
+                    return;
+                }
             }
         }
 
@@ -189,6 +235,8 @@ public:
         out.push_back({"ammunition_mass_kg", static_cast<double>(roundsRemaining_) * spec_.shedMassPerRoundKg, "kg"});
         out.push_back({"barrel_temp_k", barrelTempK_, "K"});
         out.push_back({"barrel_overheated", overheated_ ? 1.0 : 0.0, "1"});
+        out.push_back({"thermal_stoppage", thermalStoppage_ ? 1.0 : 0.0, "1"});
+        out.push_back({"cookoff_rounds", static_cast<double>(cookOffRoundsTotal_), "rounds"});
         out.push_back({"dispersion_factor", thermalDispersionFactor(barrelTempK_), "1"});
     }
 
@@ -201,6 +249,10 @@ private:
     bool tempInitialized_ = false;
     bool hasStepTime_ = false;
     bool overheated_ = false;
+    bool thermalStoppage_ = false;
+    bool chamberHotLoaded_ = false;
+    double cookOffSoak_ = 0.0;
+    int cookOffRoundsTotal_ = 0;
     double barrelHeatCapJK_ = 9000.0;
     double barrelExtAreaM2_ = 0.8;
     double heatPerRoundJ_ = 15000.0;
