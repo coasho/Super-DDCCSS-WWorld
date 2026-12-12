@@ -108,6 +108,11 @@ public:
             finished_ = Reason::GoalReached;
         }
 
+        const double cLat = std::cos(own.latitudeRad), sLat = std::sin(own.latitudeRad);
+        const double cLon = std::cos(own.longitudeRad), sLon = std::sin(own.longitudeRad);
+        const double sensorUp[3] = {cLat * cLon, cLat * sLon, sLat};
+        anySolarBlinded_ = false;
+
         // Gather all closing or burning incoming missiles within field of regard and optical LOS,
         // sorted nearest-first so multi-turret LAIRCM fits (e.g. KC-46A/C-17A/E-7A) engage up to
         // `turrets_` distinct threats simultaneously.
@@ -155,6 +160,14 @@ public:
                 const double weatherTau = optical::weatherOpticalTransmittance(
                     range, own.altitudeMslM, t.altitudeMslM, scene.environment(), lowUm_, highUm_);
                 if (weatherTau < 0.05) continue;
+                // MWIR fine-track camera solar exclusion blinding (AAQ-24 LAIRCM / CIRCM ~6-7 deg solar cone):
+                // exact 0-ULP no-op when epochUtcSeconds <= 0, night, or overcast cloud blocks the Sun.
+                const double solarGlare = optical::solarGlareNoiseFactor(
+                    los, sensorUp, own.altitudeMslM, lowUm_, highUm_, scene.environment(), now);
+                if (solarGlare > 20.0) {
+                    anySolarBlinded_ = true;
+                    continue;
+                }
                 double body[3];
                 geom::toBody(own, los, body);
                 double az = 0.0, el = 0.0;
@@ -235,7 +248,20 @@ public:
         }
 
         // Step finite-rate spherical great-circle servo slew (SLERP on S^2), exact spherical fine-track
-        // FOV gating (avoiding nadir/zenith cos(el) azimuth distortion), acquisition lock latency, and MWIR modulation.
+        // FOV gating (avoiding nadir/zenith cos(el) azimuth distortion), acquisition lock latency,
+        // MWIR solar exclusion check on cued lines of sight, and QCL/DPSS laser thermal duty-cycle.
+        const double ambK = optical::isaTemperatureK(own.altitudeMslM, scene.environment().temperatureSeaLevelK);
+        const double airspeedMs = std::max(0.0, std::isfinite(own.airspeedTrueMs) ? own.airspeedTrueMs : 0.0);
+        const double rhoRatio = std::clamp(std::exp(-std::max(own.altitudeMslM, 0.0) / 8500.0), 0.05, 1.2);
+        const double pNom = std::max(laserPowerW_, 1.0);
+        // QCL/DPSS MWIR head thermal node: ~14% wall-plug efficiency (~6x waste heat), Hilpert forced-convection
+        // cooling scaled by (rho*V)^0.6, derating from 100% to 60% over 345..360 K and thermal lockout at 360 K (recovery at 338 K).
+        constexpr double kDerateK = 345.0;
+        constexpr double kLockoutK = 360.0;
+        constexpr double kRecoverK = 338.0;
+        const double cThJK = 3.2 * pNom;
+        const double hCoolWK = (0.015 + 0.028 * std::pow(rhoRatio * std::clamp(airspeedMs / 150.0, 0.05, 3.0), 0.6)) * pNom;
+
         auto azElToDir = [](double az, double el, double out[3]) noexcept {
             const double ce = std::cos(el);
             out[0] = ce * std::cos(az);
@@ -244,6 +270,30 @@ public:
         };
         for (std::size_t ti = 0; ti < turrets_; ++ti) {
             TurretHead& h = heads_[ti];
+            if (!h.tempInitialized) {
+                h.laserTempK = ambK;
+                h.tempInitialized = true;
+            }
+            h.solarBlinded = false;
+
+            // Advance head thermal dissipation from previous lasing state before evaluating lockout/derate.
+            if (dt > 0.0) {
+                const double wasteW = h.lasing ? (6.0 * h.instantaneousPowerW) : 0.0;
+                const double coolW = hCoolWK * (h.laserTempK - ambK);
+                h.laserTempK = std::clamp(h.laserTempK + ((wasteW - coolW) / cThJK) * dt, 180.0, 420.0);
+            }
+            if (!h.thermalLockout && h.laserTempK >= kLockoutK) {
+                h.thermalLockout = true;
+            } else if (h.thermalLockout && h.laserTempK <= kRecoverK) {
+                h.thermalLockout = false;
+            }
+            const double thermalPowerScale =
+                h.thermalLockout ? 0.0
+                                 : ((h.laserTempK <= kDerateK)
+                                        ? 1.0
+                                        : std::clamp(1.0 - 0.40 * (h.laserTempK - kDerateK) / (kLockoutK - kDerateK), 0.60, 1.0));
+            h.thermalThrottled = h.thermalLockout || (thermalPowerScale < 0.999);
+
             if (!hasGoal[ti]) {
                 h.lasing = false;
                 h.trackedTarget = 0;
@@ -300,7 +350,20 @@ public:
             double postDir[3];
             azElToDir(h.azRad, h.elRad, postDir);
             const double postErr = std::acos(std::clamp(geom::dot3(postDir, goalDir), -1.0, 1.0));
-            if (postErr <= fineTrackFovRad_) {
+            // Check solar blinding along the live turret aim direction (protects cued/sector tasks too).
+            double aimEcef[3];
+            geom::toEcef(own, postDir, aimEcef);
+            const double aimN = geom::norm3(aimEcef);
+            if (aimN > 1e-9) {
+                for (double& c : aimEcef) c /= aimN;
+                const double aimSolar = optical::solarGlareNoiseFactor(
+                    aimEcef, sensorUp, own.altitudeMslM, lowUm_, highUm_, scene.environment(), now);
+                if (aimSolar > 20.0) {
+                    h.solarBlinded = true;
+                    anySolarBlinded_ = true;
+                }
+            }
+            if (!h.solarBlinded && !h.thermalLockout && postErr <= fineTrackFovRad_) {
                 h.lockAccumS = std::min(lockTimeS_ + 1.0, h.lockAccumS + dt);
                 h.lasing = (h.lockAccumS + 1e-9 >= lockTimeS_);
             } else {
@@ -308,9 +371,9 @@ public:
                 h.lasing = false;
             }
 
-            // Modulated MWIR jam-code waveform (average power = laserPowerW_, slightly phase-offset per turret).
+            // Modulated MWIR jam-code waveform (average power = laserPowerW_ * thermalPowerScale, phase-offset per turret).
             const double mod = 0.25 + 0.75 * (1.0 + std::sin(2.0 * kPi * modulationHz_ * now + static_cast<double>(ti) * 1.1));
-            h.instantaneousPowerW = h.lasing ? (laserPowerW_ * mod) : 0.0;
+            h.instantaneousPowerW = h.lasing ? (laserPowerW_ * thermalPowerScale * mod) : 0.0;
         }
     }
 
@@ -321,7 +384,12 @@ public:
             h.trackedTarget = 0;
             h.lockAccumS = 0.0;
             h.instantaneousPowerW = 0.0;
+            h.tempInitialized = false;
+            h.thermalLockout = false;
+            h.thermalThrottled = false;
+            h.solarBlinded = false;
         }
+        anySolarBlinded_ = false;
         haveOwn_ = false;
     }
 
@@ -343,7 +411,13 @@ public:
         std::size_t primary = 0;
         int activeTurrets = 0;
         double totalPowerW = 0.0;
+        double maxTempK = 0.0;
+        bool anyThrottled = false;
+        bool anyLockout = false;
         for (std::size_t ti = 0; ti < turrets_; ++ti) {
+            maxTempK = std::max(maxTempK, heads_[ti].laserTempK);
+            anyThrottled = anyThrottled || heads_[ti].thermalThrottled;
+            anyLockout = anyLockout || heads_[ti].thermalLockout;
             if (heads_[ti].lasing) {
                 if (activeTurrets == 0) primary = ti;
                 ++activeTurrets;
@@ -362,6 +436,10 @@ public:
         out.push_back({"azimuth", h.azRad / kDeg, "deg"});
         out.push_back({"elevation", h.elRad / kDeg, "deg"});
         out.push_back({"tracked_threat", static_cast<double>(h.trackedTarget), ""});
+        out.push_back({"laser_temp_k", maxTempK, "K"});
+        out.push_back({"thermal_throttled", anyThrottled ? 1.0 : 0.0, ""});
+        out.push_back({"thermal_lockout", anyLockout ? 1.0 : 0.0, ""});
+        out.push_back({"solar_blinded", anySolarBlinded_ ? 1.0 : 0.0, ""});
     }
 
 private:
@@ -372,6 +450,11 @@ private:
         double elRad = 0.0;
         double lockAccumS = 0.0;
         double instantaneousPowerW = 0.0;
+        double laserTempK = 288.15;
+        bool tempInitialized = false;
+        bool thermalThrottled = false;
+        bool thermalLockout = false;
+        bool solarBlinded = false;
     };
 
     bool fillBeam(const TurretHead& h, DircmBeam& out) const noexcept {
@@ -410,6 +493,7 @@ private:
     bool contactAcquired_ = false;
     bool hasStepped_ = false;
     bool haveOwn_ = false;
+    bool anySolarBlinded_ = false;
     Reason finished_ = Reason::None;
     double startS_ = 0.0;
     double lastS_ = 0.0;

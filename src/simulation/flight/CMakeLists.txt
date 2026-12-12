@@ -26,6 +26,8 @@ add_library(fsim_sim STATIC
     SnapshotBuffer.h
     SurfaceUnitModel.h
     SurfaceUnitModel.cpp
+    TurbineStallModel.h
+    TurbineStallModel.cpp
     VehiclePool.h
     VehiclePool.cpp
     VehicleState.h)

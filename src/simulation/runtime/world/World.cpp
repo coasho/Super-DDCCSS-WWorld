@@ -774,6 +774,16 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
     if (e->jsbsimModel) {
         e->aeroQbar = model.property("aero/qbar-psf");
     }
+    e->cachedRefuelHw = ms::refuel::lookupRefuelHardware(aircraft);
+    e->fixedRefuelProbe = ms::refuel::aircraftHasFixedRefuelProbe(aircraft);
+    e->hasCargoChute = (aircraft == "cdsa22" || aircraft == "463lpallet");
+    if (e->profile && std::isfinite(e->profile->envelope.clean.casMaxMs) &&
+        e->profile->envelope.clean.casMaxMs > 30.0) {
+        // FAR 25.335 / MIL-A-8861: V_D ~= 1.18 * V_MO, ultimate safety factor 1.5x -> q_ult = 1.5 * 0.5 * rho0 * V_D^2
+        const double vDiveMs = 1.18 * e->profile->envelope.clean.casMaxMs;
+        e->overspeedQultPa = 1.5 * 0.5 * 1.225 * vDiveMs * vDiveMs;
+        e->overspeedCasTriggerMs = 1.05 * e->profile->envelope.clean.casMaxMs;
+    }
     if (family == "surface") {
         if (const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(&model)) {
             e->surfaceModel = surf;
@@ -782,11 +792,30 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
         }
         e->icing.configure(sim::IceProtectionClass::BleedThermal, 1.0);
         e->fuelFeed.configure(false, 1.0, 0.01, 1.0);
+        e->turbineStall.configure(sim::TurbineClass::Disabled);
     } else {
         bool hasCrew = false;
         bool hasGSuit = false;
         if (const auto afIt = airframes_.find(aircraft); afIt != airframes_.end() && afIt->second) {
             const auto& frame = *afIt->second;
+            e->cachedAirframe = afIt->second.get();
+            if (!frame.panels.empty()) {
+                double maxR2 = 0.0;
+                const auto accR = [&](const ms::damage::V3& p) noexcept {
+                    const double r2 = p.x * p.x + p.y * p.y + p.z * p.z;
+                    if (r2 > maxR2) maxR2 = r2;
+                };
+                for (const auto& panel : frame.panels) {
+                    if (panel.surface) {
+                        for (const auto& corner : panel.corners) accR(corner);
+                    } else {
+                        accR({std::abs(panel.centre.x) + std::abs(panel.half.x),
+                              std::abs(panel.centre.y) + std::abs(panel.half.y),
+                              std::abs(panel.centre.z) + std::abs(panel.half.z)});
+                    }
+                }
+                e->cachedAirframeOriginRadiusM = std::sqrt(maxR2);
+            }
             for (const auto& c : frame.components) {
                 if (c.kind == "crew") {
                     hasCrew = true;
@@ -890,6 +919,16 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
         } else {
             // Transport / tanker / bomber / helicopter fuel sump (~4 s negative-G endurance)
             e->fuelFeed.configure(true, 6.0, 1.5, 4.0);
+        }
+
+        if (e->info.role != ms::Role::Aircraft || isElectricUav || isLightGa || isTurboprop || isHeli) {
+            e->turbineStall.configure(sim::TurbineClass::Disabled);
+        } else if (isU2) {
+            e->turbineStall.configure(sim::TurbineClass::HighAltRecon);
+        } else if (hasGSuit) {
+            e->turbineStall.configure(sim::TurbineClass::AgileFighter);
+        } else {
+            e->turbineStall.configure(sim::TurbineClass::SubsonicTransport);
         }
     }
     model.seed(e->rng.next());
@@ -1070,6 +1109,9 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     e->pilot.reset();
     e->icing.reset();
     e->fuelFeed.reset();
+    e->turbineStall.reset();
+    e->fireBlowoffAccumS = 0.0;
+    e->lastPilotNzG = 1.0;
     e->pilotEventMask = 0;
     e->damageReads = {};
     e->fireRates.clear();
@@ -2954,10 +2996,10 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
             pushed = true;
         }
     }
-    // Structural airframe in-flight icing accretion & Bragg (2005) aerodynamic drag/lift penalties
-    // (exact O(1) 0-ULP no-op in clear air when ice-free).
+    // Structural airframe in-flight icing accretion, Bragg (2005) aerodynamic drag/lift penalties,
+    // and Pitot-static probe icing blockage (exact O(1) 0-ULP no-op in clear air when ice-free).
     if (e->info.role == ms::Role::Aircraft && !e->working.crashed && !e->working.diverged &&
-        (environment_.cloudCover > 0.0 || environment_.precipitation > 0.0 || e->icing.hasIce())) {
+        (environment_.cloudCover > 0.0 || environment_.precipitation > 0.0 || e->icing.hasIce() || e->icing.hasPitotIce())) {
         sim::AirframeIcingEnv iceEnv{};
         iceEnv.altitudeMslM = e->working.altitudeMslM;
         iceEnv.airspeedTrueMs = e->working.airspeedTrueMs;
@@ -2968,12 +3010,27 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
         iceEnv.precipitation = environment_.precipitation;
         iceEnv.onGround = e->working.onGround;
         iceEnv.antiIceActive = !(e->damage && e->damage->anyEngineOut());
+        iceEnv.pitotHeatActive = iceEnv.antiIceActive;
+        iceEnv.ambientPressurePa = sim::PilotPhysiology::isaPressurePa(
+            e->working.altitudeMslM, environment_.temperatureSeaLevelK, environment_.pressureSeaLevelPa);
         e->icing.step(iceEnv, options_.dt);
+        const auto& iceSt = e->icing.state();
+        if (iceSt.pitotRamBlocked) {
+            double indCas = 0.0, indTas = 0.0, indMach = 0.0;
+            const double ts = sim::AirframeIcing::staticTemperatureK(
+                e->working.altitudeMslM, environment_.temperatureSeaLevelK);
+            sim::AirframeIcing::computeBlockedAirData(
+                iceSt.pitotDrainBlocked, iceSt.pitotTrappedTotalPa, iceEnv.ambientPressurePa, ts,
+                indCas, indTas, indMach);
+            e->sensed.state.airspeedCalibratedMs = indCas;
+            e->sensed.state.airspeedTrueMs = indTas;
+            e->sensed.state.mach = indMach;
+            e->sensed.airDataValid = false;
+        }
         if (e->icing.hasIce() && !e->working.onGround && e->aeroQbar.valid()) {
             constexpr double kPsfToPa = 47.880258888889;
             const double qPa = e->aeroQbar.get() * kPsfToPa;
             if (std::isfinite(qPa) && qPa > 1.0) {
-                const auto& iceSt = e->icing.state();
                 const double sRef = e->icing.spec().refWingAreaM2;
                 const double ca = std::cos(e->working.alphaRad), sa = std::sin(e->working.alphaRad);
                 const double cb = std::cos(e->working.betaRad), sb = std::sin(e->working.betaRad);
@@ -3004,12 +3061,13 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
         e->forceApplied = false;
     }
 
-    // Read exact body-spine normal load factor Nz once for both pilot G-LOC/hypoxia and negative-G fuel feed.
+    // Read exact body-spine normal load factor Nz once for pilot G-LOC/hypoxia, negative-G fuel feed, and structural loads.
     double pilotNzG = e->working.onGround ? std::max(1.0, e->working.loadFactor) : e->working.loadFactor;
     if (e->info.role == ms::Role::Aircraft && !e->working.crashed && !e->working.diverged && e->pilotNz.valid()) {
         const double rawNz = e->pilotNz.get();
         if (std::isfinite(rawNz)) pilotNzG = rawNz;
     }
+    e->lastPilotNzG = pilotNzG;
 
     // Step physiological pilot G-tolerance, cabin pressurization, hypoxia & G-LOC model on manned aircraft.
     if (e->info.role == ms::Role::Aircraft && e->pilot.manned() && !e->crewLost &&
@@ -3115,6 +3173,34 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
         const double scale = e->fuelFeed.state().throttleScale;
         for (double& th : inputs.throttle) th *= scale;
     }
+    // Step jet inlet-distortion compressor stall / flameout / windmill relight (exact 0-ULP no-op in normal flight).
+    if (e->info.role == ms::Role::Aircraft && e->turbineStall.spec().enabled &&
+        !e->working.crashed && !e->working.diverged && !e->working.onGround) {
+        const double meanThr = inputs.throttle[0];
+        const auto& tsSpec = e->turbineStall.spec();
+        if (!e->turbineStall.active() &&
+            std::abs(e->working.alphaRad) <= tsSpec.alphaOnsetRad &&
+            std::abs(e->working.betaRad) <= tsSpec.betaDeadbandRad &&
+            e->working.altitudeMslM < 15000.0) {
+            e->turbineStall.trackNominalThrottle(meanThr);
+        } else {
+            sim::TurbineStallEnv tsEnv{};
+            tsEnv.alphaRad = e->working.alphaRad;
+            tsEnv.betaRad = e->working.betaRad;
+            tsEnv.airspeedTrueMs = e->working.airspeedTrueMs;
+            tsEnv.airspeedCalibratedMs = e->working.airspeedCalibratedMs;
+            tsEnv.altitudeMslM = e->working.altitudeMslM;
+            tsEnv.airPressurePa = sim::PilotPhysiology::isaPressurePa(
+                e->working.altitudeMslM, environment_.temperatureSeaLevelK, environment_.pressureSeaLevelPa);
+            tsEnv.throttle = meanThr;
+            tsEnv.onGround = e->working.onGround;
+            e->turbineStall.step(tsEnv, options_.dt);
+            const auto& tsSt = e->turbineStall.state();
+            if (tsSt.stalled || tsSt.flamedOut) {
+                for (double& th : inputs.throttle) th *= tsSt.thrustScale;
+            }
+        }
+    }
 }
 
 sim::PilotPhysiologyState World::pilotPhysiology(std::uint32_t id) const noexcept {
@@ -3133,6 +3219,12 @@ sim::NegativeGFuelState World::fuelFeedState(std::uint32_t id) const noexcept {
     const Entry* e = entry(id);
     if (!e) return {};
     return e->fuelFeed.state();
+}
+
+sim::TurbineStallState World::turbineStallState(std::uint32_t id) const noexcept {
+    const Entry* e = entry(id);
+    if (!e) return {};
+    return e->turbineStall.state();
 }
 
 void World::step(unsigned n) {

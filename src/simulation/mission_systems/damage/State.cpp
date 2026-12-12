@@ -12,6 +12,21 @@ constexpr double kAluminium = 2780.0;
 
 double tearImpulse(double t) noexcept { return t * std::sqrt(2.0 * kAluminium * kPanelYieldPa * kPanelElongation * kPanelStraining); }
 
+double fireCombustionScale(double airPressurePa) noexcept {
+    if (!std::isfinite(airPressurePa) || !(airPressurePa > 0.0)) return 0.0;
+    const double pr = std::clamp(airPressurePa / 101325.0, 0.0, 1.3);
+    if (pr == 1.0) return 1.0;
+    return std::clamp(std::pow(pr, 0.65), 0.0, 1.15);
+}
+
+bool fireBlowoffCondition(double airPressurePa, double dynamicPressurePa) noexcept {
+    if (!std::isfinite(airPressurePa) || airPressurePa < 12000.0) return true; // ~15 km / 49,200 ft O2 extinction
+    if (!std::isfinite(dynamicPressurePa) || !(dynamicPressurePa > 0.0)) return false;
+    const double pr = std::clamp(airPressurePa / 101325.0, 0.05, 1.5);
+    const double qEffPa = dynamicPressurePa / std::sqrt(pr);
+    return qEffPa > 26000.0; // Zukoski-Marble Damkohler blow-off (~400 kt EAS at SL, ~340 kt EAS at 25,000 ft)
+}
+
 VehicleDamage::VehicleDamage(std::shared_ptr<const Airframe> airframe) : airframe_(std::move(airframe)) {
     const Airframe& a = *airframe_;
     sections_.resize(a.sections.size());
@@ -130,6 +145,13 @@ void VehicleDamage::weakenSectionThermal(int s, double deltaRemoved) noexcept {
     auto& st = sections_[static_cast<std::size_t>(s)];
     st.removed = std::min(1.0, st.removed + deltaRemoved);
     st.strength = std::pow(std::max(0.0, 1.0 - st.removed), kCompressionExponent);
+}
+
+bool VehicleDamage::extinguishTankFire(int tank) noexcept {
+    const auto it = tanks_.find(tank);
+    if (it == tanks_.end() || !it->second.burning) return false;
+    it->second.burning = false;
+    return true;
 }
 
 std::vector<Change> VehicleDamage::apply(const Impact& impact, double airPressurePa, Rng& rng) {

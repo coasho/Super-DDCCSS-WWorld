@@ -436,12 +436,12 @@ void World::stepVehicleCollisions(double dt) {
         if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
         const sim::VehicleState& st = afterStates_[s];
         if (st.crashed || st.diverged) continue;
-        const auto* hw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
+        const auto* hw = e->cachedRefuelHw;
         if (!hw || hw->kind == ms::refuel::ReceptacleKind::None) {
             e->refuelProbePos01 = 0.0;
             continue;
         }
-        const bool fixedProbe = ms::refuel::aircraftHasFixedRefuelProbe(e->info.aircraft);
+        const bool fixedProbe = e->fixedRefuelProbe;
         if (fixedProbe) {
             e->refuelProbePos01 = 1.0;
         } else if (!e->refuelProbeDamaged) {
@@ -529,26 +529,21 @@ void World::stepVehicleCollisions(double dt) {
     // coupling (Burnham-Hallock 1982 + Kutta-Joukowski Gamma = n_z*m*g/(rho*V*b0)) behind all airborne heavy
     // fixed-wing generators (wingspan >= 20 m and mass >= 25 t: KC-135R, KC-46A, C-17A, C-130J, B-52H, E-3G, etc.).
     {
-        struct HeavyWakeSource {
-            std::size_t slot = 0;
-            double massKg = 100000.0;
-            double wingspanM = 40.0;
-        };
-        std::vector<HeavyWakeSource> wakeSources;
+        wakeSourcesBuf_.clear();
         for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size(); ++s) {
             Entry* e = entries_[s].get();
             if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
+            const auto* hw = e->cachedRefuelHw;
+            const double wingspanM = (hw && hw->wingspanM > 0.0) ? hw->wingspanM : 0.0;
+            if (wingspanM < 20.0) continue;
             const sim::VehicleState& st = afterStates_[s];
             if (st.onGround || st.crashed || st.diverged || st.airspeedTrueMs < 60.0) continue;
             const double massKg = pool_->vehicle(s).energy().massKg;
             if (!std::isfinite(massKg) || massKg < 25000.0) continue;
-            const auto* hw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
-            const double wingspanM = (hw && hw->wingspanM > 0.0) ? hw->wingspanM : 0.0;
-            if (wingspanM < 20.0) continue;
-            wakeSources.push_back({s, massKg, wingspanM});
+            wakeSourcesBuf_.push_back({s, massKg, wingspanM});
         }
 
-        if (!wakeSources.empty() || activeTankerWakeCount_ > 0u) {
+        if (!wakeSourcesBuf_.empty() || activeTankerWakeCount_ > 0u) {
             const double windDirRad = environment_.windDirectionDeg * (3.14159265358979323846 / 180.0);
             const double ambWindN = -environment_.windSpeedMs * std::cos(windDirRad);
             const double ambWindE = -environment_.windSpeedMs * std::sin(windDirRad);
@@ -575,7 +570,7 @@ void World::stepVehicleCollisions(double dt) {
                 double wakeN = 0.0, wakeE = 0.0, wakeD = 0.0;
                 double rollGradRadS = 0.0;
                 bool inWake = false;
-                for (const auto& tk : wakeSources) {
+                for (const auto& tk : wakeSourcesBuf_) {
                     if (tk.slot == s) continue;
                     const auto sample = ms::refuel::evaluateTankerWake(
                         afterStates_[tk.slot], tk.massKg, tk.wingspanM, rSt,
@@ -602,7 +597,7 @@ void World::stepVehicleCollisions(double dt) {
 
                     const double netRollGrad = rollGradRadS + gRoll;
                     if (std::abs(netRollGrad) > 1e-4 && rSt.airspeedTrueMs > 30.0) {
-                        const auto* recHw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
+                        const auto* recHw = e->cachedRefuelHw;
                         const double b = (recHw && recHw->wingspanM > 4.0) ? recHw->wingspanM : 11.0;
                         const double wingAreaM2 = std::clamp(b * b / 4.2, 12.0, 220.0);
                         double ambK = 288.15, ambPa = 101325.0, rho = 1.225;
@@ -887,7 +882,7 @@ void World::stepVehicleCollisions(double dt) {
                              -environment_.windSpeedMs * std::sin(windDirRad), 0.0};
         for (std::size_t s = 0; s < entries_.size() && s < stepStates_.size() && s < afterStates_.size(); ++s) {
             Entry* e = entries_[s].get();
-            if (!e || !e->info.alive || e->info.role != ms::Role::Weapon) continue;
+            if (!e || !e->info.alive || e->info.role != ms::Role::Weapon || !e->hasCargoChute) continue;
             const sim::VehicleState& st0 = stepStates_[s];
             const sim::VehicleState& st1 = afterStates_[s];
             if (st1.onGround || st1.crashed || st1.diverged) continue;
@@ -974,10 +969,25 @@ void World::stepVehicleCollisions(double dt) {
         bool newlyCrashed = false;
     };
 
+    const bool hasCarriers = carriers_ && carriers_->carrierCount() > 0;
+    {
+        std::size_t eligibleAircraft = 0u;
+        for (std::size_t s = 0; s < entries_.size() && s < stepStates_.size() && s < afterStates_.size(); ++s) {
+            const Entry* e = entries_[s].get();
+            if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
+            const sim::VehicleState& st0 = stepStates_[s];
+            const sim::VehicleState& st1 = afterStates_[s];
+            const bool newlyCrashedThisTick = hasCarriers && !st0.crashed && st1.crashed && !e->impactedHandled;
+            if (st0.crashed || st1.diverged) continue;
+            if (st1.crashed && !newlyCrashedThisTick) continue;
+            if (++eligibleAircraft >= 2u || hasCarriers) break;
+        }
+        if (eligibleAircraft == 0u || (!hasCarriers && eligibleAircraft < 2u)) return;
+    }
+
     std::vector<Candidate> cands;
     cands.reserve(entries_.size());
 
-    const bool hasCarriers = carriers_ && carriers_->carrierCount() > 0;
     for (std::size_t s = 0; s < entries_.size() && s < stepStates_.size() && s < afterStates_.size(); ++s) {
         Entry* e = entries_[s].get();
         if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
@@ -1009,19 +1019,17 @@ void World::stepVehicleCollisions(double dt) {
         model.cgFromOriginBodyM(cgArr);
         c.cgBody = v3(cgArr);
 
-        const auto afIt = airframes_.find(e->info.aircraft);
-        c.frame = e->damage ? &e->damage->airframe() : (afIt != airframes_.end() ? afIt->second.get() : nullptr);
+        c.frame = e->damage ? &e->damage->airframe() : e->cachedAirframe;
         if (c.frame && !c.frame->panels.empty() && !c.frame->sections.empty()) {
             // Exact triangle-inequality upper bound on exact OBB boundRadiusM (||p - cg|| <= ||p|| + ||cg||),
             // with generous margin covering degenerate/separated fallback ellipsoids.
-            c.conservativeBoundRadiusM = std::max(airframeMaxOriginRadiusM(c.frame) + length(c.cgBody) + 2.0, 2.0);
-        } else if (e->info.type.rfind("surface:", 0) == 0) {
-            if (const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(&model)) {
-                const auto& sp = surf->spec();
-                c.conservativeBoundRadiusM = 0.5 * std::hypot(sp.lengthM, sp.beamM, sp.heightM) + 2.0;
-            } else {
-                c.conservativeBoundRadiusM = 30.0;
-            }
+            const double originRadM = (c.frame == e->cachedAirframe)
+                                          ? e->cachedAirframeOriginRadiusM
+                                          : airframeMaxOriginRadiusM(c.frame);
+            c.conservativeBoundRadiusM = std::max(originRadM + length(c.cgBody) + 2.0, 2.0);
+        } else if (e->surfaceModel) {
+            const auto& sp = e->surfaceModel->spec();
+            c.conservativeBoundRadiusM = 0.5 * std::hypot(sp.lengthM, sp.beamM, sp.heightM) + 2.0;
         } else {
             c.conservativeBoundRadiusM = 80.0;
         }

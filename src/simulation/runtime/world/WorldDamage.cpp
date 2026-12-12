@@ -530,6 +530,13 @@ void World::damageFlight(Entry& e, ms::damage::Flight& f) {
         s.airspeedTrueMs*std::sin(s.betaRad),s.airspeedTrueMs*std::sin(s.alphaRad)*std::cos(s.betaRad)};
     f.rateRadS = v3(s.angularRateBodyRadS);
     f.dynamicPressurePa = r.qbar.get() * kPsfToPa;
+    {
+        double ambK = 288.15, ambPa = 101325.0, ambRho = 1.225;
+        isaAtmosphereAtAltitude(s.altitudeMslM, environment_, ambK, ambPa, ambRho);
+        (void)ambK;
+        (void)ambRho;
+        f.airPressurePa = ambPa;
+    }
     f.tankKg.resize(r.tanks.size());
     for (std::size_t t = 0; t < r.tanks.size(); ++t) f.tankKg[t] = r.tanks[t].get() * kLbsToKg;
     if(e.info.role==ms::Role::Debris&&e.damage)
@@ -1856,7 +1863,39 @@ void World::stepDamage() {
         }
     for (std::size_t slot = 0; slot < entries_.size(); ++slot) {
         Entry* e = entries_[slot].get();
-        if (!e || !e->damage || e->destruction.hullRetired) continue;
+        if (!e || e->destruction.hullRetired) continue;
+        // MIL-A-8861 / FAR 25.303 & 25.335: evaluate structural ultimate-G and overspeed dynamic-pressure
+        // failure on previously undamaged aircraft too, with an O(1) 0-ULP fast-path inside the normal envelope.
+        const bool hadDamageBefore = (e->damage != nullptr);
+        bool triggeredOverspeed = false;
+        double liveQPa = 0.0;
+        if (e->info.role == ms::Role::Aircraft && e->cachedAirframe != nullptr) {
+            const sim::VehicleState& st = pool_->states()[slot];
+            if (!st.onGround && !st.crashed && !st.diverged && st.airspeedTrueMs > 15.0) {
+                const double nz = e->lastPilotNzG;
+                if (e->overspeedQultPa > 1000.0 && st.airspeedCalibratedMs > e->overspeedCasTriggerMs &&
+                    e->aeroQbar.valid()) {
+                    const double qPsf = e->aeroQbar.get();
+                    if (std::isfinite(qPsf) && qPsf > 0.0) liveQPa = qPsf * kPsfToPa;
+                    if (liveQPa > e->overspeedQultPa) triggeredOverspeed = true;
+                }
+                if (!e->damage) {
+                    const double nUltPos = (e->cachedAirframe->nUltimate[1] > 1.0)
+                                               ? e->cachedAirframe->nUltimate[1]
+                                               : std::max(3.75, 1.5 * std::max(e->cachedAirframe->nLimit[1], 2.5));
+                    const double nUltNeg = (e->cachedAirframe->nUltimate[0] < -0.5)
+                                               ? e->cachedAirframe->nUltimate[0]
+                                               : std::min(-1.5, 1.5 * std::min(e->cachedAirframe->nLimit[0], -1.0));
+                    const bool overG = (nz > 0.90 * nUltPos) || (nz < 0.90 * nUltNeg);
+                    if (!overG && !triggeredOverspeed) continue;
+                    if (!ensureDamage(*e)) continue;
+                }
+            } else if (!e->damage) {
+                continue;
+            }
+        } else if (!e->damage) {
+            continue;
+        }
         auto& model = pool_->vehicle(slot);
         (void)model;
         e->working = pool_->states()[slot];
@@ -1865,6 +1904,7 @@ void World::stepDamage() {
         // the holed tanks leak; a burning one's rate recorded as it changes, its end when it is dry
         bool hasBurningTank = false;
         double activeFireRateKgS = 0.0;
+        const double o2BurnScale = ms::damage::fireCombustionScale(f.airPressurePa);
         ms::damage::V3 emberBodyPos{};
         bool haveEmberPos = false;
         for (const auto& [tank, state] : e->damage->tanks()) {
@@ -1906,9 +1946,10 @@ void World::stepDamage() {
                 }
                 continue;
             }
-            if (kg > 0.0) {
+            const double tankBurnRate = std::min(leak, ms::damage::kBurnMostKgS * o2BurnScale);
+            if (kg > 0.0 && tankBurnRate > 0.0) {
                 hasBurningTank = true;
-                activeFireRateKgS += std::min(leak, ms::damage::kBurnMostKgS);
+                activeFireRateKgS += tankBurnRate;
                 if (!haveEmberPos && state.component >= 0 &&
                     static_cast<std::size_t>(state.component) < e->damage->airframe().components.size()) {
                     emberBodyPos = e->damage->airframe().components[static_cast<std::size_t>(state.component)].centre;
@@ -1929,7 +1970,7 @@ void World::stepDamage() {
                     ev.velocityEcef[k]=(&point.velocity.x)[k];
                 }
                 ev.massKg = leak;
-                ev.rateKgS = std::min(leak, ms::damage::kBurnMostKgS);
+                ev.rateKgS = tankBurnRate;
                 engage(ev);
                 e->fireRates[tank] = leak;
             }
@@ -1947,7 +1988,8 @@ void World::stepDamage() {
             } else {
                 e->engineFireElapsedS += dt;
                 double burned = 0.0;
-                const double wantKg = e->destruction.engineFireRateKgS * dt;
+                const double scaledEngRate = e->destruction.engineFireRateKgS * o2BurnScale;
+                const double wantKg = scaledEngRate * dt;
                 double rem = wantKg;
                 for (auto& tankProp : e->damageReads.tanks) {
                     if (!(rem > 0.0) || !tankProp.valid()) continue;
@@ -1957,14 +1999,14 @@ void World::stepDamage() {
                     rem -= take;
                     burned += take;
                 }
-                if (burned <= 1e-4 || e->engineFireElapsedS > 22.0) {
+                if (burned <= 1e-4 || e->engineFireElapsedS > 60.0) {
                     e->destruction.engineFireActive = false;
                     e->destruction.engineFireRateKgS = 0.0;
                     if (!e->engineFireComponent.empty()) {
                         engage(engagementEvent(*e, ipc::EngagementKind::Fire, e->engineFireComponent));
                     }
                 } else {
-                    activeFireRateKgS += e->destruction.engineFireRateKgS;
+                    activeFireRateKgS += scaledEngRate;
                     if (!haveEmberPos) {
                         for (const auto& comp : e->damage->airframe().components) {
                             if (comp.name == e->engineFireComponent) {
@@ -1976,6 +2018,52 @@ void World::stepDamage() {
                     }
                 }
             }
+        }
+        // Zukoski-Marble / Lefebvre Damkohler aerodynamic high-IAS flame blow-off & high-altitude O2 starvation:
+        // sustained emergency fire-dive dynamic pressure or oxygen-starved stratosphere extinguishes open flames
+        // while preserving any holed tank's un-ignited kerosene leak mist.
+        const bool anyFireActive = hasBurningTank || e->destruction.engineFireActive;
+        if (anyFireActive && !e->working.onGround && !waterSubmerged &&
+            ms::damage::fireBlowoffCondition(f.airPressurePa, f.dynamicPressurePa)) {
+            e->fireBlowoffAccumS += dt;
+            if (e->fireBlowoffAccumS >= 2.0) {
+                std::vector<int> burningTanks;
+                for (const auto& [tank, state] : e->damage->tanks()) {
+                    if (state.burning) burningTanks.push_back(tank);
+                }
+                for (int tank : burningTanks) {
+                    const auto it = e->damage->tanks().find(tank);
+                    const int compIdx = (it != e->damage->tanks().end()) ? it->second.component : -1;
+                    if (e->damage->extinguishTankFire(tank)) {
+                        e->fireRates[tank] = 0.0;
+                        if (compIdx >= 0 && static_cast<std::size_t>(compIdx) < e->damage->airframe().components.size()) {
+                            const auto& comp = e->damage->airframe().components[static_cast<std::size_t>(compIdx)];
+                            auto ev = engagementEvent(*e, ipc::EngagementKind::Fire, comp.name);
+                            const double kg = (tank >= 0 && static_cast<std::size_t>(tank) < f.tankKg.size())
+                                                  ? f.tankKg[static_cast<std::size_t>(tank)]
+                                                  : 0.0;
+                            const double leak = std::min(e->damage->leakKgS(tank, kg, e->working.loadFactor, f.dynamicPressurePa), kg / dt);
+                            ev.massKg = leak;
+                            ev.rateKgS = 0.0;
+                            engage(ev);
+                        }
+                    }
+                }
+                if (e->destruction.engineFireActive) {
+                    e->destruction.engineFireActive = false;
+                    e->destruction.engineFireRateKgS = 0.0;
+                    if (!e->engineFireComponent.empty()) {
+                        engage(engagementEvent(*e, ipc::EngagementKind::Fire, e->engineFireComponent));
+                    }
+                }
+                hasBurningTank = false;
+                activeFireRateKgS = 0.0;
+                e->fireBlowoffAccumS = 0.0;
+            }
+        } else if (anyFireActive) {
+            e->fireBlowoffAccumS = std::max(0.0, e->fireBlowoffAccumS - 0.5 * dt);
+        } else {
+            e->fireBlowoffAccumS = 0.0;
         }
         // Shed periodic incandescent sparks/embers from in-flight burning engine or fuel bays (Grade 2-3; never underwater).
         if (destructionMode_ == DestructionModeV1::LightweightDebris && e->info.role == ms::Role::Aircraft &&
@@ -2008,6 +2096,16 @@ void World::stepDamage() {
         const bool postSurfaceImpact = (destructionMode_ == DestructionModeV1::LightweightDebris &&
                                         (e->destruction.tier == ms::damage::DestructionTier::GroundWreck ||
                                          e->destruction.tier == ms::damage::DestructionTier::WaterImpact));
+        // Sustained overspeed past ultimate dynamic pressure q_ult drives progressive aeroelastic flutter/divergence
+        // structural fatigue on cantilevered surfaces until root bending shears them via native loads(f).
+        if (triggeredOverspeed && !postSurfaceImpact) {
+            const double excess = std::max(0.0, (liveQPa / e->overspeedQultPa) - 1.0);
+            const double deltaWeak = (0.35 + 1.8 * std::min(excess, 2.0)) * dt;
+            const auto& secs = e->damage->airframe().sections;
+            for (std::size_t s = 0; s < secs.size(); ++s) {
+                if (secs[s].hasRoot) e->damage->weakenSectionThermal(static_cast<int>(s), deltaWeak);
+            }
+        }
         int stepSeparated = 0;
         if (!postSurfaceImpact) {
             for (const auto& c : e->damage->loads(f)) {
@@ -2018,6 +2116,11 @@ void World::stepDamage() {
                 (hasBurningTank || e->destruction.engineFireActive || stepSeparated > 0)) {
                 evaluateEntryDestruction(*e, nullptr, f.airPressurePa, stepSeparated, dt, nullptr);
             }
+        }
+        // If damage state was created speculatively near 0.90*nUltimate and no root failed or degraded, keep undamaged.
+        if (!hadDamageBefore && !triggeredOverspeed && stepSeparated == 0) {
+            e->damage.reset();
+            e->damageReads = {};
         }
     }
     stepWreckSlidesAndFuel(dt);

@@ -16,6 +16,7 @@
 #include "simulation/flight/AirframeIcing.h"
 #include "simulation/flight/NegativeGFuelFeed.h"
 #include "simulation/flight/PilotPhysiology.h"
+#include "simulation/flight/TurbineStallModel.h"
 #include "simulation/communications/network/Comm.h"
 #include "simulation/flight_control/Adapter.h"
 #include "simulation/flight_control/CapabilityHost.h"
@@ -101,6 +102,10 @@ namespace fsim::ms::damage { struct SceneLiquidInputs; struct SceneLiquidOnlyWor
 namespace fsim::ms::components { struct ThermalReticleResultV1; }
 
 namespace fsim::ms::rf { struct PathOptions; }
+namespace fsim::ms::refuel {
+struct AircraftRefuelHardware;
+}
+
 namespace fsim::session {
 
 class World;
@@ -541,6 +546,8 @@ public:
     sim::AirframeIcingState airframeIcing(std::uint32_t id) const noexcept;
     /// Current negative-G / inverted-flight fuel collector & starvation telemetry for `id`.
     sim::NegativeGFuelState fuelFeedState(std::uint32_t id) const noexcept;
+    /// Current turbine inlet-distortion compressor stall / flameout / windmill relight telemetry for `id`.
+    sim::TurbineStallState turbineStallState(std::uint32_t id) const noexcept;
     /// A radar payload's picture (empty for an unknown vehicle or a payload that is not a radar).
     ms::RadarStatus radarStatus(std::uint32_t id, std::uint16_t payload) const noexcept;
     /// A radar payload's detections with serial >= `since` that it still keeps (its last 2048), oldest first.
@@ -927,10 +934,19 @@ private:
         std::string wreckFireName;         ///< the component its Fire events name
         std::string engineFireComponent;   ///< engine component name for persistent in-flight engine-bay fire (VIS-M11b)
         double engineFireElapsedS = 0.0;   ///< elapsed seconds of in-flight engine-bay burn
+        double fireBlowoffAccumS = 0.0;    ///< sustained high-IAS / low-O2 flame blow-off dwell (s)
         double fireEmberAccumS = 0.0;      ///< throttle accumulator for in-flight burning sparks/embers
         bool crewLost = false;             ///< its controls held where they were
         bool crewEjected = false;          ///< VIS-M11: pilot ejection already triggered once for this life
         double nominalExtentRmsM = 0.0;    ///< cached undamaged uniform bounding-volume RMS extent (m) for O(1) radar/IR queries
+        const ms::damage::Airframe* cachedAirframe = nullptr; ///< cached immutable Airframe pointer (0 map lookups/tick)
+        double cachedAirframeOriginRadiusM = 60.0;            ///< cached max panel corner radius from model origin (m)
+        double overspeedQultPa = 0.0;                         ///< FAR 25.335 / MIL-A-8861 ultimate dive dynamic pressure q_ult (Pa)
+        double overspeedCasTriggerMs = 1e9;                   ///< L1 fast-path CAS gate (< V_D) avoiding property reads in normal flight
+        double lastPilotNzG = 1.0;                            ///< cached latest body-spine Nz from preStep (0 extra property reads in stepDamage)
+        const ms::refuel::AircraftRefuelHardware* cachedRefuelHw = nullptr; ///< cached AAR hardware spec (0 scans/tick)
+        bool fixedRefuelProbe = false;                        ///< cached fixed-probe flag (0 scans/tick)
+        bool hasCargoChute = false;                           ///< cached cargo parachute flag for O(1) weapon skip
         std::shared_ptr<const ms::rcs::Table> cachedRcsTable;
         bool rcsTableResolved = false;
         const sim::SurfaceUnitModel* surfaceModel = nullptr;
@@ -939,8 +955,9 @@ private:
         std::uint64_t cachedStoreRcsRev = ~0ull;
         std::vector<std::shared_ptr<const ms::rcs::Table>> cachedStoreRcsTables;
         sim::PilotPhysiology pilot;        ///< physiological G-tolerance, AGSM stamina, hypoxia & G-LOC state
-        sim::AirframeIcing icing;          ///< structural airframe icing accretion & Bragg (2005) aero penalties
+        sim::AirframeIcing icing;          ///< structural airframe icing accretion & Pitot blockage model
         sim::NegativeGFuelFeed fuelFeed;   ///< negative-G / inverted collector-tank fuel starvation model
+        sim::TurbineStallModel turbineStall; ///< jet inlet-distortion compressor stall, flameout & windmill relight model
         std::uint8_t pilotEventMask = 0;   ///< bit0=entered G-LOC, bit1=recovered (flushed on main thread)
         ms::damage::VehicleDestructionState destruction;
         Rng destructionRng;
@@ -1617,6 +1634,12 @@ private:
     std::shared_ptr<effects::CarrierFleet> carriers_;
     std::optional<ContactSurfaceKind> groundSurfaceOverride_;
     std::vector<MidairCollisionRecord> midairCollisions_;
+    struct HeavyWakeSource {
+        std::size_t slot = 0;
+        double massKg = 100000.0;
+        double wingspanM = 40.0;
+    };
+    std::vector<HeavyWakeSource> wakeSourcesBuf_; ///< reusable per-tick wake-vortex generator buffer (0 allocs/tick)
     std::uint64_t nextCollisionSerial_ = 1;
     std::map<std::pair<std::uint32_t, std::uint32_t>, double> midairPairCooldownUntilS_;
     void stepGroundContacts(double dt);

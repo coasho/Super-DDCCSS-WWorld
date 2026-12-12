@@ -8,6 +8,48 @@ namespace fsim::sim {
 namespace {
 constexpr double kFreezeK = 273.15;
 constexpr double kIceDensityKgM3 = 850.0; // Mixed rime/glaze leading-edge ice density (kg/m^3)
+constexpr double kSeaLevelPa = 101325.0;
+constexpr double kGammaAir = 1.4;
+constexpr double kGasConstAir = 287.053;
+constexpr double kSeaLevelSoundSpeed = 340.2940650819523;
+
+/// Compressible Pitot impact pressure ratio q_c / P_static (ICAO Doc 7488 / NASA RP-1046).
+double pitotImpactPressureRatio(double mach) noexcept {
+    if (!std::isfinite(mach) || !(mach > 0.0)) return 0.0;
+    const double m2 = mach * mach;
+    if (mach <= 1.0) {
+        return std::pow(1.0 + 0.2 * m2, 3.5) - 1.0;
+    }
+    constexpr double kRayleighCoeff = 166.92158009316826;
+    const double m4 = m2 * m2;
+    const double m7 = m4 * m2 * mach;
+    const double d = 7.0 * m2 - 1.0;
+    return kRayleighCoeff * m7 / (d * d * std::sqrt(d)) - 1.0;
+}
+
+/// Exact inverse of pitotImpactPressureRatio(M): Mach from q_c / P_static.
+double pitotMachFromImpactRatio(double qcOverP) noexcept {
+    if (!std::isfinite(qcOverP) || !(qcOverP > 0.0)) return 0.0;
+    constexpr double kSonicQcOverP = 0.8929291587378541;
+    if (qcOverP <= kSonicQcOverP) {
+        return std::sqrt(5.0 * (std::pow(qcOverP + 1.0, 2.0 / 7.0) - 1.0));
+    }
+    constexpr double kRayleighCoeff = 166.92158009316826;
+    constexpr double kAsymptoticScale = 1.287559732756452;
+    const double targetRatio = qcOverP + 1.0;
+    const double logTarget = std::log(targetRatio);
+    const double logC = std::log(kRayleighCoeff);
+    double m = std::max(1.001, std::sqrt(targetRatio / kAsymptoticScale));
+    for (int it = 0; it < 6; ++it) {
+        const double m2 = m * m;
+        const double d = 7.0 * m2 - 1.0;
+        const double g = logC + 7.0 * std::log(m) - 2.5 * std::log(d) - logTarget;
+        const double mGp = 7.0 * (2.0 * m2 - 1.0) / d;
+        m *= std::exp(-g / mGp);
+        if (m < 1.0) m = 1.0;
+    }
+    return m;
+}
 } // namespace
 
 double AirframeIcing::staticTemperatureK(double altitudeMslM, double seaLevelTempK) noexcept {
@@ -70,6 +112,54 @@ double AirframeIcing::supercooledLwcGm3(double altitudeMslM, double staticTempK,
     return std::clamp(lwc, 0.0, 1.6);
 }
 
+double AirframeIcing::iceCrystalContentGm3(double altitudeMslM, double staticTempK,
+                                           double cloudCover, double precipitation) noexcept {
+    // FAA 14 CFR Part 25 Appendix D / BEA AF447 high-altitude glaciated ice-crystal icing (ICI):
+    // Dense deep-convective storm anvils/cores (heavy cloud cover + precipitation) between -50 C and -10 C
+    // at 6..13.5 km carry high total ice water content (up to ~1.8 g/m^3) that can overwhelm Pitot heaters.
+    const double cc = std::isfinite(cloudCover) ? std::clamp(cloudCover, 0.0, 1.0) : 0.0;
+    const double pr = std::isfinite(precipitation) ? std::clamp(precipitation, 0.0, 1.0) : 0.0;
+    if (cc < 0.75 || pr < 0.55) return 0.0;
+    const double h = std::isfinite(altitudeMslM) ? altitudeMslM : 0.0;
+    if (h < 5500.0 || h > 14000.0) return 0.0;
+    const double tC = (std::isfinite(staticTempK) ? staticTempK : 288.15) - kFreezeK;
+    if (tC > -10.0 || tC < -55.0) return 0.0;
+    const double convStrength = std::clamp((cc - 0.75) / 0.25, 0.0, 1.0) * std::clamp((pr - 0.55) / 0.45, 0.0, 1.0);
+    // Peak ICI between -38 C and -18 C
+    double tempWeight = 1.0;
+    if (tC > -18.0) tempWeight = std::clamp((-10.0 - tC) / 8.0, 0.0, 1.0);
+    else if (tC < -38.0) tempWeight = std::clamp((tC + 55.0) / 17.0, 0.0, 1.0);
+    return std::clamp(1.8 * convStrength * tempWeight, 0.0, 1.8);
+}
+
+void AirframeIcing::computeBlockedAirData(bool drainBlocked, double trappedTotalPa,
+                                          double ambientPressurePa, double staticTempK,
+                                          double& outCasMs, double& outTasMs, double& outMach) noexcept {
+    if (!drainBlocked) {
+        // Stage 1: Ram orifice plugged, drain hole open -> Pitot line equalizes with static pressure (q_c = 0).
+        outCasMs = 0.0;
+        outTasMs = 0.0;
+        outMach = 0.0;
+        return;
+    }
+    const double pAmb = (std::isfinite(ambientPressurePa) && ambientPressurePa > 100.0) ? ambientPressurePa : kSeaLevelPa;
+    const double pTrap = (std::isfinite(trappedTotalPa) && trappedTotalPa > 0.0) ? trappedTotalPa : pAmb;
+    const double qc = std::max(0.0, pTrap - pAmb);
+    if (!(qc > 0.0)) {
+        outCasMs = 0.0;
+        outTasMs = 0.0;
+        outMach = 0.0;
+        return;
+    }
+    const double indMach = pitotMachFromImpactRatio(qc / pAmb);
+    const double indCas = kSeaLevelSoundSpeed * pitotMachFromImpactRatio(qc / kSeaLevelPa);
+    const double ts = std::clamp(std::isfinite(staticTempK) ? staticTempK : 288.15, 150.0, 350.0);
+    const double aLocal = std::sqrt(kGammaAir * kGasConstAir * ts);
+    outMach = indMach;
+    outCasMs = indCas;
+    outTasMs = indMach * aLocal;
+}
+
 void AirframeIcing::configure(IceProtectionClass protection, double refWingAreaM2) noexcept {
     spec_ = AirframeIcingSpec{};
     spec_.protection = protection;
@@ -84,14 +174,19 @@ void AirframeIcing::reset() noexcept {
 
 void AirframeIcing::step(const AirframeIcingEnv& env, double dtS) noexcept {
     if (!std::isfinite(dtS) || !(dtS > 0.0)) return;
-    // Exact O(1) fast-path when clear air and ice-free: zero overhead on clear missions.
-    if (!(env.cloudCover > 0.0) && !(env.precipitation > 0.0) && !hasIce()) {
+    // Exact O(1) fast-path when clear air and both wing & Pitot are ice-free: zero overhead on clear missions.
+    if (!(env.cloudCover > 0.0) && !(env.precipitation > 0.0) && !hasIce() && !hasPitotIce()) {
         state_.lwcGm3 = 0.0;
         state_.icingActive = false;
         state_.glazeRegime = false;
         state_.deltaCd = 0.0;
         state_.liftLossFrac = 0.0;
         state_.severity01 = 0.0;
+        state_.pitotIce01 = 0.0;
+        state_.pitotRamBlocked = false;
+        state_.pitotDrainBlocked = false;
+        state_.pitotTrappedTotalPa = 0.0;
+        state_.airDataCorrupted = false;
         return;
     }
 
@@ -100,9 +195,11 @@ void AirframeIcing::step(const AirframeIcingEnv& env, double dtS) noexcept {
     state_.recoveryTempK = tRec;
 
     const double lwc = supercooledLwcGm3(env.altitudeMslM, ts, env.cloudCover, env.cloudBaseM, env.precipitation);
+    const double ici = iceCrystalContentGm3(env.altitudeMslM, ts, env.cloudCover, env.precipitation);
     state_.lwcGm3 = lwc;
 
     const double tas = std::max(0.0, std::isfinite(env.airspeedTrueMs) ? env.airspeedTrueMs : 0.0);
+    const double pAmb = (std::isfinite(env.ambientPressurePa) && env.ambientPressurePa > 100.0) ? env.ambientPressurePa : kSeaLevelPa;
     state_.icingActive = false;
     state_.glazeRegime = false;
 
@@ -147,6 +244,51 @@ void AirframeIcing::step(const AirframeIcingEnv& env, double dtS) noexcept {
             }
         }
     }
+
+    // Pitot-static probe icing blockage (FAA AC 91-74 / SAE AS8020 / BEA AF447):
+    // Narrow probe nose (~4 mm radius) has high Langmuir-Blodgett collection efficiency (~0.90).
+    // Active electric Pitot heating on protected aircraft rejects standard cloud LWC (<= 0.95 g/m^3)
+    // and moderate ICI (<= 0.70 g/m^3); unprotected/heat-failed probes or severe convective ICI cores plug in ~30-50 s.
+    const bool pitotHeated = env.pitotHeatActive && (spec_.protection != IceProtectionClass::None);
+    state_.pitotHeatActive = pitotHeated;
+    const double lwcReject = pitotHeated ? 0.95 : 0.0;
+    const double iciReject = pitotHeated ? 0.70 : 0.0;
+    const double effPitotWater = (!env.onGround && tas > 10.0)
+                                     ? (std::max(0.0, (tRec <= kFreezeK ? lwc : 0.0) - lwcReject) +
+                                        std::max(0.0, ici - iciReject))
+                                     : 0.0;
+    if (effPitotWater > 0.0) {
+        // ~1.7 kg/m^2 bridges a ~4 mm Pitot orifice -> at 0.5 g/m^3 & 100 m/s, rate = 0.045/1.7 = 0.0265/s (~38 s full plug)
+        const double accRate = (0.90 * effPitotWater * 1e-3 * tas) / 1.70;
+        state_.pitotIce01 = std::min(1.0, state_.pitotIce01 + accRate * dtS);
+    } else if (state_.pitotIce01 > 0.0) {
+        const double warmMelt = (tRec > kFreezeK) ? (0.015 * (tRec - kFreezeK)) : 0.0;
+        const double heatMelt = pitotHeated ? 0.045 : 0.0;
+        const double totalMelt = warmMelt + heatMelt;
+        if (totalMelt > 0.0) {
+            state_.pitotIce01 = std::max(0.0, state_.pitotIce01 - totalMelt * dtS);
+            if (state_.pitotIce01 <= 1e-6) state_.pitotIce01 = 0.0;
+        }
+    }
+
+    // Stage 1 (ram inlet plugged, drain hole open) & Stage 2 (ram + drain both frozen shut, trapping P_t)
+    const bool wasDrainBlocked = state_.pitotDrainBlocked;
+    if (!state_.pitotRamBlocked && state_.pitotIce01 >= 0.65) {
+        state_.pitotRamBlocked = true;
+    } else if (state_.pitotRamBlocked && state_.pitotIce01 < 0.45) {
+        state_.pitotRamBlocked = false;
+    }
+    if (!state_.pitotDrainBlocked && state_.pitotIce01 >= 0.92) {
+        state_.pitotDrainBlocked = true;
+        if (!wasDrainBlocked) {
+            const double mach = std::clamp(std::isfinite(env.mach) ? env.mach : 0.0, 0.0, 8.0);
+            state_.pitotTrappedTotalPa = pAmb * (1.0 + pitotImpactPressureRatio(mach));
+        }
+    } else if (state_.pitotDrainBlocked && state_.pitotIce01 < 0.80) {
+        state_.pitotDrainBlocked = false;
+        state_.pitotTrappedTotalPa = 0.0;
+    }
+    state_.airDataCorrupted = state_.pitotRamBlocked;
 
     // Bragg, Broeren & Blumenthal (2005) aerodynamic penalties: glaze horn formations impart up to ~1.4x
     // stronger parasitic drag rise and lift degradation than smoother rime accretion of equal thickness.

@@ -692,6 +692,10 @@ void World::flyReleases() {
                 const auto& info = entry(launcher)->ms.stores();
                 w->origin.store = r.store < info.size() ? info[r.store].store : "";
                 w->origin.station = r.store < info.size() ? info[r.store].station : 0;
+                if ((releasedCard && releasedCard->value("main_cds_m2", 0.0) > 1.0) ||
+                    w->origin.store == "cds-a22" || w->origin.store == "463l-pallet") {
+                    w->hasCargoChute = true;
+                }
                 w->origin.activity = r.activity;
                 w->origin.target = r.target;
                 w->origin.jettisoned = r.jettisoned;

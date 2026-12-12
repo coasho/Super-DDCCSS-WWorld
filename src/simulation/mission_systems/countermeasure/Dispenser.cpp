@@ -418,26 +418,27 @@ void Dispenser::step(double dt, Point down) {
 
 std::vector<Trajectory> Dispenser::advance(double dt, std::function<Motion(const Decoy&)> environment) {
     if (!std::isfinite(dt) || dt <= 0.0 || !environment) return {};
-    std::vector<Motion> motions;
-    motions.reserve(decoys_.size());
+    if (decoys_.empty()) return {};
+    motionsBuf_.clear();
+    motionsBuf_.reserve(decoys_.size());
     for (const auto& decoy : decoys_) {
         Motion motion = environment(decoy);
         if (!valid(motion)) return {};
-        motions.push_back(motion);
+        motionsBuf_.push_back(motion);
     }
     std::vector<Trajectory> trajectories;
-    std::vector<Decoy> survivors;
-    std::vector<Age> survivorAges;
     trajectories.reserve(decoys_.size());
-    survivors.reserve(decoys_.size());
-    survivorAges.reserve(decoys_.size());
+    survivorsBuf_.clear();
+    survivorsBuf_.reserve(decoys_.size());
+    survivorAgesBuf_.clear();
+    survivorAgesBuf_.reserve(decoys_.size());
     for (std::size_t index = 0; index < decoys_.size(); ++index) {
         const auto& decoy = decoys_[index];
         Age age = ages_[index];
         Trajectory path;
         path.before = {decoy, age.elapsedS};
         path.stepDurationS = dt;
-        path.motion = motions[index];
+        path.motion = motionsBuf_[index];
         const double remaining = std::max(0.0, decoy.lifeS - age.elapsedS);
         path.expires = dt >= remaining;
         if (!path.expires) {
@@ -451,8 +452,8 @@ std::vector<Trajectory> Dispenser::advance(double dt, std::function<Motion(const
         path.activeEnd.ageS = path.expires ? decoy.lifeS : age.elapsedS;
         path.valid = propagate(decoy, path.motion, path.before.ageS, path.liveDurationS, path.activeEnd.state);
         if (path.valid && !path.expires) {
-            survivors.push_back(path.activeEnd.state);
-            survivorAges.push_back(age);
+            survivorsBuf_.push_back(path.activeEnd.state);
+            survivorAgesBuf_.push_back(age);
         } else if (!path.valid) {
             const double nan = std::numeric_limits<double>::quiet_NaN();
             path.activeEnd.ageS = nan;
@@ -461,29 +462,29 @@ std::vector<Trajectory> Dispenser::advance(double dt, std::function<Motion(const
         }
         trajectories.push_back(std::move(path));
     }
-    decoys_.swap(survivors);
-    ages_.swap(survivorAges);
+    decoys_.swap(survivorsBuf_);
+    ages_.swap(survivorAgesBuf_);
     return trajectories;
 }
 
 std::size_t Dispenser::extinguishIf(const std::function<bool(const Decoy&)>& predicate) {
     if (!predicate || decoys_.empty()) return 0;
-    std::vector<Decoy> survivors;
-    std::vector<Age> survivorAges;
-    survivors.reserve(decoys_.size());
-    survivorAges.reserve(ages_.size());
+    survivorsBuf_.clear();
+    survivorsBuf_.reserve(decoys_.size());
+    survivorAgesBuf_.clear();
+    survivorAgesBuf_.reserve(ages_.size());
     std::size_t removed = 0;
     for (std::size_t i = 0; i < decoys_.size(); ++i) {
         if (predicate(decoys_[i])) {
             ++removed;
             continue;
         }
-        survivors.push_back(decoys_[i]);
-        survivorAges.push_back(ages_[i]);
+        survivorsBuf_.push_back(decoys_[i]);
+        survivorAgesBuf_.push_back(ages_[i]);
     }
     if (removed > 0) {
-        decoys_.swap(survivors);
-        ages_.swap(survivorAges);
+        decoys_.swap(survivorsBuf_);
+        ages_.swap(survivorAgesBuf_);
     }
     return removed;
 }

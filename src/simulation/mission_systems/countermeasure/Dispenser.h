@@ -140,6 +140,10 @@ private:
     std::vector<Decoy> decoys_;
     struct Age { double elapsedS = 0.0, correctionS = 0.0; };
     std::vector<Age> ages_;
+    // Reusable tick scratch buffers to eliminate per-tick heap allocations during active flare/chaff flight.
+    std::vector<Motion> motionsBuf_;
+    std::vector<Decoy> survivorsBuf_;
+    std::vector<Age> survivorAgesBuf_;
 };
 
 } // namespace fsim::ms::countermeasure

@@ -51,6 +51,14 @@ constexpr double kCrackLink = 20.0;
 /// A torn panel's impulse (Pa s): as much as its plastic work takes, t sqrt(2 rho sigma eps k).
 double tearImpulse(double thicknessM) noexcept;
 
+/// Ambient oxygen-pressure scaling of open slipstream kerosene combustion rate: (P/P0)^0.65 (1.0 at sea level).
+double fireCombustionScale(double airPressurePa) noexcept;
+
+/// Zukoski-Marble (1955) / Lefebvre & Ballal Damkohler aerodynamic flame blow-off & altitude oxygen starvation:
+/// true when ambient static pressure drops below open-flame extinction (~12 kPa / ~15 km) OR
+/// pressure-adjusted dynamic pressure q / sqrt(P/P0) exceeds 26 kPa (~400 kt EAS SL emergency fire-dive).
+bool fireBlowoffCondition(double airPressurePa, double dynamicPressurePa) noexcept;
+
 /// What changed, for the world to fly and to record.
 struct Change {
     enum class Kind { Fire, FireOut, EngineOut, ControlLost, CrewLost, PanelTorn, Separated } kind = Kind::Fire;
@@ -111,6 +119,9 @@ public:
     bool panelTorn(int panel) const noexcept { return panel >= 0 && panel < static_cast<int>(torn_.size()) && torn_[static_cast<std::size_t>(panel)]; }
     /// Additive thermal weakening for active bay fires in LightweightDebris mode (VIS-M11b).
     void weakenSectionThermal(int section, double deltaRemoved) noexcept;
+    /// Extinguish an active tank fire (e.g. aerodynamic high-IAS blow-off or high-altitude O2 starvation).
+    /// Returns true if the tank was burning and is now extinguished; leaves any hole intact (un-ignited leak).
+    bool extinguishTankFire(int tank) noexcept;
 
     /// A hit: what its fragments and blast break, its chances drawn from `rng`; what changed.
     std::vector<Change> apply(const Impact& impact, double airPressurePa, Rng& rng);

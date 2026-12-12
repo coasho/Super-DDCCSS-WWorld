@@ -9,6 +9,7 @@
 #include "simulation/flight/NegativeGFuelFeed.h"
 #include "simulation/flight/PilotPhysiology.h"
 #include "simulation/flight/SurfaceUnitModel.h"
+#include "simulation/flight/TurbineStallModel.h"
 #include "simulation/flight_control/Atmosphere.h"
 #include "fsim/GuidanceModes.h"
 #include "simulation/mission_systems/Cards.h"
@@ -9112,5 +9113,584 @@ TEST_CASE("Pass 22: Hypoxia/pressurization, radar rain clutter, airframe icing, 
         CHECK(clearW1.f16FuelFrac == 1.0);
         // Freezing clouds -> C172 accumulates real structural ice
         CHECK(icedW1.gaIceM > 1e-5);
+    }
+}
+
+TEST_CASE("Pass 23: Undamaged over-G/overspeed breakup, turbine stall/relight, Pitot icing, DIRCM solar/thermal, fire blow-off & hot-path caches",
+          "[physics][pass23]") {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDeg = kPi / 180.0;
+
+    // 1. Closure 1: Undamaged airframe over-G / overspeed dynamic-pressure structural failure + 0-ULP normal flight.
+    {
+        // Normal 1G cruise on authored Hangar c172 (c172.damage.json, n_ultimate = [-2.28, 5.7]) stays undamaged
+        session::World wNorm(makeOpts("pass23-struct-normal", 23001));
+        session::VehicleSpec c172;
+        c172.name = "ga-normal";
+        c172.type = "jsbsim:c172";
+        c172.initial.latitudeDeg = 35.0;
+        c172.initial.longitudeDeg = -117.0;
+        c172.initial.altitudeMslM = 1500.0;
+        c172.initial.airspeedTrueMs = 55.0;
+        c172.initial.headingDeg = 0.0;
+        const auto normId = wNorm.createVehicle(c172);
+        REQUIRE(normId != 0u);
+        holdLevel(wNorm, normId, 0.0, 55.0);
+        wNorm.step(60);
+        CHECK(wNorm.damage(normId) == nullptr);
+
+        // Undamaged c172 pushed far past ultimate dive dynamic pressure q_ult (1.5 * q_D) shears surfaces via loads(f)!
+        session::World wOver(makeOpts("pass23-struct-overspeed", 23002));
+        wOver.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+        session::VehicleSpec fastGa = c172;
+        fastGa.name = "ga-overspeed";
+        fastGa.initial.altitudeMslM = 500.0;
+        fastGa.initial.airspeedTrueMs = 155.0; // q ~= 14.0 kPa >> C172 q_ult (~8.45 kPa)
+        const auto overId = wOver.createVehicle(fastGa);
+        REQUIRE(overId != 0u);
+        wOver.setProtection(overId, control::ProtectionMode::Off);
+        control::ActuatorCommand diveCmd{};
+        diveCmd.throttle = 1.0;
+        diveCmd.elevator = 0.0;
+        wOver.command(overId, control::Command{diveCmd});
+        bool separatedAny = false;
+        bool catastrophicBreakup = false;
+        for (int k = 0; k < 120; ++k) {
+            wOver.step();
+            for (const auto& ev : wOver.takeEngagementEvents()) {
+                if (ev.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Separated)) separatedAny = true;
+            }
+            if (const auto* dmg = wOver.damage(overId)) {
+                for (const auto& s : dmg->sections()) {
+                    if (s.separated) separatedAny = true;
+                }
+            }
+            if (const auto* dst = wOver.destructionState(overId);
+                dst && dst->tier == ms::damage::DestructionTier::CatastrophicKill) {
+                catastrophicBreakup = true;
+            }
+            if (separatedAny) break;
+        }
+        CHECK(separatedAny);
+        CHECK((catastrophicBreakup || wOver.damage(overId) != nullptr));
+
+        // Undamaged c172 (mechanical controls, n_ultimate = 5.7 G) below q_ult pulling violent over-G snaps wing without weapon hit!
+        session::World wOverG(makeOpts("pass23-struct-overg", 23003));
+        wOverG.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+        session::VehicleSpec pullGa = c172;
+        pullGa.name = "ga-overg";
+        pullGa.initial.altitudeMslM = 1500.0;
+        pullGa.initial.airspeedTrueMs = 95.0; // q ~= 4.7 kPa (< q_ult), plenty of dynamic pressure to pull > 7 G!
+        const auto pullId = wOverG.createVehicle(pullGa);
+        REQUIRE(pullId != 0u);
+        wOverG.setProtection(pullId, control::ProtectionMode::Off);
+        control::ActuatorCommand yank{};
+        yank.throttle = 1.0;
+        yank.elevator = -1.0; // Full aft stick pull-up
+        wOverG.command(pullId, control::Command{yank});
+        bool overGSeparated = false;
+        double peakNz = 0.0;
+        for (int k = 0; k < 90; ++k) {
+            wOverG.step();
+            if (const auto* st = wOverG.vehicleState(pullId)) peakNz = std::max(peakNz, st->loadFactor);
+            if (const auto* dmg = wOverG.damage(pullId)) {
+                for (const auto& s : dmg->sections()) {
+                    if (s.separated) overGSeparated = true;
+                }
+            }
+            if (overGSeparated) break;
+        }
+        CHECK(peakNz > 5.7);
+        CHECK(overGSeparated);
+    }
+
+    // 2. Closure 2: Jet inlet-distortion compressor stall, high-altitude flameout & MIL-E-5007D windmill relight.
+    {
+        using sim::TurbineClass;
+        using sim::TurbineStallEnv;
+        using sim::TurbineStallModel;
+
+        TurbineStallModel fighter;
+        fighter.configure(TurbineClass::AgileFighter);
+
+        // Normal 25 deg AoA dogfight turn stays completely stall-free (exact 0-ULP fast-path)
+        TurbineStallEnv normal{};
+        normal.alphaRad = 25.0 * kDeg;
+        normal.betaRad = 4.0 * kDeg;
+        normal.airspeedTrueMs = 190.0;
+        normal.airspeedCalibratedMs = 170.0;
+        normal.altitudeMslM = 4000.0;
+        normal.airPressurePa = 61640.0;
+        normal.throttle = 0.95;
+        for (int i = 0; i < 60; ++i) fighter.step(normal, 0.1);
+        CHECK(!fighter.state().stalled);
+        CHECK(!fighter.state().flamedOut);
+        CHECK(fighter.state().surgeMargin == 1.0);
+        CHECK(fighter.state().thrustScale == 1.0);
+
+        // Severe high-AoA + asymmetric sideslip + slam throttle induces compressor stall / surge
+        TurbineStallEnv distorted = normal;
+        distorted.alphaRad = 42.0 * kDeg;
+        distorted.betaRad = 18.0 * kDeg;
+        distorted.throttle = 0.30;
+        fighter.step(distorted, 0.05);
+        distorted.throttle = 1.0; // Slam throttle while deeply departed
+        double minSurgeThr = 1.0, maxSurgeThr = 0.0;
+        for (int i = 0; i < 30; ++i) {
+            fighter.step(distorted, 0.05);
+            if (fighter.state().stalled) {
+                minSurgeThr = std::min(minSurgeThr, fighter.state().thrustScale);
+                maxSurgeThr = std::max(maxSurgeThr, fighter.state().thrustScale);
+            }
+        }
+        REQUIRE(fighter.state().stalled);
+        CHECK(!fighter.state().flamedOut);
+        CHECK(minSurgeThr < 0.35);
+        CHECK(maxSurgeThr > minSurgeThr + 0.05); // Pulsating Helmholtz surge oscillation
+
+        // Continuing unrecovered surge at full throttle leads to flameout
+        for (int i = 0; i < 80; ++i) {
+            fighter.step(distorted, 0.05);
+            if (fighter.state().flamedOut) break;
+        }
+        REQUIRE(fighter.state().flamedOut);
+        CHECK(fighter.state().thrustScale == 0.0);
+
+        // Windmill relight refuses above ceiling (12,000 m) or too slow (80 m/s CAS) or high throttle (0.85)
+        TurbineStallEnv tooHigh{};
+        tooHigh.altitudeMslM = 12000.0;
+        tooHigh.airPressurePa = 19330.0;
+        tooHigh.airspeedTrueMs = 260.0;
+        tooHigh.airspeedCalibratedMs = 160.0;
+        tooHigh.throttle = 0.25;
+        for (int i = 0; i < 100; ++i) fighter.step(tooHigh, 0.1);
+        CHECK(fighter.state().flamedOut);
+        CHECK(fighter.state().relightProgress == 0.0);
+
+        TurbineStallEnv tooSlow = tooHigh;
+        tooSlow.altitudeMslM = 5000.0;
+        tooSlow.airPressurePa = 54020.0;
+        tooSlow.airspeedCalibratedMs = 85.0; // Below 115 m/s windmill spin-up minimum
+        for (int i = 0; i < 100; ++i) fighter.step(tooSlow, 0.1);
+        CHECK(fighter.state().flamedOut);
+
+        // Inside NATOPS windmill relight envelope (5000 m, 160 m/s CAS, low AoA, idle/relight throttle 0.25) -> relights!
+        TurbineStallEnv relight = tooSlow;
+        relight.airspeedCalibratedMs = 160.0;
+        relight.airspeedTrueMs = 205.0;
+        relight.throttle = 0.25;
+        for (int i = 0; i < 70; ++i) fighter.step(relight, 0.1);
+        CHECK(!fighter.state().flamedOut);
+        CHECK(!fighter.state().stalled);
+        CHECK(fighter.state().thrustScale == 1.0);
+
+        // High-altitude combustor pressure extinction: transport flames out at 5000 Pa (~20.5 km), U-2S stays lit!
+        TurbineStallModel transport, u2;
+        transport.configure(TurbineClass::SubsonicTransport);
+        u2.configure(TurbineClass::HighAltRecon);
+        TurbineStallEnv strato{};
+        strato.altitudeMslM = 20500.0;
+        strato.airPressurePa = 5000.0;
+        strato.airspeedTrueMs = 210.0;
+        strato.airspeedCalibratedMs = 60.0;
+        strato.throttle = 0.85;
+        for (int i = 0; i < 30; ++i) {
+            transport.step(strato, 0.1);
+            u2.step(strato, 0.1);
+        }
+        CHECK(transport.state().flamedOut);
+        CHECK(!u2.state().flamedOut);
+    }
+
+    // 3. Closure 3: Pitot-static icing blockage (Stage 1 drain-open zeroing, Stage 2 trapped P_t altimeter, ICI & warm melt).
+    {
+        using sim::AirframeIcing;
+        using sim::AirframeIcingEnv;
+        using sim::IceProtectionClass;
+
+        // Unheated Pitot in freezing supercooled cloud progresses Stage 1 -> Stage 2
+        AirframeIcing unheated;
+        unheated.configure(IceProtectionClass::None, 16.2);
+        AirframeIcingEnv cloud{};
+        cloud.altitudeMslM = 3000.0;
+        cloud.airspeedTrueMs = 100.0;
+        cloud.mach = 0.305;
+        cloud.seaLevelTempK = 288.15;
+        cloud.cloudCover = 0.90;
+        cloud.cloudBaseM = 1500.0;
+        cloud.precipitation = 0.30;
+        cloud.ambientPressurePa = 70108.5;
+        cloud.pitotHeatActive = false;
+
+        bool sawStage1 = false;
+        for (int i = 0; i < 200; ++i) {
+            unheated.step(cloud, 0.5);
+            if (unheated.state().pitotRamBlocked && !unheated.state().pitotDrainBlocked) sawStage1 = true;
+            if (unheated.state().pitotDrainBlocked) break;
+        }
+        CHECK(sawStage1);
+        REQUIRE(unheated.state().pitotRamBlocked);
+        REQUIRE(unheated.state().pitotDrainBlocked);
+        CHECK(unheated.state().airDataCorrupted);
+
+        // Stage 1 drain-open returns exact zero CAS/TAS/Mach
+        double s1Cas = 99.0, s1Tas = 99.0, s1Mach = 99.0;
+        AirframeIcing::computeBlockedAirData(false, unheated.state().pitotTrappedTotalPa,
+                                             cloud.ambientPressurePa, 268.65, s1Cas, s1Tas, s1Mach);
+        CHECK(s1Cas == 0.0);
+        CHECK(s1Tas == 0.0);
+        CHECK(s1Mach == 0.0);
+
+        // Stage 2 trapped P_t matches exact compressible Pitot equation at freeze altitude,
+        // rises falsely on climb (lower P_s -> Pitot acts as altimeter!), and drops on descent!
+        const double expectedPt = cloud.ambientPressurePa * (1.0 + control::isa::impactPressureRatio(cloud.mach));
+        CHECK(unheated.state().pitotTrappedTotalPa == Catch::Approx(expectedPt).epsilon(1e-9));
+
+        double atFreezeCas = 0.0, atFreezeTas = 0.0, atFreezeMach = 0.0;
+        AirframeIcing::computeBlockedAirData(true, unheated.state().pitotTrappedTotalPa,
+                                             cloud.ambientPressurePa, 268.65, atFreezeCas, atFreezeTas, atFreezeMach);
+        CHECK(atFreezeMach == Catch::Approx(cloud.mach).margin(1e-6));
+
+        double climbCas = 0.0, climbTas = 0.0, climbMach = 0.0;
+        AirframeIcing::computeBlockedAirData(true, unheated.state().pitotTrappedTotalPa,
+                                             54020.0, 255.65, climbCas, climbTas, climbMach); // Climbed to 5000 m!
+        CHECK(climbCas > atFreezeCas * 1.8); // False overspeed on climb!
+        CHECK(climbMach > atFreezeMach * 1.8);
+
+        double descendCas = 0.0, descendTas = 0.0, descendMach = 0.0;
+        AirframeIcing::computeBlockedAirData(true, unheated.state().pitotTrappedTotalPa,
+                                             85000.0, 278.0, descendCas, descendTas, descendMach); // Descended below P_t!
+        CHECK(descendCas == 0.0); // Ambient static > trapped total -> zero indicated speed!
+
+        // Heated fighter stays Pitot-clear in moderate supercooled cloud, but plugs in severe AF447 convective ICI core
+        AirframeIcing heated;
+        heated.configure(IceProtectionClass::BleedThermal, 28.0);
+        AirframeIcingEnv modCloud = cloud;
+        modCloud.pitotHeatActive = true;
+        modCloud.precipitation = 0.0; // ~0.52 g/m^3 cloud LWC < 0.95 g/m^3 Pitot heater capacity
+        for (int i = 0; i < 200; ++i) heated.step(modCloud, 0.5);
+        CHECK(!heated.state().pitotRamBlocked);
+        CHECK(heated.state().pitotIce01 == 0.0);
+
+        AirframeIcingEnv iciCore{};
+        iciCore.altitudeMslM = 9500.0; // T ~= 226.4 K (-46.8 C? No: 288.15 - 61.75 = 226.4 K = -46.8 C -> use 8500 m = -27 C)
+        iciCore.altitudeMslM = 8500.0; // T = 232.9 K (-40.2 C? Wait: 288.15 - 0.0065*8500 = 232.9 K; use 7800 m -> 237.45 K = -35.7 C)
+        iciCore.altitudeMslM = 7800.0;
+        iciCore.airspeedTrueMs = 235.0;
+        iciCore.mach = 0.76;
+        iciCore.seaLevelTempK = 288.15;
+        iciCore.cloudCover = 1.0;
+        iciCore.cloudBaseM = 1500.0;
+        iciCore.precipitation = 1.0;
+        iciCore.ambientPressurePa = 36600.0;
+        iciCore.pitotHeatActive = true;
+        for (int i = 0; i < 120; ++i) heated.step(iciCore, 0.5);
+        CHECK(heated.state().pitotRamBlocked);
+        CHECK(heated.state().airDataCorrupted);
+
+        // Descending to warm air melts plug and clears airDataCorrupted
+        AirframeIcingEnv warm{};
+        warm.altitudeMslM = 500.0;
+        warm.airspeedTrueMs = 120.0;
+        warm.mach = 0.35;
+        warm.seaLevelTempK = 288.15;
+        warm.ambientPressurePa = 95461.0;
+        warm.pitotHeatActive = true;
+        for (int i = 0; i < 100; ++i) heated.step(warm, 0.5);
+        CHECK(!heated.state().pitotRamBlocked);
+        CHECK(!heated.state().airDataCorrupted);
+        CHECK(heated.state().pitotIce01 == 0.0);
+
+        // Live World integration: unheated C172 in heavy freezing cloud corrupts sensed.airDataValid
+        session::World wPitot(makeOpts("pass23-pitot-world", 23004));
+        sim::EnvironmentState env = wPitot.environment();
+        env.temperatureSeaLevelK = 281.15;
+        env.cloudCover = 1.0;
+        env.cloudBaseM = 1000.0;
+        env.precipitation = 0.70;
+        wPitot.setEnvironment(env);
+        session::VehicleSpec c172;
+        c172.name = "ga-pitot";
+        c172.type = "jsbsim:c172p";
+        c172.initial.latitudeDeg = 35.0;
+        c172.initial.longitudeDeg = -117.0;
+        c172.initial.altitudeMslM = 2000.0;
+        c172.initial.airspeedTrueMs = 62.0;
+        c172.initial.headingDeg = 0.0;
+        const auto gaId = wPitot.createVehicle(c172);
+        REQUIRE(gaId != 0u);
+        holdLevel(wPitot, gaId, 0.0, 62.0);
+        bool sawInvalidAirData = false;
+        for (int step = 0; step < 900; ++step) { // up to 30 s
+            wPitot.step();
+            if (const auto* s = wPitot.sensedState(gaId); s && !s->airDataValid) {
+                sawInvalidAirData = true;
+                CHECK(wPitot.airframeIcing(gaId).pitotRamBlocked);
+                break;
+            }
+        }
+        CHECK(sawInvalidAirData);
+    }
+
+    // 4. Closure 4: Optical DIRCM MWIR solar exclusion blinding & QCL/DPSS laser thermal duty-cycle saturation.
+    {
+        struct DircmTestScene final : ms::Scene {
+            sim::VehicleState threat{};
+            bool hasThreat = true;
+            sim::EnvironmentState env{};
+            std::vector<ms::Emission> ems;
+            std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+                if (!hasThreat || max == 0) return 0;
+                ids[0] = 42u;
+                states[0] = &threat;
+                return 1;
+            }
+            double sigma(std::uint32_t, double, double, double& f) const override { f = 1.0; return 0.1; }
+            double pathLossDb(std::uint32_t, double) const override { return 100.0; }
+            const std::vector<ms::Emission>& emissions() const override { return ems; }
+            const sim::EnvironmentState& environment() const override { return env; }
+            ms::Role role(std::uint32_t) const override { return ms::Role::Weapon; }
+            bool weaponBurning(std::uint32_t) const override { return true; }
+            bool masked(std::uint32_t, double) const override { return false; }
+        };
+
+        auto reportVal = [](const ms::Model& m, const std::string& key) {
+            std::vector<ms::PayloadValue> vals;
+            m.report(vals);
+            for (const auto& v : vals) if (v.name == key) return v.value;
+            return std::numeric_limits<double>::quiet_NaN();
+        };
+
+        ms::Card card;
+        card.id = "dircm-pass23";
+        card.family = ms::Family::ElectronicAttack;
+        card.parameters["is_dircm"].value = 1.0;
+        card.parameters["laser_power_w"].value = 10.0;
+        card.parameters["lock_time_s"].value = 0.25;
+        card.parameters["slew_rate_deg_s"].value = 360.0;
+        card.parameters["for_el_min_deg"].value = -85.0;
+        card.parameters["for_el_max_deg"].value = 85.0;
+
+        // Epoch: 2025-06-21 12:00:00 UTC (noon near 0 deg lon -> Sun high above equator!)
+        constexpr double kNoonUtc = 1750507200.0;
+        double sunDir[3] = {0.0, 0.0, 0.0};
+        REQUIRE(ms::optical::sunDirectionEcef(kNoonUtc, sunDir));
+
+        sim::VehicleState own{};
+        own.latitudeRad = 0.0;
+        own.longitudeRad = 0.0;
+        own.altitudeMslM = 2000.0;
+        own.airspeedTrueMs = 150.0;
+        own.positionEcef[0] = 6378137.0 + 2000.0;
+        // Body axes at lat=0, lon=0 heading North: X=[0,0,1], Y=[0,1,0], Z=[-1,0,0] (down)
+        own.rotationBodyToEcef[0] = 0.0;  own.rotationBodyToEcef[1] = 0.0; own.rotationBodyToEcef[2] = -1.0;
+        own.rotationBodyToEcef[3] = 0.0;  own.rotationBodyToEcef[4] = 1.0; own.rotationBodyToEcef[5] = 0.0;
+        own.rotationBodyToEcef[6] = 1.0;  own.rotationBodyToEcef[7] = 0.0; own.rotationBodyToEcef[8] = 0.0;
+
+        // Place closing threat 2500 m directly along the Sun vector from ownship
+        DircmTestScene sunScene;
+        sunScene.env.epochUtcSeconds = kNoonUtc;
+        sunScene.threat = own;
+        for (int k = 0; k < 3; ++k) {
+            sunScene.threat.positionEcef[k] = own.positionEcef[k] + 2500.0 * sunDir[k];
+        }
+        sunScene.threat.altitudeMslM = 2000.0 + 2500.0 * sunDir[0]; // up = +X at lat=0,lon=0
+        // Missile closing along -sunDir at 600 m/s (in body frame of threat == same rotation as own)
+        double closingEcef[3] = {-600.0 * sunDir[0], -600.0 * sunDir[1], -600.0 * sunDir[2]};
+        ms::geom::toBody(sunScene.threat, closingEcef, sunScene.threat.velocityBodyMs);
+
+        auto dircmSun = ms::ea::makeDircm(card, 1);
+        REQUIRE(dircmSun != nullptr);
+        fsim::Rng rng(2323);
+        for (int i = 1; i <= 15; ++i) dircmSun->step(i * 0.1, own, sunScene, rng);
+        CHECK(reportVal(*dircmSun, "solar_blinded") == 1.0);
+        CHECK(reportVal(*dircmSun, "lasing") == 0.0);
+
+        // Overcast cloud layer above ownship occludes the Sun -> DIRCM acquires and lases normally!
+        DircmTestScene cloudScene = sunScene;
+        cloudScene.env.cloudCover = 1.0;
+        cloudScene.env.cloudBaseM = 5000.0; // Cloud above both ownship (2 km) and threat (~4.3 km), blocking solar path
+        auto dircmCloud = ms::ea::makeDircm(card, 1);
+        for (int i = 1; i <= 15; ++i) dircmCloud->step(i * 0.1, own, cloudScene, rng);
+        CHECK(reportVal(*dircmCloud, "solar_blinded") == 0.0);
+        CHECK(reportVal(*dircmCloud, "lasing") == 1.0);
+
+        // Thermal duty-cycle: sustained lasing heats laser head -> derates (>345 K) -> thermal lockout (>=365 K) -> cools & resumes!
+        DircmTestScene thermScene;
+        thermScene.env.epochUtcSeconds = 0.0; // No sun
+        thermScene.threat = own;
+        thermScene.threat.positionEcef[2] += 2500.0; // Due North (+X_body), level
+        thermScene.threat.velocityBodyMs[0] = -500.0;
+        auto dircmTherm = ms::ea::makeDircm(card, 1);
+        sim::VehicleState slowOwn = own;
+        slowOwn.airspeedTrueMs = 40.0; // Low-speed helicopter/hover cooling -> heats faster under saturation
+        bool sawUnthrottledLasing = false;
+        bool sawDerating = false;
+        bool sawLockout = false;
+        double tNow = 0.0;
+        for (int i = 1; i <= 1500; ++i) { // up to 150 s
+            tNow = i * 0.1;
+            dircmTherm->step(tNow, slowOwn, thermScene, rng);
+            const double lasing = reportVal(*dircmTherm, "lasing");
+            const double throttled = reportVal(*dircmTherm, "thermal_throttled");
+            const double lockout = reportVal(*dircmTherm, "thermal_lockout");
+            if (lasing == 1.0 && throttled == 0.0 && i <= 150) sawUnthrottledLasing = true;
+            if (lasing == 1.0 && throttled == 1.0 && lockout == 0.0) sawDerating = true;
+            if (lockout == 1.0) {
+                sawLockout = true;
+                CHECK(lasing == 0.0);
+                CHECK(reportVal(*dircmTherm, "power") == 0.0);
+                break;
+            }
+        }
+        CHECK(sawUnthrottledLasing);
+        CHECK(sawDerating);
+        REQUIRE(sawLockout);
+        const double lockoutTempK = reportVal(*dircmTherm, "laser_temp_k");
+        CHECK(lockoutTempK >= 360.0);
+
+        // Cooling with threat present (while locked out, power == 0) eventually drops below 338 K hysteresis and resumes lasing!
+        bool resumed = false;
+        for (int i = 1; i <= 800; ++i) {
+            tNow += 0.1;
+            dircmTherm->step(tNow, slowOwn, thermScene, rng);
+            if (reportVal(*dircmTherm, "thermal_lockout") == 0.0 && reportVal(*dircmTherm, "lasing") == 1.0) {
+                resumed = true;
+                break;
+            }
+        }
+        CHECK(resumed);
+    }
+
+    // 5. Closure 5: In-flight fuel/engine fire high-IAS aerodynamic blow-off & high-altitude oxygen starvation.
+    {
+        CHECK(ms::damage::fireCombustionScale(101325.0) == 1.0);
+        CHECK(ms::damage::fireCombustionScale(25000.0) < 0.45);
+        CHECK(!ms::damage::fireBlowoffCondition(101325.0, 12000.0)); // Normal 280 kt cruise keeps fire burning
+        CHECK(ms::damage::fireBlowoffCondition(101325.0, 29000.0));  // ~420 kt SL dive blows out flame
+        CHECK(ms::damage::fireBlowoffCondition(10000.0, 4000.0));    // ~16 km stratosphere O2 starvation
+
+        auto igniteAndFly = [](double altM, double speedMs) {
+            session::World w(makeOpts("pass23-fire-blowoff", 23005));
+            session::VehicleSpec f16;
+            f16.name = "burning-viper";
+            f16.type = "jsbsim:f16c";
+            f16.initial.latitudeDeg = 35.0;
+            f16.initial.longitudeDeg = -117.0;
+            f16.initial.altitudeMslM = altM;
+            f16.initial.airspeedTrueMs = speedMs;
+            f16.initial.headingDeg = 0.0;
+            const auto id = w.createVehicle(f16);
+            REQUIRE(id != 0u);
+            holdLevel(w, id, 0.0, speedMs);
+            w.step(2);
+
+            // Detonate an AIM-9X proximity burst near fuselage to puncture & ignite a fuel tank
+            const auto* st = w.vehicleState(id);
+            REQUIRE(st != nullptr);
+            session::Detonation d{};
+            d.store = "aim-9x";
+            d.weapon = 0u;
+            double vEcef[3] = {0.0, 0.0, 0.0};
+            ms::geom::velocityEcef(*st, vEcef);
+            for (int k = 0; k < 3; ++k) d.velocityEcef[k] = vEcef[k];
+            d.axisEcef[0] = st->rotationBodyToEcef[0];
+            d.axisEcef[1] = st->rotationBodyToEcef[3];
+            d.axisEcef[2] = st->rotationBodyToEcef[6];
+            d.positionEcef[0] = st->positionEcef[0] + 5.0 * st->rotationBodyToEcef[1];
+            d.positionEcef[1] = st->positionEcef[1] + 5.0 * st->rotationBodyToEcef[4];
+            d.positionEcef[2] = st->positionEcef[2] + 5.0 * st->rotationBodyToEcef[7];
+            bool lit = false;
+            for (int tries = 0; tries < 8 && !lit; ++tries) {
+                (void)w.detonate(d);
+                if (const auto* dmg = w.damage(id)) {
+                    for (const auto& [tk, tSt] : dmg->tanks()) {
+                        if (tSt.burning) lit = true;
+                    }
+                }
+            }
+            REQUIRE(lit);
+            w.step(90); // 3.0 seconds of flight
+            bool stillBurning = false;
+            bool stillHoled = false;
+            if (const auto* dmg = w.damage(id)) {
+                for (const auto& [tk, tSt] : dmg->tanks()) {
+                    if (tSt.burning) stillBurning = true;
+                    if (tSt.holeM2 > 0.0) stillHoled = true;
+                }
+            }
+            return std::pair<bool, bool>{stillBurning, stillHoled};
+        };
+
+        // Moderate cruise (2000 m, 180 m/s -> q ~= 16 kPa): tank fire stays lit!
+        const auto [cruiseBurn, cruiseHole] = igniteAndFly(2000.0, 180.0);
+        CHECK(cruiseBurn);
+        CHECK(cruiseHole);
+
+        // High-IAS emergency fire-dive (1000 m, 340 m/s -> q ~= 64 kPa >> 26 kPa): flame blows out, hole remains!
+        const auto [diveBurn, diveHole] = igniteAndFly(1000.0, 340.0);
+        CHECK(!diveBurn);
+        CHECK(diveHole);
+
+        // Extreme stratosphere (16500 m, P ~= 9.6 kPa < 12 kPa): oxygen starvation blows out flame!
+        const auto [stratoBurn, stratoHole] = igniteAndFly(16500.0, 220.0);
+        CHECK(!stratoBurn);
+        CHECK(stratoHole);
+    }
+
+    // 6. Closure 6: Dispenser scratch-buffer equivalence & World workers=1 vs 4 bit-exact determinism.
+    {
+        ms::countermeasure::Dispenser disp(1u, 10u, 10u);
+        REQUIRE(disp.dispense(ms::countermeasure::Kind::Flare, 0.0, {0.0, 0.0, 0.0}, {200.0, 0.0, 0.0}, 101u));
+        REQUIRE(disp.dispense(ms::countermeasure::Kind::Chaff, 0.5, {0.0, 0.0, 0.0}, {200.0, 10.0, 0.0}, 102u));
+        auto envFn = [](const ms::countermeasure::Decoy&) {
+            return ms::countermeasure::Motion{{0.0, 0.0, 1.0}, {5.0, -3.0, 0.0}, 1.0};
+        };
+        for (int i = 0; i < 40; ++i) {
+            const auto trajs = disp.advance(0.1, envFn);
+            REQUIRE(trajs.size() == 2u);
+            for (const auto& tr : trajs) CHECK(tr.valid);
+        }
+        // Advance past flare lifetime (4.2 s): flare expires cleanly, chaff survives
+        const auto expTrajs = disp.advance(0.5, envFn);
+        REQUIRE(expTrajs.size() == 2u);
+        CHECK(disp.decoys().size() == 1u);
+        CHECK(disp.decoys().front().kind == ms::countermeasure::Kind::Chaff);
+        CHECK(disp.extinguishIf([](const ms::countermeasure::Decoy& d) { return d.id == 102u; }) == 1u);
+        CHECK(disp.decoys().empty());
+        CHECK(disp.advance(0.1, envFn).empty());
+
+        auto runDet = [](unsigned workers) {
+            auto opt = makeOpts("pass23-det", 23099);
+            opt.workers = workers;
+            session::World w(opt);
+            session::VehicleSpec f16;
+            f16.name = "blue-1";
+            f16.type = "jsbsim:f16c";
+            f16.initial.latitudeDeg = 35.0;
+            f16.initial.longitudeDeg = -117.0;
+            f16.initial.altitudeMslM = 5000.0;
+            f16.initial.airspeedTrueMs = 240.0;
+            f16.initial.headingDeg = 90.0;
+            const auto b1 = w.createVehicle(f16);
+            f16.name = "blue-2";
+            f16.initial.latitudeDeg = 35.02;
+            const auto b2 = w.createVehicle(f16);
+            REQUIRE(b1 != 0u);
+            REQUIRE(b2 != 0u);
+            (void)w.dispense(b1, true);
+            w.step(90);
+            std::array<double, 6> out{};
+            const auto* s1 = w.vehicleState(b1);
+            const auto* s2 = w.vehicleState(b2);
+            for (int k = 0; k < 3; ++k) {
+                out[static_cast<std::size_t>(k)] = s1->positionEcef[k];
+                out[static_cast<std::size_t>(k + 3)] = s2->positionEcef[k];
+            }
+            return out;
+        };
+        const auto d1 = runDet(1);
+        const auto d4 = runDet(4);
+        for (std::size_t k = 0; k < 6; ++k) CHECK(d1[k] == d4[k]);
     }
 }
