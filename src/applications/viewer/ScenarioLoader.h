@@ -287,6 +287,11 @@ public:
     /// Poll the latest authoritative live carrier snapshot JSON written by `fsim_arena_cli.py --live-carriers`
     /// or `scenario_runner.py --live-carriers`, monotonically merging frames into the rolling playback buffer.
     inline bool pollLiveCarriers(const std::filesystem::path& liveCarriersJsonPath);
+    /// Pure file-read + JSON parse helper safe to execute on a background thread (zero main-thread NTFS/JSON stalls).
+    static inline bool parseLiveCarriersFile(const std::filesystem::path& liveCarriersJsonPath,
+                                             std::vector<Frame>& outDeduped);
+    /// Fast main-thread ingestion of pre-parsed deduplicated live carrier frames (~2 us, zero disk I/O).
+    inline bool ingestLiveFrames(std::vector<Frame>&& deduped);
 
     /// Sample (interpolated when keyframed, and smoothly dead-reckoned across bounded live leads)
     /// carrier poses, wire/catapult/IFLOLS overlays, and aircraft tailhooks.
@@ -631,14 +636,19 @@ inline bool CarrierPlaybackTrack::loadScenarioCarriers(const std::filesystem::pa
     return false;
 }
 
-inline bool CarrierPlaybackTrack::pollLiveCarriers(const std::filesystem::path& liveCarriersJsonPath) {
+inline bool CarrierPlaybackTrack::parseLiveCarriersFile(const std::filesystem::path& liveCarriersJsonPath,
+                                                        std::vector<Frame>& outDeduped) {
+    outDeduped.clear();
     std::error_code ec;
     if (liveCarriersJsonPath.empty() || !std::filesystem::is_regular_file(liveCarriersJsonPath, ec)) return false;
     try {
-        std::ifstream in(liveCarriersJsonPath, std::ios::binary);
+        std::ifstream in(liveCarriersJsonPath, std::ios::binary | std::ios::ate);
         if (!in) return false;
-        const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-        if (text.empty()) return false;
+        const std::streamoff sz = in.tellg();
+        if (sz <= 0 || sz > 32 * 1024 * 1024) return false;
+        std::string text(static_cast<std::size_t>(sz), '\0');
+        in.seekg(0, std::ios::beg);
+        if (!in.read(text.data(), sz)) return false;
         const core::Json doc = core::Json::parse(text, liveCarriersJsonPath.string());
         const core::Json& framesNode = doc.child("frames");
         if (!framesNode.isArray() || framesNode.asArray().empty()) return false;
@@ -657,42 +667,51 @@ inline bool CarrierPlaybackTrack::pollLiveCarriers(const std::filesystem::path& 
             return a.simTimeS < b.simTimeS;
         });
 
-        std::vector<Frame> deduped;
-        deduped.reserve(incoming.size());
+        outDeduped.reserve(incoming.size());
         for (auto& fr : incoming) {
-            if (!deduped.empty() && fr.simTimeS <= deduped.back().simTimeS + 1e-6) {
-                deduped.back() = std::move(fr);
+            if (!outDeduped.empty() && fr.simTimeS <= outDeduped.back().simTimeS + 1e-6) {
+                outDeduped.back() = std::move(fr);
             } else {
-                deduped.push_back(std::move(fr));
+                outDeduped.push_back(std::move(fr));
             }
         }
-
-        if (!isLiveStream_) {
-            frames_.clear();
-            isLiveStream_ = true;
-        } else if (!frames_.empty() && deduped.back().simTimeS + 0.5 < frames_.back().simTimeS) {
-            frames_.clear();
-        }
-
-        if (frames_.empty()) {
-            frames_ = std::move(deduped);
-        } else {
-            for (auto& fr : deduped) {
-                if (fr.simTimeS > frames_.back().simTimeS + 1e-6) {
-                    frames_.push_back(std::move(fr));
-                }
-            }
-        }
-
-        if (frames_.size() > kMaxLiveFrames) {
-            const std::size_t excess = frames_.size() - kMaxLiveFrames;
-            frames_.erase(frames_.begin(), frames_.begin() + static_cast<std::ptrdiff_t>(excess));
-        }
-
-        return !frames_.empty();
+        return !outDeduped.empty();
     } catch (...) {
     }
     return false;
+}
+
+inline bool CarrierPlaybackTrack::ingestLiveFrames(std::vector<Frame>&& deduped) {
+    if (deduped.empty()) return false;
+    if (!isLiveStream_) {
+        frames_.clear();
+        isLiveStream_ = true;
+    } else if (!frames_.empty() && deduped.back().simTimeS + 0.5 < frames_.back().simTimeS) {
+        frames_.clear();
+    }
+
+    if (frames_.empty()) {
+        frames_ = std::move(deduped);
+    } else {
+        for (auto& fr : deduped) {
+            if (fr.simTimeS > frames_.back().simTimeS + 1e-6) {
+                frames_.push_back(std::move(fr));
+            }
+        }
+    }
+
+    if (frames_.size() > kMaxLiveFrames) {
+        const std::size_t excess = frames_.size() - kMaxLiveFrames;
+        frames_.erase(frames_.begin(), frames_.begin() + static_cast<std::ptrdiff_t>(excess));
+    }
+
+    return !frames_.empty();
+}
+
+inline bool CarrierPlaybackTrack::pollLiveCarriers(const std::filesystem::path& liveCarriersJsonPath) {
+    std::vector<Frame> deduped;
+    if (!parseLiveCarriersFile(liveCarriersJsonPath, deduped)) return false;
+    return ingestLiveFrames(std::move(deduped));
 }
 
 inline void CarrierPlaybackTrack::sample(double simTimeS,

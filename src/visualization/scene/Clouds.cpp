@@ -1252,8 +1252,9 @@ void Clouds::update(const vsg::dmat4& view, const vsg::dmat4& projection, const 
         weather_ = given_;
         weather_.cover = mapAround_;
     }
-    // (the cover where the eye is; with the Earth's map there is cloud somewhere whatever it is)
-    shown_ = visible_ && (weather_.cover > 0.005 || earthMap_);
+    // Skip the entire volumetric cloud + shadow + 4K composite pipeline when local sky is clear (cover <= 0.005)
+    // below 22 km altitude (orbital Earth cloud map only crossfades in at kGlobalHighFrom = 30 km / kGlobalFrom = 150 km).
+    shown_ = visible_ && (weather_.cover > 0.005 || (earthMap_ && lla.z >= 22000.0));
     // the images are put in their layout on the first frame recorded with the clouds shown, and only then
     if (shown_ && ++shownFrames_ == 2) firstSwitch_->setAllChildren(false);
     computeSwitch_->setAllChildren(shown_);

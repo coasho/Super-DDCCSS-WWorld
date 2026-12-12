@@ -27,9 +27,14 @@ void addAerialPerspective(vsg::ShaderSet& shaderSet) {
     const float fsimG = 0.76;                                    // Mie asymmetry factor
     const float fsimMulti = 0.85;
 
-    // The sun, straight out of the light data VSG binds for this view: skip
-    // the ambient lights, then take the first directional one. Colour times
-    // intensity is Esun, and the direction is already in view space.
+    // The sun + sky ambient straight out of the light data VSG binds for this view:
+    // ambient lights come first, followed by the first directional sun light.
+    vec3 fsimAmb = vec3(0.0);
+    if (int(lightData.values[0][0]) > 0)
+    {
+        vec4 fsimAmbLight = lightData.values[1];
+        fsimAmb = fsimAmbLight.rgb * fsimAmbLight.a;
+    }
     vec3 fsimSun = vec3(0.0);
     vec3 fsimEsun = vec3(0.0);
     if (int(lightData.values[0][1]) > 0)
@@ -71,7 +76,10 @@ void addAerialPerspective(vsg::ShaderSet& shaderSet) {
     float fsimPhaseM = 0.1193662 * (1.0 - fsimGG) * (1.0 + fsimCosTheta * fsimCosTheta) / ((2.0 + fsimGG) * fsimDenom * sqrt(fsimDenom));
 
     float fsimMultiHere = fsimMulti * (1.0 - fsimCosZenith);
-    vec3 fsimIn = (fsimTauR * (fsimPhaseR + fsimMultiHere) + fsimTauM * fsimPhaseM) / fsimTauT * fsimEsun * (vec3(1.0) - fsimFex);
+    // Combine directional solar in-scatter + diffuse sky ambient fill so ridges fade seamlessly into SkyDome
+    // across clear noon, golden hour, and rainy overcast skies without dark horizon bands!
+    vec3 fsimSkyFill = fsimAmb * vec3(0.84, 1.06, 1.42) * 1.08;
+    vec3 fsimIn = ((fsimTauR * (fsimPhaseR + fsimMultiHere) + fsimTauM * fsimPhaseM) / fsimTauT * (fsimEsun * 1.16) + fsimSkyFill) * (vec3(1.0) - fsimFex);
     outColor.rgb = (color * ambientOcclusion) * fsimFex + fsimIn;)";
 
     // Both stages or neither: a fragment input no vertex output feeds is

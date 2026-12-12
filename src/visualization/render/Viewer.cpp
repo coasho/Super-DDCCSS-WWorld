@@ -1244,6 +1244,10 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
     double vramGiB = 0.0;
     std::uint32_t maxPagedLods = 220u;
     TilePacingBudget pacingBudget{};
+    // Merge at most 1 high-res Earth tile per frame (still 120-160 tiles/sec at native 4K refresh)
+    // to prevent multi-tile Vulkan staging/compilation hitches during rapid zooms or turns.
+    pacingBudget.maxMergesPerFrame = 1u;
+    pacingBudget.maxUploadBytesPerFrame = 1536ull * 1024ull;
     {
         auto physical = window_->getOrCreatePhysicalDevice();
         VkPhysicalDeviceMemoryProperties memProps{};

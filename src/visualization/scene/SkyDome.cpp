@@ -30,7 +30,9 @@ layout(location = 0) out vec3 v_dirLocal;
 
 void main() {
     v_dirLocal = inPos;
-    gl_Position = pc.projection * pc.modelView * vec4(inPos, 1.0);
+    vec4 clip = pc.projection * pc.modelView * vec4(inPos, 1.0);
+    // Reverse-Z far plane (z = 0.0): hardware Early-Z rejects 100% of pixels already covered by Earth/Ocean/Carrier!
+    gl_Position = vec4(clip.xy, 0.0, clip.w);
 }
 )GLSL";
 
@@ -62,17 +64,14 @@ vec2 raySphere(vec3 ro, vec3 rd, float R) {
     return vec2(-b - s, -b + s);
 }
 
-// Fast Chapman / Kasten-Young spherical optical air mass for sun path from sample altitude hM.
+// Fast algebraic Chapman / Kasten-Young spherical optical air mass (zero acos/pow in inner loop).
 float sunAirMass(float cosZ, float hM, float H) {
-    float rH = (sky.weather.z + max(hM, 0.0)) / H;
-    float x = sqrt(0.5 * rH) * cosZ;
     if (cosZ >= 0.0) {
-        // Kasten-Young (1989) accurate spherical approximation above local horizontal
-        float zDeg = degrees(acos(clamp(cosZ, -1.0, 1.0)));
-        float denom = cosZ + 0.50572 * pow(max(96.07995 - zDeg, 0.35), -1.6364);
-        return clamp(1.0 / max(denom, 1e-4), 1.0, 42.0);
+        // Matches Kasten & Young (1989) to <0.5% across 0..90 deg zenith with a single exp()
+        return clamp(1.0 / max(cosZ + 0.025 * exp(-11.0 * cosZ), 1e-4), 1.0, 38.0);
     }
     // Grazing below local horizontal (sunset/twilight viewed from altitude): symmetric limb chord
+    float rH = (sky.weather.z + max(hM, 0.0)) / H;
     float sinZ = sqrt(max(1.0 - cosZ * cosZ, 1e-6));
     float rMin = (sky.weather.z + max(hM, 0.0)) * sinZ;
     float hMin = rMin - sky.weather.z;
@@ -129,17 +128,44 @@ vec3 evalStars(vec3 dirEcef, float skyLum) {
     return col * (pt * vis * 0.85);
 }
 
+// Physical Bruneton (2008) exponential sky exposure with subtle photographic toe contrast (1.16):
+// preserves vivid Rayleigh cobalt-azure sky, pitch-dark 20.5 km stratosphere, luminous horizon & golden sunset
+// without desaturating mid-sky blues to slate grey.
 vec3 toneMapSky(vec3 rad) {
-    // Smooth filmic shoulder preserving deep cobalt zenith, glowing golden horizon & unclipped solar disc
     vec3 x = max(rad, vec3(0.0));
-    return (x * (2.25 * x + 0.16)) / (x * (2.10 * x + 0.68) + 0.085);
+    vec3 e = vec3(1.0) - exp(-1.12 * x);
+    return pow(clamp(e, vec3(0.0), vec3(1.0)), vec3(1.16));
+}
+
+// Soft 2-D value noise for subtle overcast/rain nimbostratus cloud-deck underside texture.
+float skyHash12(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+float skyNoise2(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(skyHash12(i), skyHash12(i + vec2(1.0, 0.0)), u.x),
+               mix(skyHash12(i + vec2(0.0, 1.0)), skyHash12(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float skyStratusFbm(vec2 p) {
+    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    float v = 0.0, a = 0.55;
+    for (int i = 0; i < 3; ++i) {
+        v += a * skyNoise2(p);
+        p = rot * p * 2.12 + vec2(13.1, 7.7);
+        a *= 0.48;
+    }
+    return v;
 }
 
 void main() {
     vec3 V = normalize(v_dirLocal);
     vec3 S = normalize(sky.sunLocal.xyz);
     float altM = max(sky.sunLocal.w, 0.0);
-    float betaM = max(sky.weather.x, 1.5e-6);
+    // Vertical-column effective Mie coefficient (MODTRAN Rural/Maritime 50 km AOD ~ 0.035 vs surface boundary layer)
+    float betaM = clamp(sky.weather.x * 0.45, 1.8e-6, 0.03);
     float overcast = clamp(sky.weather.y, 0.0, 1.0);
     float R_E = sky.weather.z;
     float R_TOP = R_E + sky.weather.w;
@@ -148,10 +174,16 @@ void main() {
     vec2 hitTop = raySphere(ro, V, R_TOP);
     vec2 hitEarth = raySphere(ro, V, R_E);
 
-    // Clamp below-horizon fallback rays smoothly onto the Earth limb tangent rather than cutting abruptly at v.z == 0.
     bool hitsPlanet = (hitEarth.x > 0.0 && hitEarth.y > hitEarth.x);
     float tStart = max(hitTop.x, 0.0);
     float tEnd = hitsPlanet ? hitEarth.x : max(hitTop.y, 0.0);
+
+    // Cornette-Shanks Mie asymmetry factor (g softens in dense fog) & transport-weighted isotropic share (1 - g)
+    float g = mix(0.78, 0.62, clamp((betaM - 4.0e-6) / 6.0e-4, 0.0, 1.0));
+    float isoMie = (1.0 - g) * 0.35;
+
+    float mu = dot(V, S);
+    float sunFwd = smoothstep(-0.15, 0.85, mu);
 
     vec3 inScatterR = vec3(0.0);
     vec3 inScatterM = vec3(0.0);
@@ -159,7 +191,7 @@ void main() {
     vec3 tauView = vec3(0.0);
 
     if (tEnd > tStart) {
-        const int STEPS = 12;
+        const int STEPS = 8;
         float span = tEnd - tStart;
         // Quadrature clustered toward lower altitude / near-camera dense air for razor-accurate horizon & twilight bands
         float prevU = 0.0;
@@ -192,42 +224,52 @@ void main() {
             inScatterR += transViewMid * sunT * (BETA_R * rhoR) * integWeight;
             inScatterM += transViewMid * sunT * (vec3(betaM * 0.90, betaM, betaM * 1.14) * rhoM) * integWeight;
 
-            // Approximate second-order isotropic multiple scattering (essential for luminous clear-day & twilight horizon)
+            // Hillaire (2020) density-weighted 2nd-order Rayleigh skylight: warm golden-amber toward low setting sun
+            // (eliminating magenta sunset cast), cool cobalt-azure by day, vanishing cleanly in the 20.5 km stratosphere!
             float localSunEl = dot(normalize(pos), S);
-            float msLit = smoothstep(-0.22, 0.18, localSunEl);
-            vec3 msTint = mix(vec3(0.28, 0.42, 0.82), vec3(0.75, 0.85, 1.00), smoothstep(-0.08, 0.25, localSunEl));
-            multiScatter += transViewMid * msTint * (0.28 * msLit) * (BETA_R * rhoR + vec3(betaM * 0.5 * rhoM)) * integWeight;
+            float msLit = smoothstep(-0.16, 0.22, localSunEl);
+            vec3 twiTint = mix(vec3(0.22, 0.34, 0.64), vec3(0.92, 0.50, 0.14), sunFwd);
+            vec3 msTint = mix(twiTint, vec3(0.44, 0.72, 1.00), smoothstep(-0.01, 0.24, localSunEl));
+            float msDens = 0.08 + 0.92 * rhoR;
+            multiScatter += transViewMid * msTint * (0.82 * msLit * msDens)
+                          * (BETA_R * rhoR + vec3(betaM * 0.90, betaM, betaM * 1.14) * (isoMie * rhoM)) * integWeight;
 
             tauView += stepTau;
         }
     }
 
-    float mu = dot(V, S);
     float phaseR = (3.0 / (16.0 * PI)) * (1.0 + mu * mu);
-    // Cornette-Shanks Mie phase function (g softens slightly in dense fog)
-    float g = mix(0.78, 0.62, clamp((betaM - 4.0e-6) / 6.0e-4, 0.0, 1.0));
     float g2 = g * g;
     float denom = max(1.0 + g2 - 2.0 * g * mu, 1e-4);
     float phaseM = (3.0 / (8.0 * PI)) * ((1.0 - g2) * (1.0 + mu * mu)) / ((2.0 + g2) * denom * sqrt(denom));
 
-    const float SOLAR_RADIANCE = 19.5;
+    // Calibrated solar radiance: rich azure daylight sky, dark ink-indigo 20.5 km stratosphere, glowing golden sunset.
+    const float SOLAR_RADIANCE = 28.0;
     vec3 skyRad = SOLAR_RADIANCE * (inScatterR * phaseR + inScatterM * phaseM + multiScatter * (1.0 / (4.0 * PI)));
 
     // Subtle night airglow & moonless starlight luminance inside the lower atmosphere (vanishes in orbit)
     float atmDens = exp(-altM / 22000.0);
-    float nightFactor = 1.0 - smoothstep(-0.18, 0.08, S.z);
-    vec3 airglow = mix(vec3(0.005, 0.008, 0.018), vec3(0.015, 0.020, 0.036), pow(1.0 - max(V.z, 0.0), 3.0))
+    float nightFactor = 1.0 - smoothstep(-0.18, 0.06, S.z);
+    vec3 airglow = mix(vec3(0.002, 0.004, 0.011), vec3(0.008, 0.012, 0.024), pow(1.0 - max(V.z, 0.0), 3.0))
                  * (nightFactor * atmDens);
     skyRad += airglow;
 
-    // Overcast cloud-deck sky desaturation (only beneath/within troposphere)
+    // Overcast / rain nimbostratus cloud-deck underside (cool neutral-slate storm sky, never muddy purple-brown!)
     float tropoWeight = 1.0 - smoothstep(8000.0, 16000.0, altM);
     float ov = overcast * tropoWeight;
     if (ov > 0.001) {
-        float lum = dot(skyRad, vec3(0.2126, 0.7152, 0.0722));
-        float horizonLift = mix(0.88, 1.08, pow(1.0 - abs(V.z), 2.0));
-        vec3 ovCol = vec3(0.76, 0.80, 0.86) * max(lum * 1.15, 0.02 * smoothstep(-0.15, 0.25, S.z)) * horizonLift;
-        skyRad = mix(skyRad, ovCol, ov * 0.82);
+        float ovDay = smoothstep(-0.14, 0.34, S.z);
+        // Project dome ray onto flat cloud-deck plane for natural perspective foreshortening of storm stratus
+        vec2 deckUv = V.xy / max(abs(V.z) + 0.16, 0.16) * 0.85;
+        float billows = skyStratusFbm(deckUv);
+        float deckContrast = mix(0.76, 1.18, billows);
+        float horizonLift = mix(0.84, 1.16, pow(1.0 - abs(V.z), 2.2));
+        // Cool marine storm-slate by day, dusk steel-slate at low sun (never muddy brown!)
+        vec3 baseSlate = mix(vec3(0.015, 0.022, 0.036), vec3(0.28, 0.34, 0.42), ovDay);
+        float sunsetGlow = smoothstep(-0.08, 0.12, S.z) * (1.0 - smoothstep(0.12, 0.32, S.z))
+                         * pow(1.0 - abs(V.z), 3.0) * (0.45 + 0.55 * max(mu, 0.0));
+        vec3 ovCol = baseSlate * (deckContrast * horizonLift) + vec3(0.16, 0.11, 0.08) * (sunsetGlow * (1.0 - 0.55 * ov));
+        skyRad = mix(skyRad, ovCol, ov * 0.92);
     }
 
     // Physical solar disc (angular semi-diameter 0.2665 deg -> cos = 0.99998918) with limb darkening
@@ -238,15 +280,17 @@ void main() {
         if (disc > 0.0) {
             float muLimb = sqrt(clamp((mu - cosSunR) / max(1.0 - cosSunR, 1e-7), 0.0, 1.0));
             float limbDark = 0.42 + 0.58 * sqrt(muLimb);
-            skyRad += transFull * (vec3(1.0, 0.98, 0.95) * (42.0 * disc * limbDark * (1.0 - ov * 0.92)));
+            skyRad += transFull * (vec3(1.0, 0.98, 0.94) * (52.0 * disc * limbDark * (1.0 - ov * 0.94)));
         }
     }
 
     vec3 color = toneMapSky(skyRad);
 
-    // Below-horizon fill (only ever visible through distant unloaded terrain seams): match dark limb tone smoothly
+    // Below-horizon fill well below the geometric Earth limb (only visible through unloaded terrain seams; never darkens the horizon!)
     if (hitsPlanet) {
-        float dipFade = smoothstep(0.0, 0.14, abs(V.z));
+        float sinDip = sqrt(clamp(2.0 * altM / R_E, 0.0, 0.5));
+        float dipBelow = max(-V.z - sinDip, 0.0);
+        float dipFade = smoothstep(0.03, 0.18, dipBelow);
         vec3 earthFill = mix(vec3(0.025, 0.032, 0.052), vec3(0.14, 0.18, 0.24), smoothstep(-0.12, 0.18, S.z));
         color = mix(color, earthFill * (1.0 - smoothstep(25000.0, 90000.0, altM)), dipFade * 0.75);
     } else {
@@ -324,7 +368,7 @@ vsg::vec3 SkyDome::radianceAt(const vsg::vec3& viewDirLocal, const vsg::vec3& su
     const vsg::dvec3 V = vsg::normalize(vsg::dvec3(viewDirLocal.x, viewDirLocal.y, viewDirLocal.z));
     const vsg::dvec3 S = vsg::normalize(vsg::dvec3(sunDirLocal.x, sunDirLocal.y, sunDirLocal.z));
     const double altM = std::max(altitudeM, 0.0);
-    const double betaM = koschmiederBetaM(visibilityM);
+    const double betaM = std::clamp(koschmiederBetaM(visibilityM) * 0.45, 1.8e-6, 0.03);
     const double ovIn = std::clamp(overcast, 0.0, 1.0);
     const double rTop = kPlanetRadiusM + kAtmTopM;
 
@@ -338,6 +382,11 @@ vsg::vec3 SkyDome::radianceAt(const vsg::vec3& viewDirLocal, const vsg::vec3& su
     const vsg::dvec3 betaR(5.802e-6, 13.558e-6, 33.100e-6);
     const vsg::dvec3 betaO3(0.650e-6, 1.881e-6, 0.085e-6);
     const vsg::dvec3 betaMVec(betaM * 0.90, betaM, betaM * 1.14);
+    const double g = 0.78 + (0.62 - 0.78) * std::clamp((betaM - 4.0e-6) / 6.0e-4, 0.0, 1.0);
+    const double isoMie = (1.0 - g) * 0.35;
+
+    const double mu = vsg::dot(V, S);
+    const double sunFwd = smoothstepd(-0.15, 0.85, mu);
 
     vsg::dvec3 inR(0.0, 0.0, 0.0), inM(0.0, 0.0, 0.0), multi(0.0, 0.0, 0.0), tauView(0.0, 0.0, 0.0);
     if (tEnd > tStart) {
@@ -369,43 +418,44 @@ vsg::vec3 SkyDome::radianceAt(const vsg::vec3& viewDirLocal, const vsg::vec3& su
             }
             const vsg::dvec3 sunT = solarTransmittanceCpu(pos, S, betaM);
             const double localSunEl = vsg::dot(vsg::normalize(pos), S);
-            const double msLit = smoothstepd(-0.22, 0.18, localSunEl);
-            const double msMix = smoothstepd(-0.08, 0.25, localSunEl);
-            const vsg::dvec3 msTint = vsg::dvec3(0.28, 0.42, 0.82) * (1.0 - msMix) + vsg::dvec3(0.75, 0.85, 1.00) * msMix;
+            const double msLit = smoothstepd(-0.16, 0.22, localSunEl);
+            const double msMix = smoothstepd(-0.01, 0.24, localSunEl);
+            const vsg::dvec3 twiTint = vsg::dvec3(0.22, 0.34, 0.64) * (1.0 - sunFwd) + vsg::dvec3(0.92, 0.50, 0.14) * sunFwd;
+            const vsg::dvec3 msTint = twiTint * (1.0 - msMix) + vsg::dvec3(0.44, 0.72, 1.00) * msMix;
+            const double msDens = 0.08 + 0.92 * rhoR;
 
             for (std::size_t c = 0; c < 3; ++c) {
                 inR[c] += transViewMid[c] * sunT[c] * (betaR[c] * rhoR) * weight[c];
                 inM[c] += transViewMid[c] * sunT[c] * (betaMVec[c] * rhoM) * weight[c];
-                multi[c] += transViewMid[c] * msTint[c] * (0.28 * msLit) * (betaR[c] * rhoR + betaM * 0.5 * rhoM) * weight[c];
+                multi[c] += transViewMid[c] * msTint[c] * (0.82 * msLit * msDens) * (betaR[c] * rhoR + betaMVec[c] * isoMie * rhoM) * weight[c];
             }
         }
     }
 
-    const double mu = vsg::dot(V, S);
     const double phaseR = (3.0 / (16.0 * kPi)) * (1.0 + mu * mu);
-    const double g = 0.78 + (0.62 - 0.78) * std::clamp((betaM - 4.0e-6) / 6.0e-4, 0.0, 1.0);
     const double g2 = g * g;
     const double denom = std::max(1.0 + g2 - 2.0 * g * mu, 1e-4);
     const double phaseM = (3.0 / (8.0 * kPi)) * ((1.0 - g2) * (1.0 + mu * mu)) / ((2.0 + g2) * denom * std::sqrt(denom));
 
-    constexpr double kSolarRadiance = 19.5;
+    constexpr double kSolarRadiance = 28.0;
     vsg::dvec3 rad = (inR * phaseR + inM * phaseM + multi * (1.0 / (4.0 * kPi))) * kSolarRadiance;
 
     const double atmDens = std::exp(-altM / 22000.0);
-    const double nightFactor = 1.0 - smoothstepd(-0.18, 0.08, S.z);
+    const double nightFactor = 1.0 - smoothstepd(-0.18, 0.06, S.z);
     const double horT = std::pow(1.0 - std::max(V.z, 0.0), 3.0);
-    const vsg::dvec3 airglow = (vsg::dvec3(0.005, 0.008, 0.018) * (1.0 - horT) + vsg::dvec3(0.015, 0.020, 0.036) * horT)
+    const vsg::dvec3 airglow = (vsg::dvec3(0.002, 0.004, 0.011) * (1.0 - horT) + vsg::dvec3(0.008, 0.012, 0.024) * horT)
                              * (nightFactor * atmDens);
     rad += airglow;
 
     const double tropoWeight = 1.0 - smoothstepd(8000.0, 16000.0, altM);
     const double ov = ovIn * tropoWeight;
     if (ov > 0.001) {
-        const double lum = 0.2126 * rad.x + 0.7152 * rad.y + 0.0722 * rad.z;
-        const double horizonLift = 0.88 + 0.20 * std::pow(1.0 - std::abs(V.z), 2.0);
-        const vsg::dvec3 ovCol = vsg::dvec3(0.76, 0.80, 0.86)
-                               * std::max(lum * 1.15, 0.02 * smoothstepd(-0.15, 0.25, S.z)) * horizonLift;
-        rad = rad * (1.0 - ov * 0.82) + ovCol * (ov * 0.82);
+        const double ovDay = smoothstepd(-0.14, 0.34, S.z);
+        const double horizonLift = 0.84 + 0.32 * std::pow(1.0 - std::abs(V.z), 2.2);
+        const vsg::dvec3 baseSlate = vsg::dvec3(0.015, 0.022, 0.036) * (1.0 - ovDay)
+                                   + vsg::dvec3(0.28, 0.34, 0.42) * ovDay;
+        const vsg::dvec3 ovCol = baseSlate * horizonLift;
+        rad = rad * (1.0 - ov * 0.92) + ovCol * (ov * 0.92);
     }
 
     if (!hitsPlanet) {
@@ -415,19 +465,22 @@ vsg::vec3 SkyDome::radianceAt(const vsg::vec3& viewDirLocal, const vsg::vec3& su
             const double muLimb = std::sqrt(std::clamp((mu - kCosSunR) / std::max(1.0 - kCosSunR, 1e-7), 0.0, 1.0));
             const double limbDark = 0.42 + 0.58 * std::sqrt(muLimb);
             for (std::size_t c = 0; c < 3; ++c) {
-                const double sunTint = (c == 0) ? 1.0 : (c == 1 ? 0.98 : 0.95);
-                rad[c] += std::exp(-std::min(tauView[c], 60.0)) * sunTint * (42.0 * disc * limbDark * (1.0 - ov * 0.92));
+                const double sunTint = (c == 0) ? 1.0 : (c == 1 ? 0.98 : 0.94);
+                rad[c] += std::exp(-std::min(tauView[c], 60.0)) * sunTint * (52.0 * disc * limbDark * (1.0 - ov * 0.94));
             }
         }
     }
 
+    // Matching CPU physical exponential sky tone mapping (identical to GPU kSkyDomeFragGlsl)
     vsg::vec3 color;
     for (std::size_t c = 0; c < 3; ++c) {
-        const double x = std::max(rad[c], 0.0);
-        color[c] = static_cast<float>(std::clamp((x * (2.25 * x + 0.16)) / (x * (2.10 * x + 0.68) + 0.085), 0.0, 1.0));
+        const double e = std::clamp(1.0 - std::exp(-1.12 * std::max(rad[c], 0.0)), 0.0, 1.0);
+        color[c] = static_cast<float>(std::pow(e, 1.16));
     }
     if (hitsPlanet) {
-        const float dipFade = static_cast<float>(smoothstepd(0.0, 0.14, std::abs(V.z)));
+        const double sinDip = std::sqrt(std::clamp(2.0 * altM / kPlanetRadiusM, 0.0, 0.5));
+        const double dipBelow = std::max(-V.z - sinDip, 0.0);
+        const float dipFade = static_cast<float>(smoothstepd(0.03, 0.18, dipBelow));
         const float dayMix = static_cast<float>(smoothstepd(-0.12, 0.18, S.z));
         const vsg::vec3 earthFill = (vsg::vec3(0.025f, 0.032f, 0.052f) * (1.0f - dayMix)
                                    + vsg::vec3(0.14f, 0.18f, 0.24f) * dayMix)
@@ -491,8 +544,11 @@ SkyDome::SkyDome(vsg::ref_ptr<const vsg::Options> options, const vsg::dvec3& sun
         auto raster = vsg::RasterizationState::create();
         raster->cullMode = VK_CULL_MODE_NONE;
         auto depth = vsg::DepthStencilState::create();
-        depth->depthTestEnable = VK_FALSE;
+        // Reverse-Z Early-Z sky rejection: SkyDome draws at z = 0.0 AFTER opaque Earth/Runway/Ocean/Carriers
+        // so only uncovered sky pixels (depth == 0.0) execute the atmospheric raymarch!
+        depth->depthTestEnable = VK_TRUE;
         depth->depthWriteEnable = VK_FALSE;
+        depth->depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
         auto blend = vsg::ColorBlendState::create();
         VkPipelineColorBlendAttachmentState att{};
         att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |

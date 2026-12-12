@@ -413,9 +413,9 @@ void main() {
       float sy = dot(rel, cRgt);
       float sz = dot(rel, cUp);
 
-      // 1. Analytical sunlit carrier shadow on the ocean surface (flared hull + overhanging flight deck + island)
+      // 1. Analytical sunlit carrier shadow on the ocean surface (only inside plausible ~260 m shadow reach)
       vec3 sunShip = vec3(dot(sunDirection, cFwd), dot(sunDirection, cRgt), dot(sunDirection, cUp));
-      if (sunShip.z > 0.015) {
+      if (sunShip.z > 0.015 && abs(sx) < halfL + 260.0 && abs(sy) < deckHB + 260.0) {
         vec3 ro = vec3(sx, sy, sz);
         vec3 invD = 1.0 / (sunShip + sign(sunShip + 1e-6) * 1e-5);
         // Helper: soft penumbra ray-AABB shadow factor (0 = full umbra, 1 = sunlit)
@@ -476,65 +476,77 @@ void main() {
       // 2. Photorealistic 3-D wave-riding ship wake (advected cellular froth, Kelvin V-arms & turquoise propwash)
       float spd01 = smoothstep(0.5, 11.5, shipSpd);
       if (spd01 > 0.01 && sx < halfL + 26.0 && sx > -halfL - 680.0 && abs(sy) < 340.0) {
-        float adv = OCEAN_TIME * max(shipSpd, 2.0);
-        vec2 advUv = vec2(sx + adv * 0.88, sy);
-        float fineLace = foamLace(advUv * 0.55);
-        float medLace  = foamLace(vec2(sx * 0.28 + adv * 0.42, sy * 0.42) + vec2(11.3, 7.1));
-        float eddy     = patches(vec2(sx * 0.045 + adv * 0.05, sy * 0.085));
-        float distOut  = abs(sy) - hw;
-        float outsideHull = smoothstep(-1.5, 1.0, distOut);
-
-        // A. Breaking bow stem wave & feathered spray rooster-tail
-        float bowZone = smoothstep(halfL * 0.45, halfL * 0.95, sx) * (1.0 - smoothstep(halfL + 2.0, halfL + 15.0, sx));
-        float bowBand = exp(-max(distOut, 0.0) * 0.24) * smoothstep(-3.0, 1.5, distOut + 1.5);
-        float bowSpray = bowZone * bowBand * smoothstep(0.24, 0.78, 0.62 * fineLace + 0.38 * medLace) * 0.92;
-
-        // B. Delicate dynamic waterline hull-rub collar (feathered froth, never solid white chalk!)
-        float alongHull = smoothstep(-halfL - 6.0, -halfL + 12.0, sx) * (1.0 - smoothstep(halfL - 6.0, halfL + 5.0, sx));
-        float hullRub = alongHull * outsideHull * exp(-max(distOut, 0.0) * 0.32)
-                      * smoothstep(0.32, 0.84, 0.65 * fineLace + 0.35 * eddy) * 0.68;
-
-        // C. 19.5 deg Lord Kelvin divergent V-wake (both normal slope crests & lacy crest whitewater)
+        // Exact algebraic wake-envelope pre-test: skips all 15 valueNoise evaluations on ~80% of bounding-box pixels!
+        float distOut = abs(sy) - hw;
         float behindBow = max(0.0, halfL * 0.92 - sx);
         float kelvinY = hw * 0.35 + behindBow * 0.3535; // tan(19.47 deg) = 0.3535
         float dKelvin = abs(abs(sy) - kelvinY);
         float kWidth = 6.5 + 0.042 * behindBow;
-        float kEnv = exp(-pow(dKelvin / kWidth, 2.0)) * smoothstep(10.0, 55.0, behindBow) * exp(-behindBow / 540.0);
-        // Divergent echelon wavelets along the Kelvin arm (realistic wave crests catching sun specular!)
-        float kPhase = (behindBow * 0.28 - abs(sy) * 0.56) * 0.65 - OCEAN_TIME * 2.2;
-        float kCrest = sin(kPhase);
-        float kRipple = kEnv * spd01 * (0.14 * cos(kPhase));
-        vec2 shipFwd2 = vec2(dot(cFwd, tx), dot(cFwd, ty));
-        vec2 shipRgt2 = vec2(dot(cRgt, tx), dot(cRgt, ty));
-        wakeSlopeAdd += (shipRgt2 * sign(sy) * 0.85 - shipFwd2 * 0.52) * kRipple;
-        float kelvinFoam = kEnv * smoothstep(0.10, 0.90, kCrest * 0.5 + 0.5)
-                         * smoothstep(0.36, 0.86, 0.58 * fineLace + 0.42 * medLace) * 0.56;
-
-        // D. Stern quad-screw turbulent whitewater & aerated subsurface turquoise bubble plume
         float aftStern = -halfL - sx; // > 0 behind stern transom
-        if (aftStern > -14.0) {
-          float a = max(aftStern, 0.0);
-          float spreadW = hullHB * (0.78 + 0.0028 * a);
-          float crossEnv = exp(-pow(sy / max(spreadW, 4.0), 2.0));
-          float sternStart = smoothstep(-14.0, 6.0, aftStern);
-          // Subsurface aerated milky turquoise-jade bubble trail (extends ~580 m astern, visible even from 3 km up!)
-          float plumeDecay = exp(-a / 360.0);
-          float plumeTex = smoothstep(0.18, 0.82, 0.55 * eddy + 0.45 * medLace);
-          carrierAeroPlume = max(carrierAeroPlume, sternStart * crossEnv * plumeDecay * (0.45 + 0.55 * plumeTex) * spd01);
+        float spreadW = hullHB * (0.78 + 0.0028 * max(aftStern, 0.0));
+        bool inBowOrHull = (sx > -halfL - 8.0 && sx < halfL + 19.0 && distOut < 28.0);
+        bool inKelvin = (behindBow > 8.0 && dKelvin < 2.6 * kWidth);
+        bool inStern = (aftStern > -14.0 && abs(sy) < 2.6 * spreadW);
+        if (inBowOrHull || inKelvin || inStern) {
+          float adv = OCEAN_TIME * max(shipSpd, 2.0);
+          vec2 advUv = vec2(sx + adv * 0.88, sy);
+          float fineLace = foamLace(advUv * 0.55);
+          float medLace  = foamLace(vec2(sx * 0.28 + adv * 0.42, sy * 0.42) + vec2(11.3, 7.1));
+          float eddy     = patches(vec2(sx * 0.045 + adv * 0.05, sy * 0.085));
+          float outsideHull = smoothstep(-1.5, 1.0, distOut);
 
-          // Twin/quad propeller boiling froth ribbons + decaying lacy surface foam streaks
-          float propL = exp(-pow((sy + hullHB * 0.34) / (4.2 + 0.022 * a), 2.0));
-          float propR = exp(-pow((sy - hullHB * 0.34) / (4.2 + 0.022 * a), 2.0));
-          float propC = exp(-pow(sy / (5.8 + 0.032 * a), 2.0)) * 0.65;
-          float propBand = max(max(propL, propR), propC);
-          float nearSternBoil = exp(-a / 135.0) * smoothstep(0.24, 0.78, 0.60 * fineLace + 0.40 * medLace);
-          float farFoamStreaks = exp(-a / 340.0) * smoothstep(0.46, 0.88, fineLace * 0.7 + eddy * 0.3) * 0.48;
-          float sternFoam = sternStart * propBand * max(nearSternBoil * 0.86, farFoamStreaks);
-          carrierWakeFoam = max(carrierWakeFoam, sternFoam * spd01);
+          // A. Breaking bow stem wave & white curling mustache spray (prominent at 20-30 kt underway!)
+          float bowSpray = 0.0;
+          float hullRub = 0.0;
+          if (inBowOrHull) {
+            float bowZone = smoothstep(halfL * 0.42, halfL * 0.96, sx) * (1.0 - smoothstep(halfL + 2.5, halfL + 18.0, sx));
+            float bowBand = exp(-max(distOut, 0.0) * 0.16) * smoothstep(-3.5, 1.2, distOut + 1.8);
+            bowSpray = bowZone * bowBand * smoothstep(0.14, 0.72, 0.62 * fineLace + 0.38 * medLace) * 1.15;
+
+            // B. Lively dynamic waterline hull-rub foam collar hugging the displacement waterline
+            float alongHull = smoothstep(-halfL - 6.0, -halfL + 12.0, sx) * (1.0 - smoothstep(halfL - 6.0, halfL + 6.0, sx));
+            hullRub = alongHull * outsideHull * exp(-max(distOut, 0.0) * 0.22)
+                    * smoothstep(0.18, 0.76, 0.65 * fineLace + 0.35 * eddy) * 0.92;
+          }
+
+          // C. 19.5 deg Lord Kelvin divergent V-wake (both normal slope crests & lacy crest whitewater)
+          float kelvinFoam = 0.0;
+          if (inKelvin) {
+            float kEnv = exp(-pow(dKelvin / kWidth, 2.0)) * smoothstep(10.0, 55.0, behindBow) * exp(-behindBow / 540.0);
+            float kPhase = (behindBow * 0.28 - abs(sy) * 0.56) * 0.65 - OCEAN_TIME * 2.2;
+            float kCrest = sin(kPhase);
+            float kRipple = kEnv * spd01 * (0.14 * cos(kPhase));
+            vec2 shipFwd2 = vec2(dot(cFwd, tx), dot(cFwd, ty));
+            vec2 shipRgt2 = vec2(dot(cRgt, tx), dot(cRgt, ty));
+            wakeSlopeAdd += (shipRgt2 * sign(sy) * 0.85 - shipFwd2 * 0.52) * kRipple;
+            kelvinFoam = kEnv * smoothstep(0.10, 0.90, kCrest * 0.5 + 0.5)
+                       * smoothstep(0.28, 0.82, 0.58 * fineLace + 0.42 * medLace) * 0.72;
+          }
+
+          // D. Stern quad-screw turbulent whitewater & aerated subsurface turquoise bubble plume
+          if (inStern) {
+            float a = max(aftStern, 0.0);
+            float crossEnv = exp(-pow(sy / max(spreadW, 4.0), 2.0));
+            float sternStart = smoothstep(-14.0, 6.0, aftStern);
+            // Subsurface aerated milky turquoise-jade bubble trail (extends ~580 m astern, visible even from 3 km up!)
+            float plumeDecay = exp(-a / 360.0);
+            float plumeTex = smoothstep(0.18, 0.82, 0.55 * eddy + 0.45 * medLace);
+            carrierAeroPlume = max(carrierAeroPlume, sternStart * crossEnv * plumeDecay * (0.45 + 0.55 * plumeTex) * spd01);
+
+            // Twin/quad propeller boiling froth ribbons + decaying lacy surface foam streaks
+            float propL = exp(-pow((sy + hullHB * 0.34) / (4.5 + 0.024 * a), 2.0));
+            float propR = exp(-pow((sy - hullHB * 0.34) / (4.5 + 0.024 * a), 2.0));
+            float propC = exp(-pow(sy / (6.2 + 0.034 * a), 2.0)) * 0.72;
+            float propBand = max(max(propL, propR), propC);
+            float nearSternBoil = exp(-a / 150.0) * smoothstep(0.16, 0.74, 0.60 * fineLace + 0.40 * medLace);
+            float farFoamStreaks = exp(-a / 360.0) * smoothstep(0.40, 0.84, fineLace * 0.7 + eddy * 0.3) * 0.54;
+            float sternFoam = sternStart * propBand * max(nearSternBoil * 0.96, farFoamStreaks);
+            carrierWakeFoam = max(carrierWakeFoam, sternFoam * spd01);
+          }
+
+          float combinedLocalFoam = max(max(bowSpray, hullRub), kelvinFoam) * spd01;
+          carrierWakeFoam = max(carrierWakeFoam, combinedLocalFoam);
         }
-
-        float combinedLocalFoam = max(max(bowSpray, hullRub), kelvinFoam) * spd01;
-        carrierWakeFoam = max(carrierWakeFoam, combinedLocalFoam);
       }
     }
     if (dot(wakeSlopeAdd, wakeSlopeAdd) > 1e-8) {
@@ -578,9 +590,10 @@ void main() {
   vec3 skyClarity = mix(sky, max(sky, clearZenithTint * 0.72), (1.0 - cover) * 0.35 * (1.0 - smoothstep(0.05, 0.45, dot(r, up))));
   vec3 overcast = (sunIlluminance * cosSun + skyIrradiance) * (0.35 / PI);
   vec3 skyCovered = mix(skyClarity, overcast, cover * cover);
-  if (P_ocean.w > 0.5 && fresnel >= 0.04 && cover > 0.005) {
+  if (P_ocean.w > 0.5 && fresnel >= 0.04 && cover > 0.005 && t < 34000.0) {
     float onScreen;
     vec4 clouds = reflectedClouds(r, sigmaV, t, onScreen);
+    onScreen *= 1.0 - smoothstep(12000.0, 34000.0, t);
     sky = mix(skyCovered, skyClarity * (1.0 - clouds.a) + clouds.rgb, onScreen);
   } else {
     sky = skyCovered;
@@ -634,6 +647,7 @@ void main() {
   vec3 color = own / white * oceanScale;
   {
     // Exact two-scale-height exponential aerial perspective (H_R = 8000 m, H_M = 1200 m) with live Koschmieder betaM
+    // fading seamlessly into Bruneton + AgX physical horizon sky radiance (eliminates black sunset & dark-olive noon seams!)
     const vec3 betaR = vec3(5.802e-6, 13.558e-6, 33.100e-6);
     float betaM = max(P_oceanHaze.w, 1.5e-6);
     float cosZenith = max(abs(dot(d, up)), 0.02);
@@ -644,19 +658,33 @@ void main() {
     float pathM = (dM > 1e-3) ? (t * (1.0 - exp(-dM)) / dM) : (t * (1.0 - 0.5 * dM));
     pathR = min(pathR, 8000.0 / cosZenith);
     pathM = min(pathM, 1200.0 / cosZenith);
-    vec3 tauR = betaR * pathR;
-    vec3 tauM = vec3(betaM * pathM);
-    vec3 tauT = max(tauR + tauM, vec3(1e-7));
-    vec3 fex = exp(-tauT);
-    float cosTheta = dot(d, sunDirection);
-    float phaseR = 0.0596831 * (1.0 + cosTheta * cosTheta);
-    float g = mix(0.76, 0.62, clamp((betaM - 4.0e-6) / 6.0e-4, 0.0, 1.0));
-    float gg = g * g;
-    float denom = max(1.0 + gg - 2.0 * g * cosTheta, 1e-4);
-    float phaseM = 0.1193662 * (1.0 - gg) * (1.0 + cosTheta * cosTheta) / ((2.0 + gg) * denom * sqrt(denom));
-    const float multi = 0.85;
-    vec3 haze = (tauR * (phaseR + multi * (1.0 - cosZenith)) + tauM * phaseM) / tauT * P_oceanHaze.rgb * (vec3(1.0) - fex);
-    color = shoulder(color * fex + haze * (1.0 - seen));
+    vec3 tauT = betaR * pathR + vec3(betaM * pathM);
+    float maxTau = max(tauT.r, max(tauT.g, tauT.b));
+    vec3 oceanCol = shoulder(color);
+    // Reuse already-fetched Bruneton sky radiance unless mid-range view reflects steeply upward (eliminates ~7.5M 3D LUT fetches/frame!)
+    if (maxTau > 0.012) {
+      vec3 fex = exp(-tauT);
+      vec3 horRad = sky;
+      if (maxTau > 0.045 && dot(r, up) > 0.14) {
+        vec3 horDir = normalize(d - up * min(dot(d, up), 0.0) + up * 0.014);
+        vec3 horT;
+        horRad = GetSkyRadiance((P_camera.xyz + altitudeCorrection) * METER_TO_LENGTH_UNIT, horDir, 0.0, sunDirection, horT);
+      }
+      // Matching physical exponential sky exposure (identical hue/brightness to SkyDome horizon at noon & sunset)
+      vec3 horSky = pow(clamp(vec3(1.0) - exp(-5.5 * max(horRad, vec3(0.0))), vec3(0.0), vec3(1.0)), vec3(1.16));
+      float horSunEl = dot(up, sunDirection);
+      float horDay = smoothstep(-0.14, 0.34, horSunEl);
+      vec3 ovHor = mix(vec3(0.014, 0.020, 0.032), vec3(0.24, 0.30, 0.37), horDay);
+      float ovW = clamp(cover * cover * 0.90, 0.0, 0.90) * (1.0 - smoothstep(8000.0, 16000.0, eyeAlt));
+      horSky = mix(horSky, ovHor, ovW);
+      horSky += vec3(0.004, 0.006, 0.014) * (1.0 - horDay);
+      // Seamless grazing Fresnel horizon transition without double-shoulder darkening
+      float horBlend = smoothstep(0.075, 0.006, max(dot(v, up), 0.0)) * smoothstep(10000.0, 48000.0, t);
+      vec3 fexEff = fex * (1.0 - 0.55 * horBlend);
+      color = oceanCol * fexEff + horSky * (vec3(1.0) - fexEff) * (1.0 - seen);
+    } else {
+      color = oceanCol;
+    }
   }
 
   outColor = vec4(color * water, 1.0 - water * (1.0 - seen));

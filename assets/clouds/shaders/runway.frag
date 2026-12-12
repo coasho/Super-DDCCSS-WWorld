@@ -300,6 +300,7 @@ void main() {
     bool lighted = (flags & 1) != 0;
     bool paved = (flags & 2) != 0;
     bool isPapi = (flags & 4) != 0;
+    bool isPapiHalo = (flags & 8) != 0;
     float vergeAlpha = clamp(v_mark.w, 0.0, 1.0);
 
     float dist = length(v_posRelEye);
@@ -344,30 +345,45 @@ void main() {
     vec3 inScatter = (tauR * (phaseR + multiHere) + tauM * phaseM) / tauT * sunCol * (vec3(1.0) - fex);
 
     // ------------------------------------------------------------------------
-    // Dedicated Optical 4-Unit PAPI Light Housing (ICAO Annex 14 §5.3.5.24)
+    // Dedicated Optical 4-Unit PAPI Light Housing & Atmospheric Diffraction Halo (ICAO Annex 14 §5.3.5.24)
     // v_geom.xy = [-1..1] quad UV, v_geom.z = box transition angle (deg), v_geom.w = approachSign (+1 LE, -1 HE)
     // ------------------------------------------------------------------------
-    if (isPapi) {
+    if (isPapi || isPapiHalo) {
         vec3 approachDir = rwyFwd * v_geom.w;
-        // Vector from PAPI box back toward camera eye
         vec3 toEye = -v_posRelEye;
         float alongDist = dot(toEye, -approachDir); // > 0 when camera is ahead of PAPI on approach
         float upDist = dot(toEye, U);
         float latDist = length(toEye - (-approachDir) * alongDist - U * upDist);
-        // Dark aviation-yellow/black optical housing shell
-        vec3 housing = vec3(0.08, 0.085, 0.09) * (0.35 + 0.65 * daylight);
+        if (isPapiHalo) {
+            if (alongDist <= 5.0) discard;
+            float elevDeg = degrees(atan(upDist, alongDist));
+            float azimDeg = degrees(atan(latDist, alongDist));
+            float beamH = 1.0 - smoothstep(12.0, 18.0, azimDeg);
+            float whiteMix = smoothstep(v_geom.z - 0.06, v_geom.z + 0.06, elevDeg);
+            vec3 lampCol = mix(vec3(1.00, 0.08, 0.05), vec3(1.00, 0.96, 0.86), whiteMix);
+            float r2 = dot(v_geom.xy, v_geom.xy);
+            if (r2 >= 1.0) discard;
+            float haloCore = exp(-r2 * 7.5);
+            float haloWide = exp(-r2 * 2.4) * (0.28 + 0.55 * wet) * (1.0 - smoothstep(0.55, 1.0, sqrt(r2)));
+            float intensity = mix(3.8, 1.25, smoothstep(0.08, 0.65, daylight)) * beamH * (1.0 + 0.45 * wet);
+            float alpha = clamp((haloCore * 0.72 + haloWide * 0.48) * beamH * distFade, 0.0, 0.88);
+            if (alpha < 0.004) discard;
+            vec3 col = lampCol * (intensity * (haloCore + haloWide)) * fex + inScatter * alpha;
+            outColor = vec4(col, alpha);
+            return;
+        }
+        // Dark aviation optical housing shell with intense central dichromatic projector lens
+        vec3 housing = vec3(0.07, 0.075, 0.08) * (0.35 + 0.65 * daylight);
         vec3 color = housing;
         if (alongDist > 5.0) {
             float elevDeg = degrees(atan(upDist, alongDist));
             float azimDeg = degrees(atan(latDist, alongDist));
-            // ICAO horizontal optical beam spread: +/- 15 deg approach sector
             float beamH = 1.0 - smoothstep(12.0, 18.0, azimDeg);
-            // Sharp +/- 0.05 deg dichromatic red/white filter split at exact unit transition angle
             float whiteMix = smoothstep(v_geom.z - 0.06, v_geom.z + 0.06, elevDeg);
-            vec3 lampCol = mix(vec3(1.00, 0.09, 0.06), vec3(1.00, 0.96, 0.86), whiteMix);
+            vec3 lampCol = mix(vec3(1.00, 0.08, 0.05), vec3(1.00, 0.96, 0.86), whiteMix);
             float r2 = dot(v_geom.xy, v_geom.xy);
-            float lens = exp(-r2 * 4.2) * (1.0 - smoothstep(0.65, 1.0, sqrt(r2)));
-            float intensity = mix(3.4, 1.35, smoothstep(0.10, 0.70, daylight)) * beamH;
+            float lens = exp(-r2 * 2.6) * (1.0 - smoothstep(0.72, 1.0, sqrt(r2)));
+            float intensity = mix(7.2, 2.8, smoothstep(0.08, 0.65, daylight)) * beamH * (1.0 + 0.35 * wet);
             color += lampCol * (lens * intensity);
         }
         color = color * fex + inScatter;
@@ -537,13 +553,15 @@ void main() {
     albedo = mix(albedo, yellowCol, yellowPaint * 0.93);
     roughness = mix(roughness, 0.74, max(whitePaint, yellowPaint) * 0.5);
 
-    // Wet runway optics (Lekner & Dorf 1988 porous darkening + standing water film sheen from live precipitation)
-    float puddle = smoothstep(0.28, 0.76, macroN * 0.65 + midN * 0.35);
-    float wetFilm = wet * (paved ? (0.45 + 0.55 * puddle) : 0.35);
-    albedo *= mix(1.0, paved ? 0.56 : 0.74, wetFilm);
-    roughness = mix(roughness, paved ? (0.08 + 0.18 * (1.0 - puddle)) : 0.42, wetFilm);
+    // Wet runway optics (Lekner & Dorf 1988 porous darkening + standing water puddle sheen from live precipitation)
+    float puddleNoise = fbm2(vec2(alongM * 0.022, acrossM * 0.055) + vec2(7.3, 2.9));
+    float wheelRut = exp(-pow((absY - clamp(halfW * 0.17, 2.2, 4.2)) / 2.6, 2.0));
+    float puddle = smoothstep(0.32, 0.72, puddleNoise * 0.72 + midN * 0.18 + wheelRut * 0.24);
+    float wetFilm = wet * (paved ? (0.48 + 0.52 * puddle) : 0.35);
+    albedo *= mix(1.0, paved ? mix(0.56, 0.36, puddle) : 0.74, wetFilm);
+    roughness = mix(roughness, paved ? mix(0.16, 0.032, puddle) : 0.42, wetFilm);
 
-    // Lighting matching Earth.cpp (Sky::daylightAt sun + sky/ambient diffuse + micro-specular & wet Fresnel sky bounce)
+    // Lighting matching Earth.cpp (Sky::daylightAt sun + sky/ambient diffuse + micro-specular & wet Fresnel sky mirror)
     vec3 N = normalize(v_normalEcef);
     vec3 V = normalize(-v_posRelEye);
     float skyAmbScale = max(frame.sunColorVis.a, 0.05);
@@ -552,72 +570,91 @@ void main() {
     float ndv = max(dot(N, V), 0.001);
     vec3 ambientCol = mix(vec3(0.55, 0.62, 0.85), vec3(0.92, 0.96, 1.00), daylight) * skyAmbScale;
     vec3 H = normalize(Lsun + V);
-    float specPow = mix(10.0, 96.0, 1.0 - roughness);
+    float specPow = mix(10.0, 140.0, 1.0 - roughness);
     float f0 = mix(0.04, 0.02, wetFilm);
     float fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
-    float spec = pow(max(dot(N, H), 0.0), specPow) * fresnel * ndl * mix(mix(0.28, 0.55, rubber), 1.65, wetFilm);
-    // Wet pavement grazing Fresnel sky reflection (water-film mirror sheen)
-    vec3 wetSkyRefl = mix(vec3(0.42, 0.52, 0.68), vec3(0.74, 0.80, 0.88), daylight) * skyAmbScale * (fresnel * wetFilm * 1.45);
+    float spec = pow(max(dot(N, H), 0.0), specPow) * fresnel * ndl * mix(mix(0.28, 0.55, rubber), 2.1, wetFilm);
+    // Wet pavement grazing Fresnel sky reflection: real standing water mirrors the bright sky dome above!
+    float skyMirrorGain = max(skyAmbScale, 0.14 + 0.26 * daylight) * (0.85 + 0.75 * puddle);
+    vec3 wetSkyCol = mix(vec3(0.34, 0.40, 0.49), vec3(0.58, 0.68, 0.82), daylight);
+    vec3 wetSkyRefl = wetSkyCol * (skyMirrorGain * fresnel * wetFilm * 1.95);
 
     float shadowVis = (ndl > 0.01 && dist < 12000.0) ? evalSunShadow(v_eyePos) : 1.0;
     vec3 color = albedo * (ambientCol + sunCol * (ndl * shadowVis)) + sunCol * (spec * shadowVis) + wetSkyRefl;
 
-    // True ICAO Annex 14 / FAA AC 150/5340-30J Bidirectional Runway Lighting
+    // True ICAO Annex 14 / FAA AC 150/5340-30J Bidirectional Runway Lighting + Wet-Pavement Specular Light Pillars
     // fwdDot > 0 => viewer looks LE -> HE (approaching LE, rolling out toward HE)
     // fwdDot < 0 => viewer looks HE -> LE (approaching HE, rolling out toward LE)
     if (lighted && paved && dist < 14000.0) {
-        float nightBoost = mix(2.6, 0.30, smoothstep(0.12, 0.65, daylight));
+        float nightBoost = mix(4.6, 0.42, smoothstep(0.08, 0.65, daylight)) * (1.0 + 0.50 * wet);
         float fwdDot = dot(viewDir, rwyFwd);
         float distToFarEnd = (fwdDot >= 0.0) ? (L - alongM) : alongM;
-        float wetHalo = 1.0 + 1.35 * wetFilm;
+        float wetHalo = 1.0 + 1.45 * wetFilm;
+        // Anisotropic wet-pavement reflection smear ("light pillars") stretching along the runway toward the approaching eye
+        float pillarEnable = wetFilm * fresnel * (0.45 + 0.55 * puddle) * smoothstep(0.35, 0.92, abs(fwdDot));
+        float pillarRipple = 0.68 + 0.32 * valueNoise(vec2(alongM * 0.45, acrossM * 3.8));
+        float eyeSign = (fwdDot >= 0.0) ? -1.0 : 1.0; // direction from lamp BACK toward camera along runway axis
         vec3 emissive = vec3(0.0);
 
         // 1. Runway Edge Lights every 60 m at |across| = halfW + 1.6 m (ICAO: last 600 m toward FAR end = amber caution)
-        if (alongM >= -1.0 && alongM <= L + 1.0 && abs(absY - (halfW + 1.6)) < 1.9 * wetHalo) {
+        if (alongM >= -24.0 && alongM <= L + 24.0 && abs(absY - (halfW + 1.6)) < 3.4 * wetHalo) {
             float cell = mod(alongM + 30.0, 60.0) - 30.0;
-            float d2 = cell * cell + pow(absY - (halfW + 1.6), 2.0);
-            float rad = mix(0.28, 1.1, clamp(dist / 3500.0, 0.0, 1.0)) * (1.0 + 0.45 * wetFilm);
+            float dyEdge = absY - (halfW + 1.6);
+            float d2 = cell * cell + dyEdge * dyEdge;
+            float rad = mix(0.34, 1.35, clamp(dist / 3500.0, 0.0, 1.0)) * (1.0 + 0.45 * wetFilm);
             float glow = exp(-d2 / (rad * rad));
+            // Elongated wet reflection pillar stretching toward pilot from each edge lamp
+            float alongToEye = cell * eyeSign;
+            float pillar = (alongToEye > 0.0 && alongToEye < 28.0)
+                ? (exp(-dyEdge * dyEdge / (0.85 * 0.85)) * exp(-alongToEye / (12.0 + 14.0 * puddle)) * pillarEnable * pillarRipple * 0.62)
+                : 0.0;
             float cautionLen = min(600.0, 0.5 * L);
             bool caution = (L >= 1200.0) && (distToFarEnd < cautionLen);
-            vec3 edgeCol = caution ? vec3(1.0, 0.62, 0.10) : vec3(1.0, 0.93, 0.76);
-            emissive += edgeCol * glow * nightBoost;
+            vec3 edgeCol = caution ? vec3(1.0, 0.62, 0.10) : vec3(1.0, 0.94, 0.78);
+            emissive += edgeCol * (glow + pillar) * nightBoost;
         }
 
         // 2. True Split-Lens Bidirectional Threshold (GREEN on approach) / Runway-End (RED on rollout) Bars
         for (int endIdx = 0; endIdx < 2; ++endIdx) {
             float sEnd = (endIdx == 0) ? (alongM - leDisp) : ((L - alongM) - heDisp);
-            if (abs(sEnd) < 2.2 * wetHalo && absY < halfW) {
+            float toEyeFromBar = (endIdx == 0) ? (sEnd * eyeSign) : (-sEnd * eyeSign);
+            if ((abs(sEnd) < 2.6 * wetHalo || (toEyeFromBar > 0.0 && toEyeFromBar < 34.0 * wetFilm)) && absY < halfW) {
                 float spacing = 3.0;
                 float cy = mod(acrossM + 0.5 * spacing, spacing) - 0.5 * spacing;
                 float d2 = sEnd * sEnd + cy * cy;
-                float rad = mix(0.26, 0.95, clamp(dist / 3000.0, 0.0, 1.0)) * (1.0 + 0.40 * wetFilm);
+                float rad = mix(0.32, 1.15, clamp(dist / 3000.0, 0.0, 1.0)) * (1.0 + 0.45 * wetFilm);
                 float glow = exp(-d2 / (rad * rad));
-                // Approach toward LE has fwdDot > 0; approach toward HE has fwdDot < 0
+                float pillar = (toEyeFromBar > 0.0 && toEyeFromBar < 34.0)
+                    ? (exp(-cy * cy / (0.95 * 0.95)) * exp(-toEyeFromBar / (14.0 + 18.0 * puddle)) * pillarEnable * pillarRipple * 0.75)
+                    : 0.0;
                 float approachAlign = (endIdx == 0) ? fwdDot : (-fwdDot);
                 float dirGain = 0.18 + 0.82 * smoothstep(0.03, 0.22, abs(approachAlign));
-                vec3 barCol = (approachAlign >= 0.0) ? vec3(0.10, 1.00, 0.32) : vec3(1.00, 0.12, 0.08);
-                emissive += barCol * glow * nightBoost * dirGain;
+                vec3 barCol = (approachAlign >= 0.0) ? vec3(0.08, 1.00, 0.34) : vec3(1.00, 0.10, 0.06);
+                emissive += barCol * (glow + pillar) * nightBoost * dirGain;
             }
         }
 
         // 3. True Direction-Aware Runway Centerline Lights (ICAO Annex 14 §5.3.12):
         //    White -> alternating Red/White (900..300 m remaining) -> Solid Red (< 300 m remaining)
-        if (halfW >= 18.0 && alongM >= leDisp + 15.0 && alongM <= L - heDisp - 15.0 && absY < 1.5 * wetHalo) {
+        if (halfW >= 18.0 && alongM >= leDisp + 10.0 && alongM <= L - heDisp - 10.0 && absY < 2.2 * wetHalo) {
             float stepM = 15.0;
             float lampIdx = floor((alongM - leDisp) / stepM + 0.5);
             float lampAlong = leDisp + lampIdx * stepM;
             float dAlong = alongM - lampAlong;
             float d2 = dAlong * dAlong + acrossM * acrossM;
-            float rad = mix(0.20, 0.78, clamp(dist / 3000.0, 0.0, 1.0)) * (1.0 + 0.45 * wetFilm);
+            float rad = mix(0.24, 0.90, clamp(dist / 3000.0, 0.0, 1.0)) * (1.0 + 0.45 * wetFilm);
             float glow = exp(-d2 / (rad * rad));
-            vec3 clCol = vec3(0.98, 0.95, 0.88);
+            float clToEye = dAlong * eyeSign;
+            float pillar = (clToEye > 0.0 && clToEye < 14.0)
+                ? (exp(-acrossM * acrossM / (0.55 * 0.55)) * exp(-clToEye / (6.5 + 8.0 * puddle)) * pillarEnable * pillarRipple * 0.55)
+                : 0.0;
+            vec3 clCol = vec3(0.98, 0.96, 0.88);
             if (distToFarEnd < 300.0) {
-                clCol = vec3(1.00, 0.14, 0.09);
+                clCol = vec3(1.00, 0.12, 0.08);
             } else if (distToFarEnd < 900.0 && ((int(lampIdx) & 1) != 0)) {
-                clCol = vec3(1.00, 0.14, 0.09);
+                clCol = vec3(1.00, 0.12, 0.08);
             }
-            emissive += clCol * glow * nightBoost * 0.78;
+            emissive += clCol * (glow + pillar) * nightBoost * 0.85;
         }
         color += emissive;
     }

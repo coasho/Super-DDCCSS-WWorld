@@ -432,8 +432,9 @@ void main() {
     vec3 specBrdf = (D * G * F) / max(4.0 * ndv * ndl, 0.001);
 
     float overcast = clamp(ubo.weatherEnv.x, 0.0, 1.0);
-    // Synchronized physical solar radiance from Sky::daylightAt (Kasten-Young + Beer-Lambert + overcast attenuation)
-    vec3 sunCol = ubo.sunColorEnv.rgb * 3.15;
+    // Physically calibrated Cook-Torrance maritime sun-to-sky contrast (~5:1 on clear days):
+    // bright sunlit Haze Gray steel & crisp white markings vs rich cool marine-blue shadows under overhangs/island.
+    vec3 sunCol = ubo.sunColorEnv.rgb * 6.2;
     float sunLum = max(dot(ubo.sunColorEnv.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
     vec3 sunTint = ubo.sunColorEnv.rgb / max(max(ubo.sunColorEnv.r, max(ubo.sunColorEnv.g, ubo.sunColorEnv.b)), 1e-4);
     float shadowVisEff = mix(shadowVis, 1.0, overcast * 0.85);
@@ -444,25 +445,25 @@ void main() {
     float rUp = dot(Rvec, U);
     float nUp = dot(N, U);
     float skyScale = max(ubo.weatherEnv.z, 0.05);
-    vec3 skyZenith = mix(vec3(0.24, 0.48, 0.88), vec3(0.58, 0.62, 0.68), overcast) * (daylight * (0.65 + 0.85 * skyScale));
-    vec3 skyHorizon = mix(vec3(0.64, 0.75, 0.90), vec3(0.70, 0.74, 0.79), overcast) * (daylight * (0.65 + 0.85 * skyScale));
-    vec3 oceanBounce = vec3(0.07, 0.21, 0.35) * (daylight * (1.0 - 0.35 * overcast));
+    vec3 skyZenith = mix(vec3(0.16, 0.36, 0.76), vec3(0.46, 0.51, 0.58), overcast) * (daylight * (0.55 + 0.75 * skyScale));
+    vec3 skyHorizon = mix(vec3(0.44, 0.58, 0.78), vec3(0.56, 0.61, 0.68), overcast) * (daylight * (0.55 + 0.75 * skyScale));
+    vec3 oceanBounce = vec3(0.05, 0.16, 0.30) * (daylight * (1.0 - 0.35 * overcast));
 
     float hWidth = mix(0.06, 0.45, roughness);
     float skyMask = smoothstep(-hWidth, hWidth, rUp);
     vec3 upperEnv = mix(skyHorizon, skyZenith, pow(clamp(rUp, 0.0, 1.0), 0.65));
-    vec3 lowerEnv = mix(skyHorizon * 0.50, oceanBounce * 1.45, smoothstep(0.0, -0.45, rUp));
+    vec3 lowerEnv = mix(skyHorizon * 0.42, oceanBounce * 1.40, smoothstep(0.0, -0.45, rUp));
     vec3 envRefl = mix(lowerEnv, upperEnv, skyMask);
 
     float rdotS = max(dot(Rvec, L), 0.0);
     float glintExp = mix(140.0, 8.0, roughness * roughness);
-    envRefl += sunTint * pow(rdotS, glintExp) * mix(1.4, 0.12, roughness) * (sunLum * 1.65) * (0.25 + 0.75 * shadowVisEff);
+    envRefl += sunTint * pow(rdotS, glintExp) * mix(1.8, 0.16, roughness) * (sunLum * 2.2) * (0.20 + 0.80 * shadowVisEff);
 
     vec3 Fenv = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - ndv, 5.0);
     float specWeight = mix(1.0, 0.32, roughness * roughness);
-    vec3 hemiDiff = mix(oceanBounce * 0.90, mix(skyHorizon * 0.58, skyZenith * 0.70, 0.5), 0.5 + 0.5 * nUp);
-    vec3 ambient = diffCol * (hemiDiff * 0.74 + vec3(0.068, 0.078, 0.092) * daylight) * ao
-                 + Fenv * envRefl * (specWeight * (0.42 + 0.58 * ao));
+    vec3 hemiDiff = mix(oceanBounce * 0.95, mix(skyHorizon * 0.52, skyZenith * 0.72, 0.5), 0.5 + 0.5 * nUp);
+    vec3 ambient = diffCol * (hemiDiff * 0.54 + vec3(0.032, 0.042, 0.058) * daylight) * ao
+                 + Fenv * envRefl * (specWeight * (0.45 + 0.55 * ao));
 
     vec3 color = direct * (0.35 + 0.65 * ao) + ambient + emissive;
 

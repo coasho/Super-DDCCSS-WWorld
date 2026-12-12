@@ -175,7 +175,7 @@ using Points = Table<vsg::dvec3, kTrailPoints>;
 // --- the march (vapor-material.ts) and the look (types.ts) -----------------------------------------------------------
 constexpr double kDropletRadiusM = 1e-6, kAircraftDropletRadiusM = 2.0e-6;
 constexpr double kAnisotropy = 0.75, kEddyM = 0.28, kShutterS = 1.0 / 55.0;
-constexpr int kMaxSteps = 96;
+constexpr int kMaxSteps = 64;
 // the budget (wing-vapor-core.ts): under DETAIL_HEIGHT of the screen's height the moisture's patches are dropped.
 // (fsim: theirs also coarsened the steps past a share of the screen, up to three times; the pass's budget of rays
 // holds the cost here, and coarse steps across the thin layer over a wing left it speckled)
@@ -186,8 +186,8 @@ constexpr std::size_t kInstances = 8;      ///< vapours drawn at once: the neare
 // round each pixel - the same rays, so the same cost and the same detail for the same view, whatever the window's
 // size. (Where it costs, it fills the screen and its features span many pixels; an airframe's edge is marched pixel
 // by pixel.)
-constexpr double kRayBudget = 360000.0;
-constexpr double kMaxScale = 2.0;
+constexpr double kRayBudget = 220000.0;
+constexpr double kMaxScale = 3.0;
 constexpr double kRange = 4000.0;          ///< m from the eye
 // An airframe's edge pixels, marched one by one: so many listed at most (past them, the texel's own march is used)
 constexpr std::uint32_t kMaxEdges = 1u << 17;

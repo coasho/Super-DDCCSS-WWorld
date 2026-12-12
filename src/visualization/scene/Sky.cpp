@@ -135,9 +135,10 @@ Daylight daylightAt(const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, doubl
 
     // Normalized solar chromaticity (warm crimson/amber at sunset -> crisp neutral-white in stratosphere).
     const vsg::vec3 sunChroma(trans.x / maxC, trans.y / maxC, trans.z / maxC);
-    // Relative direct solar irradiance vs sea-level zenith (rises modestly to ~1.12 in the unattenuated stratosphere).
+    // Relative direct solar irradiance vs sea-level zenith (rises modestly to ~1.12 in the unattenuated stratosphere;
+    // gentle visual adaptation exponent keeps low-angle golden-hour sunlight warm and crisp rather than muddy).
     const float relIrrad = std::clamp(transLum / std::max(refLum, 1e-4f), 0.0f, 1.20f);
-    d.sun = static_cast<float>(0.80 * sunVis * std::pow(static_cast<double>(relIrrad), 0.72));
+    d.sun = static_cast<float>(0.84 * sunVis * std::pow(static_cast<double>(relIrrad), 0.52));
     d.sunColour = sunChroma;
 
     // Civil (-6 deg) -> Nautical (-12 deg) -> Astronomical (-18 deg) twilight transition for diffuse sky hemisphere.

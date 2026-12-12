@@ -245,13 +245,13 @@ RunwayVisuals::MeshBuildStats RunwayVisuals::appendRunwayMesh(
                 const double lonRad = r.leLonRad + dEast / r.mPerRadLon;
                 const double sFrac = std::clamp(alongPapi / L, 0.0, 1.0);
                 const double hLin = static_cast<double>(r.leElevM) + static_cast<double>(r.heElevM - r.leElevM) * sFrac;
-                const double hBase = catalog.flattenHeightM(latRad, lonRad, hLin, false) + layerLiftM + 0.55;
+                const double hBase = catalog.flattenHeightM(latRad, lonRad, hLin, false) + layerLiftM + 0.65;
                 const vsg::dvec3 centerEcef = ellipsoid.convertLatLongAltitudeToECEF(
                     vsg::dvec3(latRad * kRadToDeg, lonRad * kRadToDeg, hBase));
                 const vsg::dvec3 upE = vsg::normalize(centerEcef);
                 const vsg::dvec3 rightE = vsg::normalize(vsg::cross(fwdEcefD * static_cast<double>(approachSign), upE));
                 const vsg::dvec3 relC = centerEcef - anchorEcef;
-                constexpr double kHalfW = 0.85, kHalfH = 0.55;
+                constexpr double kHalfW = 1.05, kHalfH = 0.62;
                 const vsg::dvec3 corners[4] = {
                     relC - rightE * kHalfW - upE * kHalfH,
                     relC + rightE * kHalfW - upE * kHalfH,
@@ -270,6 +270,28 @@ RunwayVisuals::MeshBuildStats RunwayVisuals::appendRunwayMesh(
                 }
                 opaqueIdx.push_back(base + 0u); opaqueIdx.push_back(base + 1u); opaqueIdx.push_back(base + 2u);
                 opaqueIdx.push_back(base + 0u); opaqueIdx.push_back(base + 2u); opaqueIdx.push_back(base + 3u);
+
+                // Alpha-blended optical PSF diffraction & rain-glare halo centered on the exact same PAPI lamp
+                constexpr double kHaloW = 3.2, kHaloH = 2.2;
+                const float papiHaloFlags = static_cast<float>((r.lighted ? 1 : 0) | (r.paved ? 2 : 0) | 8);
+                const vsg::dvec3 haloC = relC - fwdEcefD * (static_cast<double>(approachSign) * 0.15);
+                const vsg::dvec3 hCorners[4] = {
+                    haloC - rightE * kHaloW - upE * kHaloH,
+                    haloC + rightE * kHaloW - upE * kHaloH,
+                    haloC + rightE * kHaloW + upE * kHaloH,
+                    haloC - rightE * kHaloW + upE * kHaloH,
+                };
+                const std::uint32_t hBaseIdx = static_cast<std::uint32_t>(positions.size());
+                for (int c = 0; c < 4; ++c) {
+                    positions.emplace_back(static_cast<float>(hCorners[c].x), static_cast<float>(hCorners[c].y), static_cast<float>(hCorners[c].z));
+                    normals.emplace_back(static_cast<float>(upE.x), static_cast<float>(upE.y), static_cast<float>(upE.z));
+                    geoms.emplace_back(kUv[c][0], kUv[c][1], kPapiAnglesDeg[u], approachSign);
+                    specs.push_back(specVec);
+                    marks.emplace_back(packedLe, packedHe, papiHaloFlags, 1.0f);
+                    if (outFwds) outFwds->push_back(fwdEcef);
+                }
+                vergeIdx.push_back(hBaseIdx + 0u); vergeIdx.push_back(hBaseIdx + 1u); vergeIdx.push_back(hBaseIdx + 2u);
+                vergeIdx.push_back(hBaseIdx + 0u); vergeIdx.push_back(hBaseIdx + 2u); vergeIdx.push_back(hBaseIdx + 3u);
             }
         }
     }
