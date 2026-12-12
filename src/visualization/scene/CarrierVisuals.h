@@ -116,6 +116,12 @@ public:
         hasSunDir_ = true;
     }
 
+    /// Synchronize live environment weather (overcast 0..1, meteorological visibility m,
+    /// precipitation 0..1, ambient sea-level temperature K, relative humidity 0..1) so carrier
+    /// shadows, wet non-skid deck PBR, marine haze, and C-13 steam condensation align with reality.
+    void setWeather(double overcast, double visibilityM = 50000.0, double precipitation = 0.0,
+                    double temperatureK = 288.15, double humidity = 0.65) noexcept;
+
     /// Provide live aircraft poses so aircraft approaching or parked on the flight deck cast
     /// crisp sunlit silhouette shadows and wheel-contact ambient occlusion onto the nonskid deck.
     void setAircraftShadowCasters(const std::vector<AircraftShadowCaster>& casters);
@@ -172,7 +178,9 @@ public:
                                           vsg::vec3* outVerts,
                                           vsg::vec4* outColors,
                                           std::size_t maxVerts,
-                                          const ResolvedCarrierIdentity* identity = nullptr) noexcept;
+                                          const ResolvedCarrierIdentity* identity = nullptr,
+                                          double ambientTempK = 288.15,
+                                          double relativeHumidity = 0.65) noexcept;
 
     static void fillIflolsVertices(const effects::CarrierGeometry& geom,
                                    const effects::CarrierVisualOverlayState& overlay,
@@ -214,6 +222,14 @@ private:
         CarrierVisualClass activeClass = CarrierVisualClass::FordCvn78;
         std::string activeHullNumber = "78";
         std::array<float, 4> jbdRaise01{0.0f, 0.0f, 0.0f, 0.0f};
+        std::array<float, 4> lastJbdUploaded{-1.0f, -1.0f, -1.0f, -1.0f};
+        bool wiresWereActive = true;
+        bool steamWasActive = true;
+        float lastIflolsBall = -99.0f;
+        float lastIflolsDaylight = -1.0f;
+        bool lastIflolsWaveOff = false;
+        bool lastIflolsCut = false;
+        bool lastIflolsFlash = false;
         double lastSimTimeS = -1.0;
     };
 
@@ -222,6 +238,11 @@ private:
     std::size_t activeCount_ = 0;
     vsg::dvec3 sunDirEcef_{0.0, 0.0, 1.0};
     bool hasSunDir_ = false;
+    double weatherOvercast_ = 0.0;
+    double weatherVisibilityM_ = 50000.0;
+    double weatherPrecipitation_ = 0.0;
+    double weatherTempK_ = 288.15;
+    double weatherHumidity_ = 0.65;
     std::vector<AircraftShadowCaster> aircraftCasters_;
 };
 

@@ -11,17 +11,13 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr int kRings = 32;    // latitude bands: the limb is a silhouette, so it wants a round edge
 constexpr int kSegments = 64; // longitude segments
-constexpr double kEarthRadiusM = 6371000.0;
-constexpr double kShellM = 80000.0;      ///< where the air has effectively run out
+constexpr double kEarthRadiusM = 6371008.8;
+constexpr double kShellM = 80000.0;       ///< top of visible Rayleigh shell
 constexpr double kFadeInStartM = 90000.0; ///< eye altitude: above the shell, so the eye is never inside it
 constexpr double kFadeInEndM = 260000.0;
-
-/// Rayleigh-ish: the air scatters blue far more than red.
-const vsg::vec3 kSkyBlue(0.34f, 0.56f, 1.00f);
-/// Low sun through a long path loses the blue first, as at sunrise.
-const vsg::vec3 kSunsetWarm(1.00f, 0.62f, 0.38f);
-
-vsg::vec3 mix(const vsg::vec3& a, const vsg::vec3& b, float t) { return a * (1.0f - t) + b * t; }
+constexpr double kHR = 8000.0;
+constexpr double kBetaR[3] = {5.802e-6, 13.558e-6, 33.100e-6};
+constexpr double kBetaO3[3] = {0.650e-6, 1.881e-6, 0.085e-6};
 } // namespace
 
 Atmosphere::Atmosphere(vsg::ref_ptr<const vsg::Options> options, vsg::ref_ptr<vsg::EllipsoidModel> ellipsoid,
@@ -65,34 +61,62 @@ Atmosphere::Atmosphere(vsg::ref_ptr<const vsg::Options> options, vsg::ref_ptr<vs
 }
 
 void Atmosphere::colour(const vsg::dvec3& eyeEcef, float strength) {
+    // Physical tangential-limb Rayleigh + Ozone Chappuis scattering integral for orbital views:
+    // Chapman grazing-ray optical thickness through the spherical shell along the line of sight
+    // multiplied by Beer-Lambert solar terminator transmittance.
+    const double rEye = vsg::length(eyeEcef);
     for (std::uint32_t i = 0; i < vertices_->size(); ++i) {
         const vsg::vec3& v = vertices_->at(i);
         const vsg::dvec3 p(v.x, v.y, v.z);
         const vsg::dvec3 n = vsg::normalize(p);
 
-        // How much air the eye looks through here. Straight down at the shell
-        // the ray crosses it once and briefly; towards the limb it runs along
-        // the shell and crosses a great deal. That grazing angle is the whole
-        // shape of the effect - it is what makes the rim, and it needs no
-        // scattering integral to get right enough to believe.
         vsg::dvec3 toVertex = p - eyeEcef;
         const double range = vsg::length(toVertex);
         if (range < 1.0) continue;
         toVertex /= range;
-        const double graze = 1.0 - std::abs(vsg::dot(toVertex, n));
-        const float thickness = static_cast<float>(std::pow(std::clamp(graze, 0.0, 1.0), 3.0));
 
-        // Lit by the sun, with a soft terminator: the rim should follow the
-        // day side round and fade into the night, not stop at a hard edge.
+        // Tangent height h_tan of the sightline closest to Earth's centre:
+        // rays skimming the limb have h_tan in [0..80 km], nadir rays have h_tan <= 0 (intersect Earth).
+        const double bProj = vsg::dot(eyeEcef, toVertex);
+        const double rMin = std::sqrt(std::max(0.0, rEye * rEye - bProj * bProj));
+        const double hTan = std::max(0.0, rMin - kEarthRadiusM);
+        const double cosGraz = std::abs(vsg::dot(toVertex, n));
+
+        // Chapman optical path length L_view through the exponential Rayleigh shell (scale height 8 km).
+        const double chapmanLimb = std::sqrt(2.0 * kPi * kEarthRadiusM * kHR);
+        const double viewPathM = (cosGraz > 0.15)
+                                     ? (kHR / cosGraz)
+                                     : std::min(chapmanLimb * std::exp(-hTan / kHR), kHR / std::max(cosGraz, 0.015));
+
+        // Solar optical airmass along the spherical shell normal at the limb point.
         const double sunDot = vsg::dot(n, sun_);
-        const float lit = static_cast<float>(std::clamp((sunDot + 0.25) / 0.45, 0.0, 1.0));
-        // Where the sun is low over this patch its light has come the long way
-        // through the air, so what is left of it is warm.
-        const float grazingSun = static_cast<float>(std::clamp(1.0 - std::abs(sunDot) / 0.35, 0.0, 1.0));
-        const vsg::vec3 tint = mix(kSkyBlue, kSunsetWarm, grazingSun * 0.7f);
+        const double sunVis = std::clamp((sunDot + 0.16) / 0.24, 0.0, 1.0);
+        if (sunVis <= 1e-4) {
+            colors_->set(i, vsg::vec4(0.0f, 0.0f, 0.0f, 0.0f));
+            continue;
+        }
+        const double sunAirMass = (sunDot > 0.02)
+                                      ? std::min(1.0 / (sunDot + 0.15 * std::pow(std::max(sunDot * 57.2958 + 3.885, 0.5), -1.253)), 38.0)
+                                      : 38.0;
 
-        const float alpha = std::clamp(thickness * lit * strength * 0.95f, 0.0f, 1.0f);
-        colors_->set(i, vsg::vec4(tint.x, tint.y, tint.z, alpha));
+        vsg::vec3 scatter(0.0f, 0.0f, 0.0f);
+        double maxExt = 0.0;
+        const double cosTheta = vsg::dot(toVertex, sun_);
+        const double phaseR = 0.75 * (1.0 + cosTheta * cosTheta);
+        for (std::size_t ch = 0; ch < 3; ++ch) {
+            const double tauView = kBetaR[ch] * viewPathM;
+            const double tauSun = (kBetaR[ch] * kHR + kBetaO3[ch] * 15000.0) * sunAirMass;
+            const double ex = 1.0 - std::exp(-tauView);
+            maxExt = std::max(maxExt, ex);
+            const double sunT = std::exp(-std::min(tauSun, 30.0));
+            const double rad = ex * sunT * phaseR * 1.45 * sunVis;
+            scatter[ch] = static_cast<float>(rad / (1.0 + rad));
+        }
+
+        // Limb emphasis matches the physical single-scattered opacity (transparent at nadir, crisp glowing arc on the limb)
+        const double limbMask = std::pow(std::clamp(1.0 - cosGraz, 0.0, 1.0), 1.6);
+        const float alpha = static_cast<float>(std::clamp(maxExt * limbMask * sunVis * static_cast<double>(strength) * 0.92, 0.0, 1.0));
+        colors_->set(i, vsg::vec4(scatter.x, scatter.y, scatter.z, alpha));
     }
     colors_->dirty();
 }

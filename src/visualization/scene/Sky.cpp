@@ -10,7 +10,64 @@ namespace fsim::world {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDeg = kPi / 180.0;
+constexpr double kRadToDeg = 180.0 / kPi;
+constexpr double kEarthRadiusM = 6371008.8;
+constexpr double kRayleighScaleHeightM = 8000.0;
+constexpr double kMieScaleHeightM = 1200.0;
+// Bruneton (2017) AtmosphereParameters.DEFAULT sea-level scattering & Ozone Chappuis absorption (m^-1).
+constexpr double kBetaR[3] = {5.802e-6, 13.558e-6, 33.100e-6};
+constexpr double kBetaO3[3] = {0.650e-6, 1.881e-6, 0.085e-6};
+constexpr double kOzoneLayerThicknessM = 15000.0; // integral of Bruneton's triangular [10..40 km, peak 25 km] ozone profile
+
+float smooth(double a, double b, double x) {
+    const double t = std::clamp((x - a) / (b - a), 0.0, 1.0);
+    return static_cast<float>(t * t * (3.0 - 2.0 * t));
+}
+vsg::vec3 mix(const vsg::vec3& a, const vsg::vec3& b, float t) { return a * (1.0f - t) + b * t; }
+
+/// Kasten & Young (1989) relative optical air mass for apparent zenith angle zDeg in [0, 93].
+double kastenYoungAirMass(double zenithDeg) noexcept {
+    const double z = std::clamp(zenithDeg, 0.0, 92.5);
+    const double cosZ = std::cos(z * kDeg);
+    const double term = 96.07995 - z;
+    const double denom = cosZ + 0.50572 * std::pow(std::max(term, 0.25), -1.6364);
+    return std::clamp(1.0 / std::max(denom, 1e-4), 1.0, 42.0);
+}
+
+/// Fraction of Bruneton's stratospheric ozone column (10..40 km triangular layer, peak 25 km) remaining above altitude h.
+double ozoneColumnFractionAbove(double hM) noexcept {
+    if (hM <= 10000.0) return 1.0;
+    if (hM >= 40000.0) return 0.0;
+    if (hM <= 25000.0) {
+        const double u = (hM - 10000.0) / 15000.0;
+        return 1.0 - 0.5 * u * u;
+    }
+    const double v = (40000.0 - hM) / 15000.0;
+    return 0.5 * v * v;
+}
 } // namespace
+
+double koschmiederBetaM(double visibilityM) noexcept {
+    // Koschmieder law (2% contrast threshold): beta_ext = -ln(0.02) / V = 3.912023 / V.
+    // Subtract clean-air molecular Rayleigh extinction at 550 nm (~1.3558e-5 m^-1) to isolate Mie aerosol extinction.
+    const double v = (std::isfinite(visibilityM) && visibilityM > 50.0) ? std::clamp(visibilityM, 150.0, 200000.0) : 50000.0;
+    const double totalExt = 3.912023005428146 / v;
+    return std::clamp(totalExt - kBetaR[1], 1.5e-6, 0.025);
+}
+
+double exponentialOpticalPathM(double distM, double h0M, double h1M, double scaleHeightM) noexcept {
+    if (!(distM > 0.0) || !(scaleHeightM > 1.0)) return 0.0;
+    const double h0 = std::max(h0M, 0.0);
+    const double h1 = std::max(h1M, 0.0);
+    const double e0 = std::exp(-h0 / scaleHeightM);
+    const double delta = (h1 - h0) / scaleHeightM;
+    if (std::abs(delta) < 1e-4) {
+        // Exact Taylor expansion of (1 - exp(-delta)) / delta avoids catastrophic cancellation on near-level rays.
+        return distM * e0 * (1.0 - 0.5 * delta + (delta * delta) / 6.0);
+    }
+    const double e1 = std::exp(-h1 / scaleHeightM);
+    return distM * (e0 - e1) / delta;
+}
 
 vsg::dvec3 sunDirectionEcef(int dayOfYear, double utcHours) {
     // Spencer (1971) / NOAA solar declination & Equation of Time (matches OpticalSensor::sunDirectionEcef exactly).
@@ -25,39 +82,103 @@ vsg::dvec3 sunDirectionEcef(int dayOfYear, double utcHours) {
                       std::sin(declination));
 }
 
-namespace {
-float smooth(double a, double b, double x) {
-    const double t = std::clamp((x - a) / (b - a), 0.0, 1.0);
-    return static_cast<float>(t * t * (3.0 - 2.0 * t));
-}
-vsg::vec3 mix(const vsg::vec3& a, const vsg::vec3& b, float t) { return a * (1.0f - t) + b * t; }
-} // namespace
-
-Daylight daylightAt(const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, double overcast) {
+Daylight daylightAt(const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, double overcast,
+                    double altitudeM, double visibilityM) {
     Daylight d;
-    const double s = vsg::dot(vsg::normalize(toSunEcef), vsg::normalize(upEcef));
+    const double upLen = vsg::length(upEcef);
+    const vsg::dvec3 upN = upLen > 1e-9 ? (upEcef / upLen) : vsg::dvec3(0.0, 0.0, 1.0);
+    const double sunLen = vsg::length(toSunEcef);
+    const vsg::dvec3 sunN = sunLen > 1e-9 ? (toSunEcef / sunLen) : vsg::dvec3(0.0, 0.0, 1.0);
+    const double s = std::clamp(vsg::dot(sunN, upN), -1.0, 1.0);
     d.sinElevation = s;
-    // the sun: up from 1 deg below the horizon to 3.5 deg above it (its disc, refraction, the air's thickness), warm
-    // below 20 deg
-    const float up = smooth(-0.02, 0.06, s);
-    const float low = 1.0f - smooth(0.02, 0.35, s);
-    d.sun = 0.80f * up;
-    d.sunColour = mix(vsg::vec3(1.0f, 0.97f, 0.92f), vsg::vec3(1.0f, 0.60f, 0.34f), 0.85f * low);
-    // the sky: full by 8 deg up, gone to a night's below -11 deg (nautical twilight)
-    const float day = smooth(-0.19, 0.14, s);
-    d.sky = 0.035f + 0.165f * day;
-    d.skyColour = mix(vsg::vec3(0.45f, 0.55f, 0.85f), vsg::vec3(0.76f, 0.86f, 1.00f), day);
-    d.ground = 0.055f * day * std::max(up, 0.3f);
-    d.ambient = 0.055f + 0.065f * day;
-    d.ambientColour = mix(vsg::vec3(0.55f, 0.62f, 0.85f), vsg::vec3(1.0f, 1.0f, 1.0f), day);
-    // under a deck of cloud: less sun, and what there is diffused from a grey sky
+
+    // Infer altitude MSL automatically when a full ECEF position is passed (|upEcef| > 1e6 m).
+    double altM = altitudeM;
+    if (!(altM >= 0.0)) {
+        altM = (upLen > 1.0e6) ? std::max(0.0, upLen - kEarthRadiusM) : 0.0;
+    }
+    const double elevDeg = std::asin(s) * kRadToDeg;
+    const double rhoR = std::exp(-altM / kRayleighScaleHeightM);
+    const double rhoM = std::exp(-altM / kMieScaleHeightM);
+    const double ozoneFrac = ozoneColumnFractionAbove(altM);
+
+    // Geometric horizon dip at altitude h: acos(R_E / (R_E + h)), plus standard refraction (0.567 deg * rhoR)
+    // and solar angular semi-diameter (0.266 deg). Aircraft at 18 km remain sunlit down to -4.3 deg depression!
+    const double dipDeg = std::acos(kEarthRadiusM / (kEarthRadiusM + altM)) * kRadToDeg;
+    const double horizonRefractDeg = 0.567 * rhoR + 0.266;
+    const double apparentElevDeg = elevDeg + dipDeg + horizonRefractDeg;
+    const double sunVis = static_cast<double>(smooth(-0.35, 1.80, apparentElevDeg));
+
+    // Optical air mass via Kasten & Young (1989) with limb-tangent floor when viewing below local horizontal from altitude.
+    const double effElevDeg = std::max(elevDeg + 0.5 * dipDeg, -1.5);
+    const double airMass = kastenYoungAirMass(90.0 - effElevDeg);
+    const double betaM = koschmiederBetaM(visibilityM);
+
+    // Beer-Lambert spectral direct solar transmittance through Rayleigh + Ozone Chappuis + Mie aerosol.
+    vsg::vec3 trans(1.0f, 1.0f, 1.0f);
+    for (std::size_t ch = 0; ch < 3; ++ch) {
+        const double tauR = kBetaR[ch] * kRayleighScaleHeightM * rhoR * airMass;
+        const double tauO3 = kBetaO3[ch] * kOzoneLayerThicknessM * ozoneFrac * std::min(airMass, 22.0);
+        // Mie extinction carries subtle Angstrom wavelength slope (alpha ~ 0.65)
+        const double mieWave = (ch == 0) ? 0.90 : (ch == 1 ? 1.00 : 1.14);
+        const double tauM = betaM * kMieScaleHeightM * rhoM * mieWave * airMass;
+        trans[ch] = static_cast<float>(std::exp(-(tauR + tauO3 + tauM)));
+    }
+    // Reference clear sea-level zenith transmittance so exposed daylight imagery preserves calibrated brightness (~0.80 sun).
+    const vsg::vec3 zenithRef(
+        static_cast<float>(std::exp(-(kBetaR[0] * kRayleighScaleHeightM + kBetaO3[0] * kOzoneLayerThicknessM + 4.0e-6 * kMieScaleHeightM * 0.90))),
+        static_cast<float>(std::exp(-(kBetaR[1] * kRayleighScaleHeightM + kBetaO3[1] * kOzoneLayerThicknessM + 4.0e-6 * kMieScaleHeightM * 1.00))),
+        static_cast<float>(std::exp(-(kBetaR[2] * kRayleighScaleHeightM + kBetaO3[2] * kOzoneLayerThicknessM + 4.0e-6 * kMieScaleHeightM * 1.14))));
+    const float refLum = 0.2126f * zenithRef.x + 0.7152f * zenithRef.y + 0.0722f * zenithRef.z;
+    const float transLum = 0.2126f * trans.x + 0.7152f * trans.y + 0.0722f * trans.z;
+    const float maxC = std::max({trans.x, trans.y, trans.z, 1e-4f});
+
+    // Normalized solar chromaticity (warm crimson/amber at sunset -> crisp neutral-white in stratosphere).
+    const vsg::vec3 sunChroma(trans.x / maxC, trans.y / maxC, trans.z / maxC);
+    // Relative direct solar irradiance vs sea-level zenith (rises modestly to ~1.12 in the unattenuated stratosphere).
+    const float relIrrad = std::clamp(transLum / std::max(refLum, 1e-4f), 0.0f, 1.20f);
+    d.sun = static_cast<float>(0.80 * sunVis * std::pow(static_cast<double>(relIrrad), 0.72));
+    d.sunColour = sunChroma;
+
+    // Civil (-6 deg) -> Nautical (-12 deg) -> Astronomical (-18 deg) twilight transition for diffuse sky hemisphere.
+    const float civilTwilight = smooth(-12.0, 6.0, elevDeg + dipDeg);
+    const float deepTwilight = smooth(-18.0, -3.0, elevDeg + dipDeg);
+    const float highSun = smooth(0.0, 22.0, elevDeg + dipDeg);
+
+    // Stratospheric sky darkening: diffuse sky fill falls with atmospheric column density exp(-h/H_R),
+    // shifting sky tint toward deeper cobalt-indigo aloft while preserving legibility of shaded undersides.
+    const float stratSkyScale = static_cast<float>(std::clamp(0.18 + 0.82 * rhoR, 0.14, 1.0));
+    const float clearSkyDay = (0.032f + 0.168f * civilTwilight) * stratSkyScale;
+    d.sky = clearSkyDay;
+
+    // Sky colour: deep ozone-Chappuis twilight blue -> crisp daytime Rayleigh sky -> deep cobalt in stratosphere.
+    const vsg::vec3 nightSkyCol(0.32f, 0.42f, 0.72f);
+    const vsg::vec3 twilightSkyCol(0.44f, 0.56f, 0.90f);
+    const vsg::vec3 daySkySeaCol(0.72f, 0.84f, 1.00f);
+    const vsg::vec3 daySkyStratCol(0.36f, 0.54f, 0.96f);
+    const vsg::vec3 daySkyCol = mix(daySkyStratCol, daySkySeaCol, static_cast<float>(rhoR));
+    d.skyColour = mix(mix(nightSkyCol, twilightSkyCol, deepTwilight), daySkyCol, highSun);
+
+    // Ground bounce tracks downward solar+sky irradiance on the terrain below.
+    const float groundSun = static_cast<float>(smooth(-2.0, 12.0, elevDeg) * std::max(0.25, std::sin(std::max(elevDeg, 0.0) * kDeg)));
+    d.ground = (0.015f * civilTwilight + 0.045f * groundSun) * static_cast<float>(0.35 + 0.65 * rhoR);
+
+    // Ambient night starlight/airglow floor (~0.048) rising to daytime multi-scatter fill (~0.120).
+    d.ambient = (0.048f + 0.072f * civilTwilight) * static_cast<float>(0.45 + 0.55 * rhoR);
+    d.ambientColour = mix(vsg::vec3(0.48f, 0.58f, 0.86f), mix(vsg::vec3(0.96f, 0.88f, 0.80f), vsg::vec3(1.0f, 1.0f, 1.0f), highSun),
+                          civilTwilight);
+
+    // Under a cloud deck: Beer-Lambert direct solar attenuation + neutral overcast diffuse sky transfer.
     const float o = static_cast<float>(std::clamp(overcast, 0.0, 1.0));
     if (o > 0.0f) {
-        d.sky *= 1.0f + 0.5f * o;
-        d.ambient *= 1.0f + 0.3f * o;
-        d.skyColour = mix(d.skyColour, vsg::vec3(0.82f, 0.84f, 0.88f) * (0.9f + 0.1f * day), o);
-        d.ground *= 1.0f - 0.6f * o;
-        d.sun *= 1.0f - o;
+        const float sunTrans = std::max(0.0f, 1.0f - o);
+        d.sun *= sunTrans;
+        d.sky *= 1.0f + 0.55f * o;
+        d.ambient *= 1.0f + 0.30f * o;
+        const vsg::vec3 overcastGrey = vsg::vec3(0.80f, 0.83f, 0.88f) * (0.85f + 0.15f * civilTwilight);
+        d.skyColour = mix(d.skyColour, overcastGrey, o);
+        d.ambientColour = mix(d.ambientColour, overcastGrey, o * 0.65f);
+        d.ground *= 1.0f - 0.60f * o;
     }
     return d;
 }
@@ -98,10 +219,11 @@ void utcOf(double unixSeconds, int& dayOfYear, double& utcHours) {
     utcHours = utc.tm_hour + utc.tm_min / 60.0 + utc.tm_sec / 3600.0;
 }
 
-void setDaylight(vsg::Node* sunLight, const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, double overcast) {
+void setDaylight(vsg::Node* sunLight, const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, double overcast,
+                 double visibilityM) {
     auto* group = dynamic_cast<vsg::Group*>(sunLight);
     if (!group) return;
-    const Daylight d = daylightAt(toSunEcef, upEcef, overcast);
+    const Daylight d = daylightAt(toSunEcef, upEcef, overcast, -1.0, visibilityM);
     const vsg::dvec3 up = vsg::normalize(upEcef);
     for (auto& child : group->children) {
         if (auto* light = dynamic_cast<vsg::DirectionalLight*>(child.get())) { // direction: the way the light travels

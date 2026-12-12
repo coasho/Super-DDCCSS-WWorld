@@ -87,6 +87,11 @@ public:
     /// the camera's exposure, by day what the sky leaves it.
     void setFrame(double seconds, float daylight);
 
+    /// Synchronize live sea-level ambient atmosphere (temperature K, pressure Pa)
+    /// so nozzle expansion ratio, Mach diamonds, speed of sound, and Gladstone-Dale
+    /// heat-haze density deficit reflect real non-ISA weather.
+    void setAtmosphere(double seaLevelK, double seaLevelPa) noexcept;
+
     /// Hands this frame's numbers to the GPU (once, after the set() calls).
     void commit();
 
@@ -128,6 +133,8 @@ private:
     vsg::ref_ptr<vsg::vec4Array> rows_;   ///< ten per flame: its jet
     vsg::ref_ptr<vsg::vec4Array> blackbody_;
     vsg::ref_ptr<vsg::vec4Value> frame_;  ///< x time (s), y daylight, z exposure
+    double seaLevelK_ = 288.15;
+    double seaLevelPa_ = 101325.0;
     bool changed_ = false;
 };
 

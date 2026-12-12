@@ -53,6 +53,17 @@ public:
     /// Indirect GPU particles + direct tracers/flares/muzzle-flashes/shockwaves (`overScene`).
     vsg::ref_ptr<vsg::Node> drawNode() const { return drawRoot_; }
 
+    /// Synchronize live environment wind, relative humidity (0..1; 0 = climatological default),
+    /// cloud overcast (0..1), and meteorological visibility (m) for physical particle advection,
+    /// altitude-scaled aero drag, Wilson blast condensation, and synchronized twilight lighting.
+    void setEnvironment(double windSpeedMs, double windFromDeg, double humidity,
+                        double overcast = 0.0, double visibilityM = 50000.0) noexcept;
+
+    /// Physical Wilson blast-wave adiabatic rarefaction condensation factor [0..1]
+    /// from Bolton (1980) saturation vapor pressure and negative-phase isentropic expansion:
+    /// strong near humid sea level, zero in dry desert air (RH < 0.25) or dry stratosphere (> 11 km).
+    static double wilsonCondensationFactor(double altitudeM, double relativeHumidity) noexcept;
+
     /// Trigger an expanding supersonic detonation shockwave directly from EngagementKind::Detonation
     /// (deduplicated against CombatVfxEventKindV1::DetonationShockwave so legacy replays benefit too).
     void addDetonationShockwave(const vsg::dvec3& posEcef, const vsg::dvec3& velEcef, double tntKg, double simTime);
@@ -155,11 +166,19 @@ private:
     bool hasOrigin_ = false;
     double lastClock_ = -1e9;
     double particleIdleUntil_ = -1e9;
+    double windSpeedMs_ = 0.0;
+    double windFromDeg_ = 0.0;
+    double humidity_ = 0.0;
+    double overcast_ = 0.0;
+    double visibilityM_ = 50000.0;
     std::uint32_t rngState_ = 0x9E3779B9u;
     std::uint32_t lastSpawnCount_ = 0;
     std::uint32_t lastRibbonCount_ = 0;
 
     std::vector<GpuParticleCpu> pendingSpawns_;
+    std::vector<RibbonCpu> ribbonsScratch_;
+    std::unordered_set<std::uint32_t> aliveDecoyIdsScratch_;
+    std::unordered_set<std::uint32_t> aliveDebrisIdsScratch_;
     std::unordered_set<std::uint32_t> seenEventSerials_;
     std::unordered_map<std::uint32_t, DecoyTrailState> decoyTrails_;
     std::unordered_map<std::uint32_t, DebrisEmberState> debrisEmbers_;

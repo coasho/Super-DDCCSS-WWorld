@@ -169,20 +169,23 @@ Profile rocketProfile() {
     return p;
 }
 
-// The International Standard Atmosphere (to 32 km): temperature (K), pressure and density over sea level's.
+// The International Standard Atmosphere adjusted by live sea-level weather (to 32 km):
+// temperature (K), pressure and density over ISA sea level's (101325 Pa, 1.225 kg/m^3).
 struct Air {
     double temperatureK, pressure, density, sound, ram;
 };
-Air air(double altitudeM, double airspeed) {
+Air air(double altitudeM, double airspeed, double seaLevelK = 288.15, double seaLevelPa = 101325.0) {
     const double h = clampd(altitudeM, 0.0, 32000.0);
     const double g0 = 9.80665, R = 287.05287, HYD = g0 / R;
-    double T = 288.15, p = 1.0;
+    const double t0 = std::isfinite(seaLevelK) ? clampd(seaLevelK, 200.0, 340.0) : 288.15;
+    const double p0Ratio = std::isfinite(seaLevelPa) ? clampd(seaLevelPa / 101325.0, 0.5, 1.3) : 1.0;
+    double T = t0, p = p0Ratio;
     const double layers[3][2] = {{0.0, -0.0065}, {11000.0, 0.0}, {20000.0, 0.001}};
     for (int i = 0; i < 3; ++i) {
         const double base = layers[i][0], lapse = layers[i][1], top = i < 2 ? layers[i + 1][0] : 1e9;
         const double rise = std::min(h, top) - base;
         if (rise <= 0.0) break;
-        const double next = T + lapse * rise;
+        const double next = std::max(T + lapse * rise, 180.0);
         p *= lapse == 0.0 ? std::exp(-HYD * rise / T) : std::pow(next / T, -HYD / lapse);
         T = next;
     }
@@ -914,10 +917,24 @@ bool Exhaust::set(std::size_t slot, std::size_t k, double radiusY, double radius
         dry = std::max(dry, std::max(thrRun, 0.35 * rpmRun));
     }
     const double ry = std::isfinite(radiusY) && radiusY > 0.0 ? radiusY : 0.5, rz = std::isfinite(radiusZ) && radiusZ > 0.0 ? radiusZ : ry;
+    const double altitude = std::isfinite(s.altitudeMslM) ? s.altitudeMslM : 0.0;
+    const double airspeed = std::isfinite(s.airspeedTrueMs) ? s.airspeedTrueMs : 0.0;
+    // Suppress fake turbine glow & heat-haze shimmer on flameout / fuel-starved windmilling engines:
+    // a cold compressor spun by ram air (N2 20..50%, zero fuel flow, zero/negative thrust) has no combustion.
+    bool deadWindmill = false;
+    if (!kind.rocket && !kind.exhaustStack && ok) {
+        if (propExt && engine >= 0 && engine < static_cast<int>(propExt->engineCount) &&
+            engine < static_cast<int>(ipc::kTacticalMaxEnginesV1)) {
+            const double ff = std::isfinite(propExt->fuelFlowKgS[engine]) ? static_cast<double>(propExt->fuelFlowKgS[engine]) : 0.0;
+            if (ff <= 1e-4 && thrustVal <= 1.0 && ab <= 0.0) deadWindmill = true;
+        } else if (thrustVal < -1.0 || (airspeed > 30.0 && thrustVal <= 1.0 && ab <= 0.0 && n2Val < 55.0)) {
+            deadWindmill = true;
+        }
+    }
     // a rocket burns while it makes thrust, its plume at the share of its boost's it makes (its chamber's pressure)
     const double thrust = ok && std::isfinite(thrustVal) ? std::max(thrustVal, 0.0) : 0.0;
     const double burning = kind.rocket && thrust > 0.0 ? (kind.peakThrustN > 0.0 ? std::min(thrust / kind.peakThrustN, 1.0) : 1.0) : 0.0;
-    const bool shows = kind.rocket ? burning > 0.0 : run > 0.0;
+    const bool shows = kind.rocket ? burning > 0.0 : (run > 0.0 && !deadWindmill);
 
     // The throttle's travel as aeronautic has it: idle 0, military power 1, reheat on to 1.1. The nozzle's size as the
     // radius of the round exit of its area, its outline a rounded rectangle when it is two-dimensional.
@@ -927,9 +944,7 @@ bool Exhaust::set(std::size_t slot, std::size_t k, double radiusY, double radius
     const double squareness = std::abs(aspect - 1.0) > 0.05 ? 4.0 : 2.0;
     double areaScale = 1.0, outlineReach = 1.0;
     outlineFit(aspect, squareness, areaScale, outlineReach);
-    const double altitude = std::isfinite(s.altitudeMslM) ? s.altitudeMslM : 0.0;
-    const double airspeed = std::isfinite(s.airspeedTrueMs) ? s.airspeedTrueMs : 0.0;
-    const Air a = air(altitude, airspeed);
+    const Air a = air(altitude, airspeed, seaLevelK_, seaLevelPa_);
     const Engine e = kind.rocket ? rocketOf(kind) : engineOf(kind);
     const Profile pr = kind.rocket ? rocketProfile() : Profile{};
     Jet j = jetState(e, pr, radius, travel, a, airspeed);
@@ -1059,6 +1074,11 @@ bool Exhaust::set(std::size_t slot, std::size_t k, double radiusY, double radius
         }
     }
     return shows;
+}
+
+void Exhaust::setAtmosphere(double seaLevelK, double seaLevelPa) noexcept {
+    if (std::isfinite(seaLevelK) && seaLevelK > 150.0) seaLevelK_ = clampd(seaLevelK, 200.0, 340.0);
+    if (std::isfinite(seaLevelPa) && seaLevelPa > 1000.0) seaLevelPa_ = clampd(seaLevelPa, 50000.0, 130000.0);
 }
 
 void Exhaust::setFrame(double seconds, float daylight) {

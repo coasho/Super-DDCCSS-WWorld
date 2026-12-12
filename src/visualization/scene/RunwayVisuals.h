@@ -4,6 +4,7 @@
 
 #include <vsg/all.h>
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -29,9 +30,10 @@ public:
     vsg::ref_ptr<vsg::Node> node() const { return root_; }
     bool valid() const noexcept { return valid_; }
 
-    /// Update active nearby runways & lighting state once per frame.
+    /// Update active nearby runways, lighting, live visibility haze, and precipitation wetness once per frame.
     void update(const vsg::dvec3& focusEcef, const vsg::dvec3& eyeEcef,
-                const vsg::dvec3& sunDirEcef, float daylight, float overcast, double simTimeS);
+                const vsg::dvec3& sunDirEcef, float daylight, float overcast, double simTimeS,
+                double visibilityM = 50000.0, double precipitation = 0.0);
 
     /// Number of runways currently built into the active local mesh (diagnostics/tests).
     std::size_t activeRunwayCount() const noexcept { return activeRunways_.size(); }
@@ -40,6 +42,11 @@ public:
 
     /// Pack a 1..3-character runway designator (e.g. "28R", "08", "10L") into 12 bits for runway.frag.
     static std::uint32_t packRunwayIdent(const std::string& ident) noexcept;
+
+    /// ICAO Annex 14 §5.3.5.24 / FAA AC 150/5340-30J 4-unit PAPI glide-path optical colour readout
+    /// (innermost Box 0 = 3.50 deg, Box 1 = 3.17 deg, Box 2 = 2.83 deg, outermost Box 3 = 2.50 deg).
+    /// Returns true for White (above unit angle), false for Red (below unit angle).
+    static std::array<bool, 4> evalPapiLights(double approachElevationDeg) noexcept;
 
     /// Build CPU mesh data for a list of runways relative to `anchorEcef` (exposed for headless unit tests).
     struct MeshBuildStats {
@@ -57,7 +64,8 @@ public:
                                            std::vector<vsg::vec4>& specs,
                                            std::vector<vsg::vec4>& marks,
                                            std::vector<std::uint32_t>& opaqueIdx,
-                                           std::vector<std::uint32_t>& vergeIdx);
+                                           std::vector<std::uint32_t>& vergeIdx,
+                                           std::vector<vsg::vec3>* outFwds = nullptr);
 
 private:
     static constexpr std::uint32_t kMaxVertices = 65536u;
@@ -78,6 +86,7 @@ private:
     vsg::ref_ptr<vsg::vec4Array> geoms_;
     vsg::ref_ptr<vsg::vec4Array> specs_;
     vsg::ref_ptr<vsg::vec4Array> marks_;
+    vsg::ref_ptr<vsg::vec3Array> fwds_;
     vsg::ref_ptr<vsg::uintArray> opaqueIndices_;
     vsg::ref_ptr<vsg::uintArray> vergeIndices_;
     vsg::ref_ptr<vsg::VertexIndexDraw> opaqueDraw_;

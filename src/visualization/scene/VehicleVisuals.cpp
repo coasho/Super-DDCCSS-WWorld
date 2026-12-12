@@ -3426,7 +3426,8 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
             }
         }
 
-        std::vector<vsg::dmat4> liveInModel(pose.transforms.size());
+        liveInModelScratch_.resize(pose.transforms.size());
+        auto& liveInModel = liveInModelScratch_;
         for (std::size_t j = 0; j < pose.transforms.size(); ++j) {
             const int flame = j < pose.flames.size() ? pose.flames[j] : -1;
             if (flame < 0 || !exhaustOn_) {
@@ -3897,6 +3898,10 @@ void VehicleVisuals::setSelected(int index) {
         applySwitch(static_cast<std::size_t>(selected_));
         updateTacviewUbo(static_cast<std::size_t>(selected_));
     }
+}
+
+void VehicleVisuals::setAtmosphere(double seaLevelK, double seaLevelPa) noexcept {
+    if (exhaust_) exhaust_->setAtmosphere(seaLevelK, seaLevelPa);
 }
 
 void VehicleVisuals::setVisible(std::size_t index, bool visible) {

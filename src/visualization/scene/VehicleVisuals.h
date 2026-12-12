@@ -293,6 +293,8 @@ public:
     /// How bright the day is where the camera looks (0 night .. 1 day); the
     /// exhaust's flame reads differently against a dark and a bright sky.
     void setDaylight(float daylight) noexcept { daylight_ = daylight; }
+    /// Synchronize live ambient sea-level atmosphere (K, Pa) to the exhaust jet solver.
+    void setAtmosphere(double seaLevelK, double seaLevelPa) noexcept;
     /// Unit direction toward the sun in ECEF (used for realistic tire/rim PBR shading).
     void setSunDirection(const vsg::dvec3& sunDirEcef) noexcept { sunDirEcef_ = sunDirEcef; }
     /// Optional ground elevation query `(latRad, lonRad) -> heightAboveEllipsoidM` matching
@@ -576,6 +578,7 @@ private:
     std::vector<vsg::ref_ptr<vsg::StateGroup>> slotTacviewState_;
     std::vector<vsg::ref_ptr<vsg::vec4Array>> slotTacviewUbo_;
     std::vector<ShownFlame> shownFlames_;
+    std::vector<vsg::dmat4> liveInModelScratch_;
     float daylight_ = 1.0f;
     vsg::dvec3 sunDirEcef_{0.0, 0.0, 1.0};
     GroundQuery groundQuery_;

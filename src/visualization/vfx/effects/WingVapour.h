@@ -93,6 +93,9 @@ public:
     /// The world's air: its sea-level temperature (K) and humidity (0 .. 1;
     /// 0: none given, defaultHumidity()).
     void setAir(double seaLevelK, double humidity) noexcept;
+    /// Synchronize live cloud overcast (0..1) and meteorological visibility (m)
+    /// so vapour cloudlets catch physically accurate golden-hour/overcast daylight.
+    void setWeather(double overcast, double visibilityM = 50000.0) noexcept;
 
     /// Per frame, after VehicleVisuals::update(): `states` as drawn, `alive`
     /// per slot, the camera (its view and projection matrices and eye, ECEF), the sun (ECEF,
@@ -135,6 +138,7 @@ private:
     vsg::vec2 window_{1.0f, 1.0f};
     std::vector<Slot> slots_;
     double seaLevelK_ = 288.15, humidity_ = 0.0;
+    double overcast_ = 0.0, visibilityM_ = 50000.0;
     bool visible_ = true, wantsSolid_ = false;
     Telemetry telemetry_{};
 };

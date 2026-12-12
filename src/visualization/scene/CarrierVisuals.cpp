@@ -2,6 +2,7 @@
 
 #include "foundation/core/Log.h"
 #include "visualization/scene/FlatGeometry.h"
+#include "visualization/scene/Sky.h"
 
 #include <algorithm>
 #include <array>
@@ -18,10 +19,10 @@ constexpr float kPi = 3.14159265358979323846f;
 constexpr double kPiD = 3.14159265358979323846;
 constexpr double kDegToRadD = kPiD / 180.0;
 
-// UBO layout size (41 x vec4 = 656 bytes):
+// UBO layout size (43 x vec4 = 688 bytes):
 //   [0]      sunDirLocal (xyz = unit sun dir in ship frame, w = daylight 0..1)
 //   [1]      skyUpLocal  (xyz = unit up in ship frame, w = simTimeS)
-//   [2]      shipMotion  (x = speedMs, y = seaState, z = deckHeightMslM, w = hazeStrength)
+//   [2]      shipMotion  (x = speedMs, y = seaState, z = deckHeightMslM, w = betaM m^-1)
 //   [3]      angledParams(x = rampStartXM, y = rampStartYM, z = cos(angledRad), w = sin(angledRad))
 //   [4]      hullParams  (x = halfLenM, y = halfWaterlineBeamM, z = skiJumpStartXM, w = acCasterCount)
 //   [5..10]  shadowMin[6](xyz = box min in ship frame, w = active 0/1)
@@ -29,7 +30,9 @@ constexpr double kDegToRadD = kPiD / 180.0;
 //   [17..24] acPosSpan[8](xyz = aircraft center in ship frame, w = halfWingspanM)
 //   [25..32] acFwdLen[8] (xyz = aircraft forward unit dir, w = halfLengthM)
 //   [33..40] acRightRad[8](xyz = aircraft right unit dir, w = fuselageRadiusM)
-constexpr std::size_t kCarrierUboVec4Count = 41u;
+//   [41]     weatherEnv  (x = overcast 0..1, y = precipitation 0..1, z = skyFillScale, w = 0)
+//   [42]     sunColorEnv (rgb = direct sun color * intensity from Sky::daylightAt, a = skyLum)
+constexpr std::size_t kCarrierUboVec4Count = 43u;
 constexpr std::size_t kStructureShadowBoxes = 6u;
 
 // Material IDs packed into vertex attribute location 2 (inMat.x)
@@ -87,6 +90,8 @@ layout(std140, set = 0, binding = 0) uniform CarrierUbo {
     vec4 acPosSpan[8];
     vec4 acFwdLen[8];
     vec4 acRightRad[8];
+    vec4 weatherEnv;
+    vec4 sunColorEnv;
 } ubo;
 
 layout(location = 0) in vec3 inPos;
@@ -127,6 +132,8 @@ layout(std140, set = 0, binding = 0) uniform CarrierUbo {
     vec4 acPosSpan[8];
     vec4 acFwdLen[8];
     vec4 acRightRad[8];
+    vec4 weatherEnv;
+    vec4 sunColorEnv;
 } ubo;
 
 layout(location = 0) in vec3 v_posLocal;
@@ -336,6 +343,17 @@ void main() {
         float gx = (vnoise(xy * 5.6 + vec2(0.15, 0.0)) - vnoise(xy * 5.6 - vec2(0.15, 0.0))) * 0.14 * nearDetail;
         float gy = (vnoise(xy * 5.6 + vec2(0.0, 0.15)) - vnoise(xy * 5.6 - vec2(0.0, 0.15))) * 0.14 * nearDetail;
         N = normalize(N + vec3(gx, gy, 0.0));
+
+        // Wet flight deck PBR (rain precipitation + heavy sea-state bow spray):
+        // Lekner & Dorf (1988) porous non-skid darkening + pooled Fresnel sheen
+        float sprayWet = smoothstep(3.5, 5.5, ubo.shipMotion.y) * smoothstep(20.0, 145.0, xy.x) * 0.45;
+        float deckWet = clamp(max(ubo.weatherEnv.y, sprayWet), 0.0, 1.0);
+        if (deckWet > 0.01) {
+            float pool = smoothstep(0.26, 0.78, macroWear * 0.72 + fineGrit * 0.28);
+            float wFilm = deckWet * (0.42 + 0.58 * pool);
+            baseCol *= mix(1.0, 0.58, wFilm);
+            roughness = mix(roughness, 0.11 + 0.16 * (1.0 - pool), wFilm);
+        }
     } else if (matId == 1) {
         // Painted butt-welded naval steel hull & island: smooth painted bulkheads with subtle marine salt weathering
         // and waterline splash wetness (zero fabricated 9m x 2.4m brick-wall plate grid seams).
@@ -413,18 +431,22 @@ void main() {
     vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - vdh, 5.0);
     vec3 specBrdf = (D * G * F) / max(4.0 * ndv * ndl, 0.001);
 
-    float sunElev = clamp(dot(L, U), 0.0, 1.0);
-    vec3 sunTint = mix(vec3(1.00, 0.82, 0.64), vec3(1.00, 0.98, 0.94), smoothstep(0.06, 0.42, sunElev));
-    vec3 sunCol = sunTint * (2.75 * daylight);
-    vec3 direct = (diffCol / 3.14159265 + specBrdf) * sunCol * (ndl * shadowVis);
+    float overcast = clamp(ubo.weatherEnv.x, 0.0, 1.0);
+    // Synchronized physical solar radiance from Sky::daylightAt (Kasten-Young + Beer-Lambert + overcast attenuation)
+    vec3 sunCol = ubo.sunColorEnv.rgb * 3.15;
+    float sunLum = max(dot(ubo.sunColorEnv.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+    vec3 sunTint = ubo.sunColorEnv.rgb / max(max(ubo.sunColorEnv.r, max(ubo.sunColorEnv.g, ubo.sunColorEnv.b)), 1e-4);
+    float shadowVisEff = mix(shadowVis, 1.0, overcast * 0.85);
+    vec3 direct = (diffCol / 3.14159265 + specBrdf) * sunCol * (ndl * shadowVisEff);
 
-    // 3-zone maritime sky / horizon / cobalt-ocean bounce IBL
+    // 3-zone maritime sky / horizon / cobalt-ocean bounce IBL (synchronized with overcast & daylight)
     vec3 Rvec = reflect(-V, N);
     float rUp = dot(Rvec, U);
     float nUp = dot(N, U);
-    vec3 skyZenith = vec3(0.26, 0.50, 0.88) * daylight;
-    vec3 skyHorizon = vec3(0.66, 0.76, 0.90) * daylight;
-    vec3 oceanBounce = vec3(0.08, 0.23, 0.37) * daylight;
+    float skyScale = max(ubo.weatherEnv.z, 0.05);
+    vec3 skyZenith = mix(vec3(0.24, 0.48, 0.88), vec3(0.58, 0.62, 0.68), overcast) * (daylight * (0.65 + 0.85 * skyScale));
+    vec3 skyHorizon = mix(vec3(0.64, 0.75, 0.90), vec3(0.70, 0.74, 0.79), overcast) * (daylight * (0.65 + 0.85 * skyScale));
+    vec3 oceanBounce = vec3(0.07, 0.21, 0.35) * (daylight * (1.0 - 0.35 * overcast));
 
     float hWidth = mix(0.06, 0.45, roughness);
     float skyMask = smoothstep(-hWidth, hWidth, rUp);
@@ -434,7 +456,7 @@ void main() {
 
     float rdotS = max(dot(Rvec, L), 0.0);
     float glintExp = mix(140.0, 8.0, roughness * roughness);
-    envRefl += sunTint * pow(rdotS, glintExp) * mix(1.4, 0.12, roughness) * daylight * (0.25 + 0.75 * shadowVis);
+    envRefl += sunTint * pow(rdotS, glintExp) * mix(1.4, 0.12, roughness) * (sunLum * 1.65) * (0.25 + 0.75 * shadowVisEff);
 
     vec3 Fenv = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - ndv, 5.0);
     float specWeight = mix(1.0, 0.32, roughness * roughness);
@@ -444,16 +466,33 @@ void main() {
 
     vec3 color = direct * (0.35 + 0.65 * ao) + ambient + emissive;
 
-    // Hoffman-Preetham marine aerial perspective matching ocean.frag / Scattering.cpp
-    float hazeAmt = clamp(ubo.shipMotion.w, 0.0, 1.0);
-    if (hazeAmt > 0.01 && v_viewDist > 50.0) {
-        const vec3 betaR = vec3(5.8e-6, 13.5e-6, 33.1e-6);
-        const float betaM = 4.0e-6;
-        vec3 betaT = betaR + vec3(betaM);
-        float path = min(v_viewDist, 8000.0 / max(abs(dot(-V, U)), 0.04));
-        vec3 fex = exp(-betaT * path);
-        vec3 hazeCol = mix(vec3(0.46, 0.62, 0.80), vec3(0.76, 0.82, 0.88), 0.45) * (0.68 * daylight);
-        color = mix(color, color * fex + hazeCol * (vec3(1.0) - fex), hazeAmt);
+    // Exact two-scale-height exponential marine aerial perspective with live Koschmieder visibility (betaM)
+    float betaM = max(ubo.shipMotion.w, 1.5e-6);
+    if (v_viewDist > 35.0) {
+        const vec3 betaR = vec3(5.802e-6, 13.558e-6, 33.100e-6);
+        vec3 viewDir = -V;
+        float cosZenith = max(abs(dot(viewDir, U)), 0.02);
+        float eyeDh = max(dot(V * v_viewDist, U), 0.0);
+        float dR = eyeDh / 8000.0;
+        float pathR = (dR > 1e-3) ? (v_viewDist * (1.0 - exp(-dR)) / dR) : (v_viewDist * (1.0 - 0.5 * dR));
+        float dM = eyeDh / 1200.0;
+        float pathM = (dM > 1e-3) ? (v_viewDist * (1.0 - exp(-dM)) / dM) : (v_viewDist * (1.0 - 0.5 * dM));
+        pathR = min(pathR, 8000.0 / cosZenith);
+        pathM = min(pathM, 1200.0 / cosZenith);
+        vec3 tauR = betaR * pathR;
+        vec3 tauM = vec3(betaM * pathM);
+        vec3 tauT = max(tauR + tauM, vec3(1e-7));
+        vec3 fex = exp(-tauT);
+        float cosTheta = dot(viewDir, L);
+        float phaseR = 0.0596831 * (1.0 + cosTheta * cosTheta);
+        float g = mix(0.76, 0.62, clamp((betaM - 4.0e-6) / 6.0e-4, 0.0, 1.0));
+        float gg = g * g;
+        float hDenom = max(1.0 + gg - 2.0 * g * cosTheta, 1e-4);
+        float phaseM = 0.1193662 * (1.0 - gg) * (1.0 + cosTheta * cosTheta) / ((2.0 + gg) * hDenom * sqrt(hDenom));
+        float multiHere = 0.85 * (1.0 - cosZenith);
+        vec3 hazeLight = ubo.sunColorEnv.rgb + vec3(0.45, 0.52, 0.62) * (skyScale * overcast);
+        vec3 inScatter = (tauR * (phaseR + multiHere) + tauM * phaseM) / tauT * hazeLight * (vec3(1.0) - fex);
+        color = color * fex + inScatter;
     }
 
     outColor = vec4(shoulderTone(max(color, vec3(0.0))), v_color.a);
@@ -481,6 +520,8 @@ layout(std140, set = 0, binding = 0) uniform CarrierUbo {
     vec4 acPosSpan[8];
     vec4 acFwdLen[8];
     vec4 acRightRad[8];
+    vec4 weatherEnv;
+    vec4 sunColorEnv;
 } ubo;
 
 layout(location = 0) in vec3 inPos;
@@ -510,6 +551,8 @@ layout(std140, set = 0, binding = 0) uniform CarrierUbo {
     vec4 acPosSpan[8];
     vec4 acFwdLen[8];
     vec4 acRightRad[8];
+    vec4 weatherEnv;
+    vec4 sunColorEnv;
 } ubo;
 
 layout(location = 0) in vec2 v_xy;
@@ -2781,16 +2824,28 @@ void CarrierVisuals::fillCatapultSteamVertices(const effects::CarrierGeometry& g
                                                vsg::vec3* outVerts,
                                                vsg::vec4* outColors,
                                                std::size_t maxVerts,
-                                               const ResolvedCarrierIdentity* identity) noexcept {
+                                               const ResolvedCarrierIdentity* identity,
+                                               double ambientTempK,
+                                               double relativeHumidity) noexcept {
     std::size_t idx = 0;
     const float zDeck = static_cast<float>(-geom.deckHeightMslM);
     const bool isStobar = identity && identity->isStobar;
+    // Real-world alignment: EMALS (Ford CVN-78/79, Fujian CV-18) uses linear induction motors with ZERO steam
+    // cylinders or steam seals — emit zero catapult steam on EMALS & STOBAR carriers!
     const bool isEmals = identity && identity->isEmals;
     const std::size_t catLim = identity ? std::min(identity->catapultCount, effects::CarrierGeometry::kCatapultCount)
                                         : effects::CarrierGeometry::kCatapultCount;
 
-    if (!isStobar) {
-        const float steamAlphaScale = isEmals ? 0.32f : 1.0f; // EMALS launches emit light deck mist, steam catapults billow
+    if (!isStobar && !isEmals) {
+        // Superheated steam condensation visibility scales with ambient cooling & relative humidity:
+        // cooler, humid marine air produces thick visible plumes; warm dry air evaporates faster.
+        const double tK = std::isfinite(ambientTempK) ? std::clamp(ambientTempK, 230.0, 325.0) : 288.15;
+        const double rh = (std::isfinite(relativeHumidity) && relativeHumidity > 0.0)
+                              ? std::clamp(relativeHumidity, 0.05, 1.0)
+                              : 0.65;
+        const float coolBoost = static_cast<float>(std::clamp(1.25 - 0.014 * (tK - 273.15), 0.45, 1.35));
+        const float rhBoost = static_cast<float>(0.45 + 0.65 * rh);
+        const float steamCondScale = std::clamp(coolBoost * rhBoost, 0.30f, 1.25f);
         for (std::size_t c = 0; c < catLim; ++c) {
             const auto cat = geom.catapultTrack(c);
             const float prog = static_cast<float>(std::clamp(overlay.catapultShuttleProgress[c], 0.0, 1.0));
@@ -2815,7 +2870,7 @@ void CarrierVisuals::fillCatapultSteamVertices(const effects::CarrierGeometry& g
                 const float d1 = f1 * static_cast<float>(cat.strokeM);
                 const float flutter = 0.25f * std::sin(static_cast<float>(simTimeS * 7.0) + static_cast<float>(s) * 1.3f);
                 const float width = 1.35f + 2.0f * (1.0f - f0) + 0.22f * flutter;
-                const float alpha = std::clamp(0.48f * (0.35f + 0.65f * f1) * steamAlphaScale, 0.0f, 0.58f);
+                const float alpha = std::clamp(0.46f * (0.35f + 0.65f * f1) * steamCondScale, 0.0f, 0.62f);
                 const vsg::vec3 p0 = start + fwd * d0 + vsg::vec3(0.0f, 0.0f, -0.35f - 0.9f * (1.0f - f0));
                 const vsg::vec3 p1 = start + fwd * d1 + vsg::vec3(0.0f, 0.0f, -0.35f - 0.9f * (1.0f - f1));
                 writeRibbonSegment(outVerts, outColors, idx, maxVerts, p0, p1, width,
@@ -2892,6 +2947,17 @@ void CarrierVisuals::fillIflolsVertices(const effects::CarrierGeometry& geom,
         outColors[idx] = vsg::vec4(0.0f, 0.0f, 0.0f, 0.0f);
         ++idx;
     }
+}
+
+void CarrierVisuals::setWeather(double overcast, double visibilityM, double precipitation,
+                                double temperatureK, double humidity) noexcept {
+    weatherOvercast_ = std::isfinite(overcast) ? std::clamp(overcast, 0.0, 1.0) : 0.0;
+    weatherVisibilityM_ = (std::isfinite(visibilityM) && visibilityM > 50.0)
+                              ? std::clamp(visibilityM, 150.0, 200000.0)
+                              : 50000.0;
+    weatherPrecipitation_ = std::isfinite(precipitation) ? std::clamp(precipitation, 0.0, 1.0) : 0.0;
+    weatherTempK_ = (std::isfinite(temperatureK) && temperatureK > 150.0) ? temperatureK : 288.15;
+    weatherHumidity_ = (std::isfinite(humidity) && humidity > 0.0) ? std::clamp(humidity, 0.0, 1.0) : 0.65;
 }
 
 void CarrierVisuals::setAircraftShadowCasters(const std::vector<AircraftShadowCaster>& casters) {
@@ -3201,10 +3267,19 @@ void CarrierVisuals::update(const std::vector<effects::CarrierState>& carriers,
                       [](const NearAc& a, const NearAc& b) { return a.dist2 < b.dist2; });
             const std::size_t acCount = std::min(nearList.size(), kMaxAircraftShadowCasters);
 
+            const float betaM = static_cast<float>(koschmiederBetaM(weatherVisibilityM_));
+            const vsg::dvec3 worldUp = vsg::length2(posEcef) > 1.0 ? vsg::normalize(posEcef) : vsg::dvec3(0.0, 0.0, 1.0);
+            const vsg::dvec3 worldSun = (hasSunDir_ && vsg::length2(sunDirEcef_) > 1e-6)
+                                            ? vsg::normalize(sunDirEcef_)
+                                            : worldUp;
+            const Daylight dl = daylightAt(worldSun, posEcef, weatherOvercast_, 0.0, weatherVisibilityM_);
+            const vsg::vec3 sunCol = dl.sunColour * dl.sun;
+            const float skyFillScale = dl.sky + dl.ambient * 0.45f;
+
             slot.pbrUbo->set(0, vsg::vec4(sunLocal.x, sunLocal.y, sunLocal.z, clampedDaylight));
             slot.pbrUbo->set(1, vsg::vec4(upLocal.x, upLocal.y, upLocal.z, static_cast<float>(simTimeS)));
             slot.pbrUbo->set(2, vsg::vec4(speedMs, static_cast<float>(c.seaState),
-                                          static_cast<float>(id.deckHeightMslM), 0.72f));
+                                          static_cast<float>(id.deckHeightMslM), betaM));
             slot.pbrUbo->set(3, vsg::vec4(static_cast<float>(classGeom.rampStartXM),
                                           static_cast<float>(classGeom.rampStartYM),
                                           std::cos(aRad), std::sin(aRad)));
@@ -3239,7 +3314,11 @@ void CarrierVisuals::update(const std::vector<effects::CarrierState>& carriers,
                     slot.pbrUbo->set(33u + k, vsg::vec4(0.0f, 1.0f, 0.0f, 0.0f));
                 }
             }
-            slot.pbrUbo->dirty();
+            slot.pbrUbo->set(41u, vsg::vec4(static_cast<float>(weatherOvercast_),
+                                            static_cast<float>(weatherPrecipitation_),
+                                            skyFillScale, 0.0f));
+            slot.pbrUbo->set(42u, vsg::vec4(sunCol.x, sunCol.y, sunCol.z,
+                                            0.2126f * sunCol.x + 0.7152f * sunCol.y + 0.0722f * sunCol.z));
         }
 
         const effects::CarrierVisualOverlayState* ov = &defaultOverlay;
@@ -3311,7 +3390,7 @@ void CarrierVisuals::update(const std::vector<effects::CarrierState>& carriers,
         }
 
         if (slot.pbrUbo) {
-            // Keep analytical deck shadow boxes 4 & 5 strictly synchronized with live JBD raise state!
+            // Keep analytical deck shadow boxes 4 & 5 strictly synchronized with live JBD raise state (single dirty() per frame).
             for (std::size_t jIdx = 0; jIdx < 2u; ++jIdx) {
                 const std::size_t bIdx = 4u + jIdx;
                 const auto& sb = lay.shadowBoxes[bIdx];
@@ -3322,23 +3401,64 @@ void CarrierVisuals::update(const std::vector<effects::CarrierState>& carriers,
             }
             slot.pbrUbo->dirty();
         }
-        if (slot.jbdVerts && slot.jbdNorms && slot.jbdMats && slot.jbdCols) {
+        bool jbdChanged = false;
+        for (std::size_t ji = 0; ji < 4u; ++ji) {
+            if (std::abs(slot.jbdRaise01[ji] - slot.lastJbdUploaded[ji]) > 1e-4f) {
+                jbdChanged = true;
+                break;
+            }
+        }
+        if (jbdChanged && slot.jbdVerts && slot.jbdNorms && slot.jbdMats && slot.jbdCols) {
             fillDynamicJbdMesh(id, classGeom, slot.jbdRaise01, *slot.jbdVerts, *slot.jbdNorms, *slot.jbdMats, *slot.jbdCols);
+            slot.lastJbdUploaded = slot.jbdRaise01;
         }
 
-        fillDynamicWireVertices(classGeom, *ov, slot.wireVerts->data(), slot.wireColors->data(),
-                                kWireVertexCount, id.wireCount);
-        slot.wireVerts->dirty();
-        slot.wireColors->dirty();
+        bool anyWireActive = false;
+        for (std::size_t w = 0; w < effects::CarrierGeometry::kWireCount; ++w) {
+            if (ov->wireEngaged[w]) { anyWireActive = true; break; }
+        }
+        if (anyWireActive || slot.wiresWereActive) {
+            fillDynamicWireVertices(classGeom, *ov, slot.wireVerts->data(), slot.wireColors->data(),
+                                    kWireVertexCount, id.wireCount);
+            slot.wireVerts->dirty();
+            slot.wireColors->dirty();
+            slot.wiresWereActive = anyWireActive;
+        }
 
-        fillCatapultSteamVertices(classGeom, *ov, simTimeS, slot.steamVerts->data(), slot.steamColors->data(),
-                                  kSteamVertexCount, &id);
-        slot.steamVerts->dirty();
-        slot.steamColors->dirty();
+        bool anySteamActive = false;
+        if (!id.isStobar && !id.isEmals) {
+            for (std::size_t ci = 0; ci < effects::CarrierGeometry::kCatapultCount; ++ci) {
+                if (ov->catapultFiring[ci] && ov->catapultShuttleProgress[ci] > 0.01) {
+                    anySteamActive = true;
+                    break;
+                }
+            }
+        }
+        if (anySteamActive || slot.steamWasActive) {
+            fillCatapultSteamVertices(classGeom, *ov, simTimeS, slot.steamVerts->data(), slot.steamColors->data(),
+                                      kSteamVertexCount, &id, weatherTempK_, weatherHumidity_);
+            slot.steamVerts->dirty();
+            slot.steamColors->dirty();
+            slot.steamWasActive = anySteamActive;
+        }
 
-        fillIflolsVertices(classGeom, *ov, simTimeS, clampedDaylight, slot.iflolsVerts->data(), slot.iflolsColors->data(), kIflolsVertexCount);
-        slot.iflolsVerts->dirty();
-        slot.iflolsColors->dirty();
+        const float ballNow = static_cast<float>(std::clamp(ov->meatballNorm, -1.0, 1.0));
+        const bool flashNow = ov->waveOffLights && (std::fmod(simTimeS, 0.4) < 0.22);
+        const bool iflolsDirty = std::abs(ballNow - slot.lastIflolsBall) > 1e-3f ||
+                                 std::abs(clampedDaylight - slot.lastIflolsDaylight) > 0.01f ||
+                                 ov->waveOffLights != slot.lastIflolsWaveOff ||
+                                 ov->cutLights != slot.lastIflolsCut ||
+                                 flashNow != slot.lastIflolsFlash;
+        if (iflolsDirty) {
+            fillIflolsVertices(classGeom, *ov, simTimeS, clampedDaylight, slot.iflolsVerts->data(), slot.iflolsColors->data(), kIflolsVertexCount);
+            slot.iflolsVerts->dirty();
+            slot.iflolsColors->dirty();
+            slot.lastIflolsBall = ballNow;
+            slot.lastIflolsDaylight = clampedDaylight;
+            slot.lastIflolsWaveOff = ov->waveOffLights;
+            slot.lastIflolsCut = ov->cutLights;
+            slot.lastIflolsFlash = flashNow;
+        }
     }
 }
 

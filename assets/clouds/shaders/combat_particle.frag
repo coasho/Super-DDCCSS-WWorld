@@ -18,7 +18,7 @@ layout(std140, set = 0, binding = 2) uniform RenderFrame {
     vec4 originToEye;
     vec4 projDepth;     // P22, P32, 1/W, 1/H
     vec4 flowLaid;      // x0, y0, x1, y1
-    vec4 flowMeta;      // x = half-res scale
+    vec4 flowMeta;      // x = half-res scale, yzw = normalized solar+sky daylight chromaticity tint
 } frame;
 
 layout(set = 0, binding = 3) uniform sampler2D sceneDepthTex;
@@ -93,6 +93,8 @@ void main() {
     float seed = v_params.z;
     float extra = v_params.w;
     float daylight = clamp(frame.sunDirLight.w, 0.08, 1.0);
+    vec3 lightTint = (dot(frame.flowMeta.yzw, vec3(1.0)) > 0.1) ? frame.flowMeta.yzw : vec3(1.0);
+    vec3 dayLight = lightTint * daylight;
 
     float r2 = dot(v_uv, v_uv);
     if (r2 >= 1.0) discard;
@@ -129,7 +131,7 @@ void main() {
         float fade = smoothstep(0.0, 0.08, ageNorm) * (1.0 - smoothstep(0.45, 1.0, ageNorm)) * softFade * v_color.a;
         float g = shape * (0.18 + 0.82 * twinkle) * fade;
         if (g < 1e-3) discard;
-        vec3 glintCol = mix(vec3(0.70, 0.78, 0.88), vec3(0.98, 0.99, 1.0), twinkle) * (0.45 + 1.35 * daylight);
+        vec3 glintCol = mix(vec3(0.70, 0.78, 0.88), vec3(0.98, 0.99, 1.0), twinkle) * (vec3(0.45) + 1.35 * dayLight);
         outColor = vec4(glintCol * g * 1.45, 0.0);
         return;
     }
@@ -152,7 +154,7 @@ void main() {
         float alpha = clamp(puff * 0.82 * fadeIn * fadeOut * softFade, 0.0, 0.86);
         if (alpha < 1e-3) discard;
         // Cool grey-silver shadow side + bright warm sunlit top + brief golden flare bounce near birth
-        vec3 shaded = mix(vec3(0.48, 0.51, 0.56), vec3(0.96, 0.95, 0.92), clamp(v_lighting.x * 0.85 + 0.15 * n, 0.0, 1.0)) * daylight;
+        vec3 shaded = mix(vec3(0.48, 0.51, 0.56), vec3(0.96, 0.95, 0.92), clamp(v_lighting.x * 0.85 + 0.15 * n, 0.0, 1.0)) * dayLight;
         float warmBounce = (1.0 - smoothstep(0.0, 0.20, ageNorm)) * 0.42;
         vec3 smokeCol = mix(shaded, vec3(1.0, 0.82, 0.42), warmBounce);
         outColor = vec4(smokeCol * alpha, alpha);
@@ -165,7 +167,7 @@ void main() {
         float chaffDistFade = 1.0 - smoothstep(3200.0, 9000.0, v_lighting.z);
         float alpha = clamp(puff * 0.18 * fadeIn * (1.0 - smoothstep(0.38, 1.0, ageNorm)) * softFade * chaffDistFade, 0.0, 0.20);
         if (alpha < 1e-3) discard;
-        vec3 col = mix(vec3(0.52, 0.57, 0.64), v_color.rgb, v_lighting.x) * daylight + vec3(0.42, 0.48, 0.55) * fineGlint * daylight;
+        vec3 col = mix(vec3(0.52, 0.57, 0.64), v_color.rgb, v_lighting.x) * dayLight + vec3(0.42, 0.48, 0.55) * fineGlint * dayLight;
         outColor = vec4(col * alpha, alpha);
         return;
     }
@@ -174,7 +176,7 @@ void main() {
     if (kind < 3.5) {
         float flash = (1.0 - smoothstep(0.0, 0.24, ageNorm)) * clamp(extra, 0.0, 2.0);
         float alpha = clamp(puff * 0.52 * fadeIn * (1.0 - smoothstep(0.22, 1.0, ageNorm)) * softFade, 0.0, 0.68);
-        vec3 gasCol = v_color.rgb * daylight * sunShade;
+        vec3 gasCol = v_color.rgb * dayLight * sunShade;
         vec3 flashCol = vec3(1.0, 0.68, 0.24) * flash * puff * 1.9 * softFade;
         outColor = vec4(gasCol * alpha + flashCol, alpha);
         return;
@@ -184,7 +186,7 @@ void main() {
     if (kind < 4.5) {
         float alpha = clamp(puff * 0.68 * fadeIn * fadeOut * softFade, 0.0, 0.78);
         if (alpha < 1e-3) discard;
-        vec3 col = v_color.rgb * daylight * (0.58 + 0.42 * v_lighting.x + 0.14 * n);
+        vec3 col = v_color.rgb * dayLight * (0.58 + 0.42 * v_lighting.x + 0.14 * n);
         outColor = vec4(col * alpha, alpha);
         return;
     }
@@ -196,7 +198,7 @@ void main() {
         float softOut = 1.0 - smoothstep(0.30, 1.0, ageNorm);
         float alpha = clamp(wisp * 0.17 * softIn * softOut * softFade, 0.0, 0.18);
         if (alpha < 1e-3) discard;
-        vec3 dustCol = v_color.rgb * daylight * (0.62 + 0.38 * v_lighting.x);
+        vec3 dustCol = v_color.rgb * dayLight * (0.62 + 0.38 * v_lighting.x);
         outColor = vec4(dustCol * alpha, alpha);
         return;
     }
@@ -210,7 +212,7 @@ void main() {
         if (alpha < 1e-3) discard;
         vec3 shadowCol = vec3(0.62, 0.67, 0.74);
         vec3 litCol = vec3(0.92, 0.94, 0.97);
-        vec3 smokeCol = mix(shadowCol, litCol, clamp(v_lighting.x * 0.78 + 0.22 * n, 0.0, 1.0)) * daylight;
+        vec3 smokeCol = mix(shadowCol, litCol, clamp(v_lighting.x * 0.78 + 0.22 * n, 0.0, 1.0)) * dayLight;
         outColor = vec4(smokeCol * alpha, alpha);
         return;
     }
@@ -221,7 +223,7 @@ void main() {
         float outFade = 1.0 - smoothstep(0.25, 1.0, ageNorm);
         float alpha = clamp(spray * 0.24 * inFade * outFade * softFade, 0.0, 0.28);
         if (alpha < 1e-3) discard;
-        vec3 sprayCol = mix(vec3(0.72, 0.79, 0.86), v_color.rgb, clamp(v_lighting.x * 0.85 + 0.15 * n, 0.0, 1.0)) * daylight;
+        vec3 sprayCol = mix(vec3(0.72, 0.79, 0.86), v_color.rgb, clamp(v_lighting.x * 0.85 + 0.15 * n, 0.0, 1.0)) * dayLight;
         outColor = vec4(sprayCol * alpha, alpha);
         return;
     }
@@ -232,12 +234,12 @@ void main() {
         float outFade = 1.0 - smoothstep(0.30, 1.0, ageNorm);
         float alpha = clamp(dust * 0.34 * inFade * outFade * softFade, 0.0, 0.38);
         if (alpha < 1e-3) discard;
-        vec3 dustCol = v_color.rgb * daylight * (0.58 + 0.42 * v_lighting.x + 0.10 * n);
+        vec3 dustCol = v_color.rgb * dayLight * (0.58 + 0.42 * v_lighting.x + 0.10 * n);
         outColor = vec4(dustCol * alpha, alpha);
         return;
     }
     float alpha = clamp(puff * 0.34 * fadeIn * (1.0 - smoothstep(0.18, 1.0, ageNorm)) * softFade, 0.0, 0.42);
     if (alpha < 1e-3) discard;
-    vec3 mistCol = v_color.rgb * daylight * sunShade;
+    vec3 mistCol = v_color.rgb * dayLight * sunShade;
     outColor = vec4(mistCol * alpha, alpha);
 }

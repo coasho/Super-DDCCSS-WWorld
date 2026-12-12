@@ -43,7 +43,7 @@ layout(std140, set = 0, binding = 3) uniform SimParams {
     vec4 timeMeta;         // x = dt, y = simTime, z = spawnCount, w = maxParticles
     vec4 originToEye;      // xyz = originEcef - eyeEcef, w = daylight
     vec4 upLocal;          // xyz = zenith unit vector, w = gravity
-    vec4 windEcef;         // xyz = wind m/s, w = 0
+    vec4 windEcef;         // xyz = wind m/s, w = barometric air density ratio sigma (rho / rho_0)
     vec4 frustumPlanes[6]; // eye-relative inward-pointing clip planes
     vec4 projDepth;        // P22, P32, 1/W, 1/H
     vec4 sunDir;           // xyz = sun dir ECEF
@@ -72,7 +72,8 @@ void main() {
     }
 
     float kind = p.params.x;
-    float drag = max(p.params.y, 0.0);
+    float airSigma = (sim.windEcef.w > 1e-4) ? clamp(sim.windEcef.w, 0.04, 1.35) : 1.0;
+    float drag = max(p.params.y, 0.0) * airSigma;
     float seed = p.params.z;
     vec3 up = sim.upLocal.xyz;
     float g = sim.upLocal.w;

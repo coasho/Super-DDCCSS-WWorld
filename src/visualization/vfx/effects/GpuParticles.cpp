@@ -2,6 +2,7 @@
 
 #include "foundation/core/Log.h"
 #include "visualization/scene/Clouds.h"
+#include "visualization/scene/Sky.h"
 
 #include <algorithm>
 #include <array>
@@ -437,6 +438,46 @@ void GpuParticles::queueParticle(const vsg::dvec3& posEcef, const vsg::dvec3& ve
     pendingSpawns_.push_back(p);
 }
 
+void GpuParticles::setEnvironment(double windSpeedMs, double windFromDeg, double humidity,
+                                  double overcast, double visibilityM) noexcept {
+    windSpeedMs_ = std::isfinite(windSpeedMs) ? std::clamp(windSpeedMs, 0.0, 120.0) : 0.0;
+    windFromDeg_ = std::isfinite(windFromDeg) ? windFromDeg : 0.0;
+    humidity_ = std::isfinite(humidity) ? std::clamp(humidity, 0.0, 1.0) : 0.0;
+    overcast_ = std::isfinite(overcast) ? std::clamp(overcast, 0.0, 1.0) : 0.0;
+    visibilityM_ = (std::isfinite(visibilityM) && visibilityM > 50.0) ? visibilityM : 50000.0;
+}
+
+double GpuParticles::wilsonCondensationFactor(double altitudeM, double relativeHumidity) noexcept {
+    if (!std::isfinite(altitudeM) || !std::isfinite(relativeHumidity)) return 0.0;
+    const double h = std::max(altitudeM, 0.0);
+    const double rh = std::clamp(relativeHumidity, 0.0, 1.0);
+    if (rh <= 1e-4 || h >= 13500.0) return 0.0;
+    // ISA temperature profile up to tropopause (11 km)
+    const double T = std::max(216.65, 288.15 - 0.0065 * std::min(h, 11000.0));
+    // Bolton (1980) saturation vapor pressure (Pa)
+    const auto satVaporPa = [](double tempK) noexcept {
+        const double tc = tempK - 273.15;
+        return 611.2 * std::exp((17.67 * tc) / std::max(tc + 243.5, 1.0));
+    };
+    // Negative-phase adiabatic rarefaction behind supersonic blast wave:
+    // p_min / p_0 ~ 0.74 => T_min = T * (p_min/p_0)^((gamma-1)/gamma) with gamma = 1.4
+    constexpr double kRarefactionPRatio = 0.74;
+    const double tMin = T * std::pow(kRarefactionPRatio, 0.2857142857);
+    const double eAmbient = rh * satVaporPa(T);
+    // Dry partial pressure scales proportionally with total pressure prior to saturation
+    const double eExpanded = eAmbient * kRarefactionPRatio;
+    const double eSatMin = satVaporPa(tMin);
+    if (eExpanded <= eSatMin) return 0.0;
+    // Condensed liquid water density rho_w = delta_e / (R_v * T_min) in g/m^3
+    constexpr double kRv = 461.5;
+    const double rhoW_g_m3 = ((eExpanded - eSatMin) / (kRv * tMin)) * 1000.0;
+    const double onset = std::clamp((rhoW_g_m3 - 0.05) / 0.30, 0.0, 1.0);
+    const double smoothOnset = onset * onset * (3.0 - 2.0 * onset);
+    const double tropopauseFade = 1.0 - std::clamp((h - 9500.0) / 3000.0, 0.0, 1.0);
+    const double optical = 1.0 - std::exp(-rhoW_g_m3 / 1.8);
+    return std::clamp(smoothOnset * optical * tropopauseFade, 0.0, 1.0);
+}
+
 void GpuParticles::addDetonationShockwave(const vsg::dvec3& posEcef, const vsg::dvec3& velEcef, double tntKg, double simTime) {
     if (!built_ || !visible_ || !(tntKg > 0.0) || !std::isfinite(simTime)) return;
     // Deduplicate against simultaneous DetonationShockwave event from .vfx sidecar.
@@ -444,21 +485,30 @@ void GpuParticles::addDetonationShockwave(const vsg::dvec3& posEcef, const vsg::
         if (std::abs(existing.startTime - simTime) < 0.08 && vsg::length2(existing.posEcef - posEcef) < 2500.0) return;
     }
     const double cbrtW = std::cbrt(tntKg);
-    ActiveShockwave sw;
-    sw.posEcef = posEcef;
-    sw.velEcef = velEcef * 0.25;
-    sw.startTime = simTime;
-    sw.duration = std::clamp(0.24 + 0.036 * cbrtW, 0.24, 0.48);
-    sw.maxRadiusM = static_cast<float>(std::clamp(15.0 * cbrtW, 13.0, 88.0));
-    sw.intensity = static_cast<float>(std::clamp(0.60 + 0.10 * cbrtW, 0.60, 1.05));
-    sw.seed = nextRand();
-    shockwaves_.push_back(sw);
+    const double altM = std::max(vsg::length(posEcef) - 6371000.0, 0.0);
+    // Use explicit EnvironmentState::humidity when provided; otherwise climatological moisture profile.
+    const double effRh = (humidity_ > 1e-4) ? humidity_ : (0.65 * std::exp(-altM / 6500.0));
+    const double wilson = wilsonCondensationFactor(altM, effRh);
+    const double duration = std::clamp(0.24 + 0.036 * cbrtW, 0.24, 0.48);
+    const float maxRadiusM = static_cast<float>(std::clamp(15.0 * cbrtW, 13.0, 88.0));
+
+    if (wilson > 0.02) {
+        ActiveShockwave sw;
+        sw.posEcef = posEcef;
+        sw.velEcef = velEcef * 0.25;
+        sw.startTime = simTime;
+        sw.duration = duration;
+        sw.maxRadiusM = maxRadiusM;
+        sw.intensity = static_cast<float>(std::clamp(0.60 + 0.10 * cbrtW, 0.60, 1.05) * wilson);
+        sw.seed = nextRand();
+        shockwaves_.push_back(sw);
+    }
 
     if (!hasOrigin_) {
         originEcef_ = posEcef;
         hasOrigin_ = true;
     }
-    // High-speed supersonic spark burst + shock condensation mist ring!
+    // High-speed supersonic casing spark burst (physical at all altitudes & humidities)
     const int nSparks = std::clamp(static_cast<int>(18.0 + 4.0 * cbrtW), 18, 42);
     for (int i = 0; i < nSparks; ++i) {
         const vsg::dvec3 dir = randomUnitVec();
@@ -467,12 +517,13 @@ void GpuParticles::addDetonationShockwave(const vsg::dvec3& posEcef, const vsg::
                       0.38f + 0.65f * nextRand(), vsg::vec3(1.0f, 0.72f, 0.22f),
                       0.042f + 0.032f * nextRand(), 1.0f, 1.9f + 0.9f * nextRand(), 3.6f);
     }
-    const int nMist = 14;
+    // Wilson blast condensation mist ring (gated strictly by atmospheric dewpoint rarefaction physics)
+    const int nMist = static_cast<int>(std::lround(14.0 * wilson));
     for (int i = 0; i < nMist; ++i) {
         const vsg::dvec3 dir = randomUnitVec();
         const double spd = 25.0 + 55.0 * static_cast<double>(nextRand());
-        queueParticle(posEcef + dir * (0.25 * sw.maxRadiusM), velEcef * 0.2 + dir * spd,
-                      static_cast<float>(sw.duration * (0.75 + 0.45 * nextRand())),
+        queueParticle(posEcef + dir * (0.25 * maxRadiusM), velEcef * 0.2 + dir * spd,
+                      static_cast<float>(duration * (0.75 + 0.45 * nextRand())),
                       vsg::vec3(0.90f, 0.93f, 0.96f), 1.6f + 1.8f * nextRand(), 5.0f, 2.4f, 0.0f);
     }
     particleIdleUntil_ = std::max(particleIdleUntil_, simTime + 1.6);
@@ -622,8 +673,9 @@ void GpuParticles::update(const ipc::CombatVfxFrameV1* vfxFrame, const ipc::Debr
         if (resetFlag_) resetFlag_->store(true, std::memory_order_release);
     }
 
-    std::vector<RibbonCpu> ribbons;
-    ribbons.reserve(256);
+    ribbonsScratch_.clear();
+    if (ribbonsScratch_.capacity() < 256u) ribbonsScratch_.reserve(256u);
+    auto& ribbons = ribbonsScratch_;
 
     const vsg::dvec3 upLocal = vsg::length(eyeEcef) > 1.0 ? vsg::normalize(eyeEcef) : vsg::dvec3(0.0, 0.0, 1.0);
     const vsg::dvec3 sunN = vsg::length(sunDirEcef) > 1e-6 ? vsg::normalize(sunDirEcef) : vsg::dvec3(0.0, 0.0, 1.0);
@@ -919,8 +971,8 @@ void GpuParticles::update(const ipc::CombatVfxFrameV1* vfxFrame, const ipc::Debr
         }
 
         // --- 3. Live Countermeasures: IR Flares (HDR Core + Corkscrew Smoke) & Chaff Clouds ---
-        std::unordered_set<std::uint32_t> aliveDecoyIds;
-        aliveDecoyIds.reserve(vfxFrame->decoys.size() * 2u + 1u);
+        aliveDecoyIdsScratch_.clear();
+        auto& aliveDecoyIds = aliveDecoyIdsScratch_;
         for (const auto& d : vfxFrame->decoys) {
             aliveDecoyIds.insert(d.id);
             const vsg::dvec3 pos(d.positionEcef[0], d.positionEcef[1], d.positionEcef[2]);
@@ -1019,7 +1071,8 @@ void GpuParticles::update(const ipc::CombatVfxFrameV1* vfxFrame, const ipc::Debr
 
     // --- 4. Burning DebrisField Chunks -> Dense GPU Incandescent Ember & Slag Showers ---
     if (debrisFrame) {
-        std::unordered_set<std::uint32_t> aliveDebrisIds;
+        aliveDebrisIdsScratch_.clear();
+        auto& aliveDebrisIds = aliveDebrisIdsScratch_;
         for (const auto& b : debrisFrame->bodies) {
             if ((b.flags & ipc::kDebrisFlagBurning) == 0u || b.temperatureK < 650.0f) continue;
             const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
@@ -1124,6 +1177,15 @@ void GpuParticles::update(const ipc::CombatVfxFrameV1* vfxFrame, const ipc::Debr
     const bool flowActive = (flowRef != nullptr && flowRef->active);
     const float timeWrap = static_cast<float>(std::fmod(std::max(clock, 0.0), 600.0));
 
+    // Synchronized solar+sky chromaticity tint (unit photopic luminance) for non-emissive particles & shock mist.
+    const Daylight dl = daylightAt(sunN, eyeEcef, overcast_, -1.0, visibilityM_);
+    const float sunW = dl.sun;
+    const float skyW = dl.sky + 0.5f * dl.ambient;
+    const float totW = std::max(sunW + skyW, 1e-4f);
+    vsg::vec3 lightTint = (dl.sunColour * sunW + dl.skyColour * dl.sky + dl.ambientColour * (0.5f * dl.ambient)) / totW;
+    const float tintLum = std::max(0.2126f * lightTint.r + 0.7152f * lightTint.g + 0.0722f * lightTint.b, 1e-3f);
+    lightTint /= tintLum;
+
     // Render frame UBO (shared by indirect particles + direct ribbons).
     renderUbo_->set(0, vsg::vec4(static_cast<float>(sunN.x), static_cast<float>(sunN.y), static_cast<float>(sunN.z),
                                  std::clamp(daylight, 0.0f, 1.0f)));
@@ -1133,18 +1195,29 @@ void GpuParticles::update(const ipc::CombatVfxFrameV1* vfxFrame, const ipc::Debr
     renderUbo_->set(4, vsg::vec4(static_cast<float>(originToEye.x), static_cast<float>(originToEye.y), static_cast<float>(originToEye.z), 0.0f));
     renderUbo_->set(5, vsg::vec4(p22, p32, invW, invH));
     renderUbo_->set(6, flowActive ? flowRef->laid : vsg::vec4(0.0f, 0.0f, -1.0f, -1.0f));
-    renderUbo_->set(7, vsg::vec4(flowActive ? std::max(flowRef->scale, 1.0f) : 2.0f, 0.0f, 0.0f, 0.0f));
+    renderUbo_->set(7, vsg::vec4(flowActive ? std::max(flowRef->scale, 1.0f) : 2.0f,
+                                 lightTint.r, lightTint.g, lightTint.b));
     renderUbo_->dirty();
 
     // Compute simulation UBO & spawn staging buffer.
     if (particlesLive) {
         const auto frustum = extractEyeRelativeFrustum(projection, viewMatrix, eyeEcef);
+        // Live local ENU wind vector in ECEF (meteorological windFromDeg -> blowing TOWARD windFromDeg + 180)
+        vsg::dvec3 east = vsg::cross(vsg::dvec3(0.0, 0.0, 1.0), upLocal);
+        east = (vsg::length2(east) > 1e-8) ? vsg::normalize(east) : vsg::dvec3(1.0, 0.0, 0.0);
+        const vsg::dvec3 north = vsg::cross(upLocal, east);
+        const double windToRad = (windFromDeg_ + 180.0) * (3.14159265358979323846 / 180.0);
+        const vsg::dvec3 windEcef = (east * std::sin(windToRad) + north * std::cos(windToRad)) * windSpeedMs_;
+        const double eyeAltM = std::max(vsg::length(eyeEcef) - 6371000.0, 0.0);
+        const float airSigma = static_cast<float>(std::clamp(std::exp(-eyeAltM / 8400.0), 0.04, 1.25));
+
         simUbo_->set(0, vsg::vec4(static_cast<float>(dt), timeWrap, static_cast<float>(lastSpawnCount_),
                                   static_cast<float>(kMaxParticles)));
         simUbo_->set(1, vsg::vec4(static_cast<float>(originToEye.x), static_cast<float>(originToEye.y),
                                   static_cast<float>(originToEye.z), std::clamp(daylight, 0.0f, 1.0f)));
         simUbo_->set(2, vsg::vec4(static_cast<float>(upLocal.x), static_cast<float>(upLocal.y), static_cast<float>(upLocal.z), 9.80665f));
-        simUbo_->set(3, vsg::vec4(0.0f, 0.0f, 0.0f, 0.0f));
+        simUbo_->set(3, vsg::vec4(static_cast<float>(windEcef.x), static_cast<float>(windEcef.y),
+                                  static_cast<float>(windEcef.z), airSigma));
         for (std::uint32_t i = 0; i < 6; ++i) simUbo_->set(4u + i, frustum[i]);
         simUbo_->set(10, vsg::vec4(p22, p32, invW, invH));
         simUbo_->set(11, vsg::vec4(static_cast<float>(sunN.x), static_cast<float>(sunN.y), static_cast<float>(sunN.z), 0.0f));

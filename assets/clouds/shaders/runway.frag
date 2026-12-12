@@ -8,7 +8,8 @@ layout(std140, set = 0, binding = 0) uniform Frame {
     vec4 sunDirLight;   // xyz = sun dir ECEF, w = daylight (0..1)
     vec4 eyePosRel;     // xyz = camera eye minus anchor ECEF (m), w = simTime
     vec4 eyeUpFade;     // xyz = local up ECEF at anchor, w = global fade (0..1)
-    vec4 sunColorVis;   // rgb = direct sun color, a = overcast (0..1)
+    vec4 sunColorVis;   // rgb = direct sun color, a = skyAmbScale
+    vec4 weatherAtm;    // x = betaM (m^-1), y = precipitation (0..1), z = eyeAltM, w = groundAltM
 } frame;
 
 // VSG ViewDependentState (set = 1): receives real-time cascaded aircraft shadows identically to Earth tiles.
@@ -20,10 +21,11 @@ layout(set = 1, binding = 4) uniform sampler shadowMapShadowSampler;
 
 layout(location = 0) in vec3 v_posRelEye;
 layout(location = 1) in vec3 v_normalEcef;
-layout(location = 2) in vec4 v_geom; // x = alongM, y = acrossM, z = lengthM, w = halfWidthM
+layout(location = 2) in vec4 v_geom; // x = alongM (or PAPI uv.x), y = acrossM (or PAPI uv.y), z = lengthM (or PAPI angleDeg), w = halfWidthM (or approachSign)
 layout(location = 3) in vec4 v_spec; // x = surfaceKind, y = leDispM, z = heDispM, w = shoulderW
-layout(location = 4) in vec4 v_mark; // x = packedLeIdent, y = packedHeIdent, z = flags, w = vergeAlpha
+layout(location = 4) in vec4 v_mark; // x = packedLeIdent, y = packedHeIdent, z = flags (1=lighted, 2=paved, 4=PAPI), w = vergeAlpha
 layout(location = 5) in vec3 v_eyePos;
+layout(location = 6) in vec3 v_rwyFwdEcef;
 
 layout(location = 0) out vec4 outColor;
 
@@ -49,14 +51,19 @@ float evalSunShadow(vec3 eyePos) {
         tc.xyz /= max(tc.w, 1e-6);
         if (tc.x >= 0.002 && tc.x <= 0.998 && tc.y >= 0.002 && tc.y <= 0.998 &&
             tc.z >= 0.0 && tc.z <= 1.0) {
-            // Subtle 5-tap PCF across VSG's shadow map for crisp yet anti-aliased aircraft shadows
+            // Smooth 9-tap soft PCF across VSG's 4-cascade shadow map for grounded landing-gear & wing shadows
+            vec2 tSoft = texel * 1.35;
             float cov = 0.0;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st, c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( texel.x,  texel.y), c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-texel.x,  texel.y), c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( texel.x, -texel.y), c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-texel.x, -texel.y), c, tc.z)).r;
-            return clamp(1.0 - 0.2 * cov, 0.0, 1.0);
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st, c, tc.z)).r * 1.4;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( tSoft.x,  0.0), c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-tSoft.x,  0.0), c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( 0.0,  tSoft.y), c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( 0.0, -tSoft.y), c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( tSoft.x,  tSoft.y) * 0.72, c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-tSoft.x,  tSoft.y) * 0.72, c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( tSoft.x, -tSoft.y) * 0.72, c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-tSoft.x, -tSoft.y) * 0.72, c, tc.z)).r;
+            return clamp(1.0 - cov / 9.4, 0.0, 1.0);
         }
         idx += 8;
     }
@@ -292,12 +299,81 @@ void main() {
     int flags = int(v_mark.z + 0.5);
     bool lighted = (flags & 1) != 0;
     bool paved = (flags & 2) != 0;
+    bool isPapi = (flags & 4) != 0;
     float vergeAlpha = clamp(v_mark.w, 0.0, 1.0);
 
     float dist = length(v_posRelEye);
     // Smooth distance fade between 18 km and 24 km
     float distFade = (1.0 - smoothstep(18000.0, 24000.0, dist)) * frame.eyeUpFade.w;
     if (distFade <= 0.002) discard;
+
+    vec3 U = normalize(frame.eyeUpFade.xyz);
+    vec3 Lsun = normalize(frame.sunDirLight.xyz);
+    vec3 rwyFwd = normalize(v_rwyFwdEcef);
+    vec3 viewDir = v_posRelEye / max(dist, 1e-4); // eye -> runway
+    float daylight = clamp(frame.sunDirLight.w, 0.04, 1.0);
+    vec3 sunCol = frame.sunColorVis.rgb;
+    float betaM = max(frame.weatherAtm.x, 1.5e-6);
+    float wet = clamp(frame.weatherAtm.y, 0.0, 1.0);
+
+    // Helper closure for exact two-scale-height exponential aerial perspective matching Scattering/Ocean
+    float hEye = max(frame.weatherAtm.z, 0.0);
+    float hRwy = max(frame.weatherAtm.w, 0.0);
+    float dh = hEye - hRwy;
+    float cosZenith = max(abs(dot(viewDir, U)), 0.02);
+    float dR = dh / 8000.0;
+    float pathR = (abs(dR) > 1e-3) ? (dist * (exp(-hRwy / 8000.0) - exp(-hEye / 8000.0)) / dR)
+                                   : (dist * exp(-hRwy / 8000.0) * (1.0 - 0.5 * dR));
+    float dM = dh / 1200.0;
+    float pathM = (abs(dM) > 1e-3) ? (dist * (exp(-hRwy / 1200.0) - exp(-hEye / 1200.0)) / dM)
+                                   : (dist * exp(-hRwy / 1200.0) * (1.0 - 0.5 * dM));
+    pathR = min(max(pathR, 0.0), 8000.0 / cosZenith);
+    pathM = min(max(pathM, 0.0), 1200.0 / cosZenith);
+    const vec3 betaR = vec3(5.802e-6, 13.558e-6, 33.100e-6);
+    vec3 tauR = betaR * pathR;
+    vec3 tauM = vec3(betaM * pathM);
+    vec3 tauT = max(tauR + tauM, vec3(1e-7));
+    vec3 fex = exp(-tauT);
+    float cosTheta = dot(viewDir, Lsun);
+    float phaseR = 0.0596831 * (1.0 + cosTheta * cosTheta);
+    float g = mix(0.76, 0.62, clamp((betaM - 4.0e-6) / 6.0e-4, 0.0, 1.0));
+    float gg = g * g;
+    float denom = max(1.0 + gg - 2.0 * g * cosTheta, 1e-4);
+    float phaseM = 0.1193662 * (1.0 - gg) * (1.0 + cosTheta * cosTheta) / ((2.0 + gg) * denom * sqrt(denom));
+    float multiHere = 0.85 * (1.0 - cosZenith);
+    vec3 inScatter = (tauR * (phaseR + multiHere) + tauM * phaseM) / tauT * sunCol * (vec3(1.0) - fex);
+
+    // ------------------------------------------------------------------------
+    // Dedicated Optical 4-Unit PAPI Light Housing (ICAO Annex 14 §5.3.5.24)
+    // v_geom.xy = [-1..1] quad UV, v_geom.z = box transition angle (deg), v_geom.w = approachSign (+1 LE, -1 HE)
+    // ------------------------------------------------------------------------
+    if (isPapi) {
+        vec3 approachDir = rwyFwd * v_geom.w;
+        // Vector from PAPI box back toward camera eye
+        vec3 toEye = -v_posRelEye;
+        float alongDist = dot(toEye, -approachDir); // > 0 when camera is ahead of PAPI on approach
+        float upDist = dot(toEye, U);
+        float latDist = length(toEye - (-approachDir) * alongDist - U * upDist);
+        // Dark aviation-yellow/black optical housing shell
+        vec3 housing = vec3(0.08, 0.085, 0.09) * (0.35 + 0.65 * daylight);
+        vec3 color = housing;
+        if (alongDist > 5.0) {
+            float elevDeg = degrees(atan(upDist, alongDist));
+            float azimDeg = degrees(atan(latDist, alongDist));
+            // ICAO horizontal optical beam spread: +/- 15 deg approach sector
+            float beamH = 1.0 - smoothstep(12.0, 18.0, azimDeg);
+            // Sharp +/- 0.05 deg dichromatic red/white filter split at exact unit transition angle
+            float whiteMix = smoothstep(v_geom.z - 0.06, v_geom.z + 0.06, elevDeg);
+            vec3 lampCol = mix(vec3(1.00, 0.09, 0.06), vec3(1.00, 0.96, 0.86), whiteMix);
+            float r2 = dot(v_geom.xy, v_geom.xy);
+            float lens = exp(-r2 * 4.2) * (1.0 - smoothstep(0.65, 1.0, sqrt(r2)));
+            float intensity = mix(3.4, 1.35, smoothstep(0.10, 0.70, daylight)) * beamH;
+            color += lampCol * (lens * intensity);
+        }
+        color = color * fex + inScatter;
+        outColor = vec4(color, distFade);
+        return;
+    }
 
     vec2 fw = max(vec2(fwidth(alongM), fwidth(acrossM)), vec2(0.015));
     float absY = abs(acrossM);
@@ -312,20 +388,36 @@ void main() {
 
     vec3 surfCol;
     float roughness = 0.86;
+    float slabFade = 1.0 - smoothstep(180.0, 2200.0, dist);
+    float grooveFade = 1.0 - smoothstep(12.0, 95.0, dist);
     if (surface == 1) {
-        // Concrete slabs (7.5 m x 7.5 m expansion joints, subtle per-slab tone variation)
-        vec2 slabId = floor(vec2(alongM, acrossM) / 7.5);
-        float slabTone = (hash21(slabId) - 0.5) * 0.075;
-        vec2 slabUv = abs(fract(vec2(alongM, acrossM) / 7.5) - 0.5);
-        float seam = max(smoothstep(0.478 - fw.x * 0.09, 0.494, slabUv.x),
-                         smoothstep(0.478 - fw.y * 0.09, 0.494, slabUv.y));
-        surfCol = vec3(0.37, 0.365, 0.35) + slabTone + (macroN - 0.5) * 0.06 + (grain - 0.5) * 0.045;
-        surfCol = mix(surfCol, vec3(0.11, 0.11, 0.115), seam * 0.65 * microFade);
-        roughness = 0.84;
+        // Airfield PCC concrete slabs: exact 4.5 m x 4.5 m (15 ft x 15 ft) tarred expansion joints
+        vec2 slabId = floor(vec2(alongM, acrossM) / 4.5);
+        float slabTone = (hash21(slabId) - 0.5) * 0.095;
+        float slabWarm = (hash21(slabId + vec2(19.3, 7.1)) - 0.5) * 0.025;
+        vec2 slabF = fract(vec2(alongM, acrossM) / 4.5);
+        vec2 distEdgeM = min(slabF, 1.0 - slabF) * 4.5;
+        float jHalfX = max(0.024, fw.x * 0.72);
+        float jHalfY = max(0.024, fw.y * 0.72);
+        float seam = max(1.0 - smoothstep(jHalfX * 0.35, jHalfX * 1.45, distEdgeM.x),
+                         1.0 - smoothstep(jHalfY * 0.35, jHalfY * 1.45, distEdgeM.y));
+        float lip = max(1.0 - smoothstep(0.03, 0.12, abs(distEdgeM.x - 0.055)),
+                        1.0 - smoothstep(0.03, 0.12, abs(distEdgeM.y - 0.055)));
+        float broom = (valueNoise(vec2(alongM * 9.0, acrossM * 1.4)) - 0.5) * 0.032 * grooveFade;
+        surfCol = vec3(0.39 + slabWarm, 0.382, 0.362 - slabWarm * 0.5) + slabTone + (macroN - 0.5) * 0.065 + (grain - 0.5) * 0.05 + broom;
+        surfCol *= (1.0 + 0.055 * lip * slabFade);
+        surfCol = mix(surfCol, vec3(0.065, 0.065, 0.070), seam * 0.84 * slabFade);
+        roughness = clamp(0.84 + slabTone * 0.45 - 0.14 * seam * slabFade, 0.58, 0.95);
     } else if (surface == 2) {
-        // Aged bitumen tarmac
-        surfCol = vec3(0.125, 0.128, 0.132) + (macroN - 0.5) * 0.045 + (midN - 0.5) * 0.03 + (grain - 0.5) * 0.04;
-        roughness = 0.88;
+        // Aged bitumen tarmac with 4.5 m longitudinal lanes & sealed transverse thermal joints
+        float laneDistM = min(fract(acrossM / 4.5), 1.0 - fract(acrossM / 4.5)) * 4.5;
+        float laneSeam = (1.0 - smoothstep(max(0.020, fw.y * 0.65), max(0.065, fw.y * 1.5), laneDistM)) * slabFade;
+        float transM = min(fract((alongM + midN * 0.4) / 9.0), 1.0 - fract((alongM + midN * 0.4) / 9.0)) * 9.0;
+        float transSeam = (1.0 - smoothstep(max(0.018, fw.x * 0.65), max(0.055, fw.x * 1.4), transM)) * slabFade;
+        float laneTone = (hash21(vec2(floor(acrossM / 4.5), 4.0)) - 0.5) * 0.028;
+        surfCol = vec3(0.122, 0.125, 0.130) + laneTone + (macroN - 0.5) * 0.048 + (midN - 0.5) * 0.032 + (grain - 0.5) * 0.045;
+        surfCol = mix(surfCol, vec3(0.050, 0.050, 0.054), max(laneSeam * 0.58, transSeam * 0.48));
+        roughness = mix(0.88, 0.52, max(laneSeam, transSeam) * 0.65);
     } else if (surface == 3) {
         // Natural mowed grass runway strip
         float mowStripe = 0.5 + 0.5 * sin(acrossM * 0.65);
@@ -338,12 +430,17 @@ void main() {
         surfCol += (grain - 0.5) * 0.05;
         roughness = 0.95;
     } else {
-        // Weathered heavy-duty aviation asphalt (paving lanes + aggregate)
-        float lane = sin(acrossM * 0.52);
-        float paveSeam = smoothstep(0.96, 0.998, abs(lane)) * microFade;
-        surfCol = vec3(0.145, 0.148, 0.155) + (macroN - 0.5) * 0.048 + (midN - 0.5) * 0.032 + (grain - 0.5) * 0.042;
-        surfCol *= (1.0 - 0.12 * paveSeam);
-        roughness = 0.85;
+        // Heavy-duty grooved aviation asphalt: 4.5 m paver lanes, 9 m transverse tar joints, & close-up drainage grooves
+        float laneId = floor(acrossM / 4.5);
+        float laneTone = (hash21(vec2(laneId, 11.7)) - 0.5) * 0.032;
+        float laneDistM = min(fract(acrossM / 4.5), 1.0 - fract(acrossM / 4.5)) * 4.5;
+        float paveSeam = (1.0 - smoothstep(max(0.020, fw.y * 0.65), max(0.060, fw.y * 1.45), laneDistM)) * slabFade;
+        float transDistM = min(fract((alongM + macroN * 0.55) / 9.0), 1.0 - fract((alongM + macroN * 0.55) / 9.0)) * 9.0;
+        float tarCrack = (1.0 - smoothstep(max(0.016, fw.x * 0.60), max(0.048, fw.x * 1.35), transDistM)) * slabFade;
+        float groove = (0.5 + 0.5 * sin(alongM * 38.0)) * 0.045 * grooveFade;
+        surfCol = vec3(0.142, 0.145, 0.152) + laneTone + (macroN - 0.5) * 0.052 + (midN - 0.5) * 0.035 + (grain - 0.5) * 0.048 - groove;
+        surfCol = mix(surfCol, vec3(0.052, 0.053, 0.058), max(paveSeam * 0.55, tarCrack * 0.46));
+        roughness = clamp(0.85 - 0.25 * max(paveSeam, tarCrack) + laneTone * 0.5, 0.52, 0.94);
     }
 
     // Shoulders & feathered outer verge blend
@@ -363,20 +460,25 @@ void main() {
     vec3 albedo = mix(vergeCol, shoulderCol, clamp(inShoulder + inOverrun, 0.0, 1.0));
     albedo = mix(albedo, surfCol, inMainPave);
 
-    // Touchdown rubber skid marks on paved runways (heaviest 150..650 m past each threshold along wheel tracks)
+    // Heavy multi-bogie vulcanized black rubber touchdown zone streaks (unmistakable real-airport scale cue!)
     float rubber = 0.0;
     if (paved && inMainPave > 0.01) {
-        float tdzLe = smoothstep(80.0, 260.0, alongM - leDisp) * (1.0 - smoothstep(420.0, 820.0, alongM - leDisp));
-        float tdzHe = smoothstep(80.0, 260.0, (L - alongM) - heDisp) * (1.0 - smoothstep(420.0, 820.0, (L - alongM) - heDisp));
+        float tdzLe = smoothstep(70.0, 220.0, alongM - leDisp) * (1.0 - smoothstep(440.0, 920.0, alongM - leDisp));
+        float tdzHe = smoothstep(70.0, 220.0, (L - alongM) - heDisp) * (1.0 - smoothstep(440.0, 920.0, (L - alongM) - heDisp));
         float tdz = clamp(tdzLe + tdzHe, 0.0, 1.0);
-        // Twin main-gear rubber tracks + nosewheel track along centerline
-        float trackW = clamp(halfW * 0.24, 2.5, 7.5);
-        float mainTracks = exp(-pow((absY - trackW * 0.55) / (trackW * 0.48), 2.0));
-        float centerTrack = 0.55 * exp(-pow(absY / 2.2, 2.0));
-        float streakN = 0.55 + 0.45 * fbm2(vec2(alongM * 0.035, acrossM * 0.55));
-        rubber = clamp(tdz * (mainTracks + centerTrack) * streakN * 0.68, 0.0, 0.72);
-        albedo = mix(albedo, vec3(0.042, 0.042, 0.045), rubber);
-        roughness = mix(roughness, 0.58, rubber * 0.7);
+        // Fighter main gear (~3.0 m), heavy wide-body main bogies (~5.4 m) + centerline nosewheel rubber
+        float trackNarrow = clamp(halfW * 0.16, 2.0, 3.6);
+        float trackWide   = clamp(halfW * 0.29, 3.8, 6.8);
+        float innerGear = exp(-pow((absY - trackNarrow) / 1.45, 2.0));
+        float outerBogie = 0.85 * exp(-pow((absY - trackWide) / 1.95, 2.0));
+        float centerTrack = 0.62 * exp(-pow(absY / 1.85, 2.0));
+        // Elongated longitudinal skid streaks from individual tire spin-up touchdowns
+        float fineSkids = 0.52 + 0.48 * fbm2(vec2(alongM * 0.024, acrossM * 1.55));
+        float microSkids = 0.68 + 0.32 * valueNoise(vec2(alongM * 0.09, acrossM * 5.2));
+        float rollTracks = 0.16 * (innerGear + 0.5 * centerTrack) * fineSkids;
+        rubber = clamp((tdz * (innerGear + outerBogie + centerTrack) * fineSkids * microSkids * 0.86) + rollTracks, 0.0, 0.86);
+        albedo = mix(albedo, vec3(0.030, 0.031, 0.034), rubber);
+        roughness = mix(roughness, 0.42, rubber * 0.78);
     }
 
     // ICAO / FAA painted markings (white runway markings + yellow shoulder/blast-pad chevrons)
@@ -427,93 +529,99 @@ void main() {
         }
     }
 
-    // Weather painted markings slightly by surface rubber & micro-wear so paint looks authentic, never plastic
-    float paintWear = (1.0 - 0.45 * rubber) * (0.86 + 0.14 * midN);
-    vec3 whiteCol = vec3(0.76, 0.755, 0.735) * paintWear;
-    vec3 yellowCol = vec3(0.78, 0.56, 0.09) * paintWear;
-    albedo = mix(albedo, whiteCol, whitePaint * 0.92);
-    albedo = mix(albedo, yellowCol, yellowPaint * 0.90);
+    // Weather crisp ICAO/FAA markings realistically under heavy TDZ rubber & aggregate texture
+    float paintWear = (1.0 - 0.48 * rubber) * (0.88 + 0.12 * midN);
+    vec3 whiteCol = vec3(0.84, 0.835, 0.815) * paintWear;
+    vec3 yellowCol = vec3(0.86, 0.62, 0.10) * paintWear;
+    albedo = mix(albedo, whiteCol, whitePaint * 0.95);
+    albedo = mix(albedo, yellowCol, yellowPaint * 0.93);
     roughness = mix(roughness, 0.74, max(whitePaint, yellowPaint) * 0.5);
 
-    // Lighting matching Earth.cpp (Sky::daylightAt sun + sky/ambient diffuse + subtle micro-specular)
+    // Wet runway optics (Lekner & Dorf 1988 porous darkening + standing water film sheen from live precipitation)
+    float puddle = smoothstep(0.28, 0.76, macroN * 0.65 + midN * 0.35);
+    float wetFilm = wet * (paved ? (0.45 + 0.55 * puddle) : 0.35);
+    albedo *= mix(1.0, paved ? 0.56 : 0.74, wetFilm);
+    roughness = mix(roughness, paved ? (0.08 + 0.18 * (1.0 - puddle)) : 0.42, wetFilm);
+
+    // Lighting matching Earth.cpp (Sky::daylightAt sun + sky/ambient diffuse + micro-specular & wet Fresnel sky bounce)
     vec3 N = normalize(v_normalEcef);
     vec3 V = normalize(-v_posRelEye);
-    vec3 Lsun = normalize(frame.sunDirLight.xyz);
-    vec3 U = normalize(frame.eyeUpFade.xyz);
-    float daylight = clamp(frame.sunDirLight.w, 0.04, 1.0);
     float skyAmbScale = max(frame.sunColorVis.a, 0.05);
 
     float ndl = max(dot(N, Lsun), 0.0);
-    vec3 sunCol = frame.sunColorVis.rgb;
+    float ndv = max(dot(N, V), 0.001);
     vec3 ambientCol = mix(vec3(0.55, 0.62, 0.85), vec3(0.92, 0.96, 1.00), daylight) * skyAmbScale;
     vec3 H = normalize(Lsun + V);
-    float specPow = mix(10.0, 36.0, 1.0 - roughness);
-    float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-    float spec = pow(max(dot(N, H), 0.0), specPow) * fresnel * ndl * mix(0.28, 0.55, rubber);
+    float specPow = mix(10.0, 96.0, 1.0 - roughness);
+    float f0 = mix(0.04, 0.02, wetFilm);
+    float fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
+    float spec = pow(max(dot(N, H), 0.0), specPow) * fresnel * ndl * mix(mix(0.28, 0.55, rubber), 1.65, wetFilm);
+    // Wet pavement grazing Fresnel sky reflection (water-film mirror sheen)
+    vec3 wetSkyRefl = mix(vec3(0.42, 0.52, 0.68), vec3(0.74, 0.80, 0.88), daylight) * skyAmbScale * (fresnel * wetFilm * 1.45);
 
     float shadowVis = (ndl > 0.01 && dist < 12000.0) ? evalSunShadow(v_eyePos) : 1.0;
-    vec3 color = albedo * (ambientCol + sunCol * (ndl * shadowVis)) + sunCol * (spec * shadowVis);
+    vec3 color = albedo * (ambientCol + sunCol * (ndl * shadowVis)) + sunCol * (spec * shadowVis) + wetSkyRefl;
 
-    // Aviation runway lighting (edge, threshold green, end red, centerline)
+    // True ICAO Annex 14 / FAA AC 150/5340-30J Bidirectional Runway Lighting
+    // fwdDot > 0 => viewer looks LE -> HE (approaching LE, rolling out toward HE)
+    // fwdDot < 0 => viewer looks HE -> LE (approaching HE, rolling out toward LE)
     if (lighted && paved && dist < 14000.0) {
-        float nightBoost = mix(2.4, 0.28, smoothstep(0.12, 0.65, daylight));
+        float nightBoost = mix(2.6, 0.30, smoothstep(0.12, 0.65, daylight));
+        float fwdDot = dot(viewDir, rwyFwd);
+        float distToFarEnd = (fwdDot >= 0.0) ? (L - alongM) : alongM;
+        float wetHalo = 1.0 + 1.35 * wetFilm;
         vec3 emissive = vec3(0.0);
-        // Edge lights every 60 m at |across| = halfW + 1.6 m (amber in last 600 m toward either end)
-        if (alongM >= -1.0 && alongM <= L + 1.0 && abs(absY - (halfW + 1.6)) < 1.8) {
+
+        // 1. Runway Edge Lights every 60 m at |across| = halfW + 1.6 m (ICAO: last 600 m toward FAR end = amber caution)
+        if (alongM >= -1.0 && alongM <= L + 1.0 && abs(absY - (halfW + 1.6)) < 1.9 * wetHalo) {
             float cell = mod(alongM + 30.0, 60.0) - 30.0;
             float d2 = cell * cell + pow(absY - (halfW + 1.6), 2.0);
-            float rad = mix(0.28, 1.1, clamp(dist / 3500.0, 0.0, 1.0));
+            float rad = mix(0.28, 1.1, clamp(dist / 3500.0, 0.0, 1.0)) * (1.0 + 0.45 * wetFilm);
             float glow = exp(-d2 / (rad * rad));
-            bool caution = (L >= 1400.0) && (alongM < 600.0 || alongM > L - 600.0);
-            vec3 edgeCol = caution ? vec3(1.0, 0.62, 0.12) : vec3(1.0, 0.92, 0.74);
+            float cautionLen = min(600.0, 0.5 * L);
+            bool caution = (L >= 1200.0) && (distToFarEnd < cautionLen);
+            vec3 edgeCol = caution ? vec3(1.0, 0.62, 0.10) : vec3(1.0, 0.93, 0.76);
             emissive += edgeCol * glow * nightBoost;
         }
-        // Threshold green / runway-end red bars at both ends
+
+        // 2. True Split-Lens Bidirectional Threshold (GREEN on approach) / Runway-End (RED on rollout) Bars
         for (int endIdx = 0; endIdx < 2; ++endIdx) {
             float sEnd = (endIdx == 0) ? (alongM - leDisp) : ((L - alongM) - heDisp);
-            if (abs(sEnd) < 2.0 && absY < halfW) {
+            if (abs(sEnd) < 2.2 * wetHalo && absY < halfW) {
                 float spacing = 3.0;
                 float cy = mod(acrossM + 0.5 * spacing, spacing) - 0.5 * spacing;
                 float d2 = sEnd * sEnd + cy * cy;
-                float rad = mix(0.26, 0.95, clamp(dist / 3000.0, 0.0, 1.0));
+                float rad = mix(0.26, 0.95, clamp(dist / 3000.0, 0.0, 1.0)) * (1.0 + 0.40 * wetFilm);
                 float glow = exp(-d2 / (rad * rad));
-                // Approach side sees green, departure rollout side sees red
-                bool approachingEnd = (endIdx == 0) ? (v_posRelEye.x != 0.0 && dot(v_posRelEye, N) < 1e9) : true;
-                // Render bright green threshold lights + outer red end markers cleanly
-                vec3 barCol = (absY < halfW * 0.65) ? vec3(0.12, 1.0, 0.35) : vec3(1.0, 0.14, 0.10);
-                emissive += barCol * glow * nightBoost * (approachingEnd ? 1.0 : 0.8);
+                // Approach toward LE has fwdDot > 0; approach toward HE has fwdDot < 0
+                float approachAlign = (endIdx == 0) ? fwdDot : (-fwdDot);
+                float dirGain = 0.18 + 0.82 * smoothstep(0.03, 0.22, abs(approachAlign));
+                vec3 barCol = (approachAlign >= 0.0) ? vec3(0.10, 1.00, 0.32) : vec3(1.00, 0.12, 0.08);
+                emissive += barCol * glow * nightBoost * dirGain;
             }
         }
-        // Centerline lights every 30 m on major wide lighted runways
-        if (halfW >= 20.0 && alongM >= leDisp + 15.0 && alongM <= L - heDisp - 15.0 && absY < 1.4) {
-            float cell = mod(alongM + 15.0, 30.0) - 15.0;
-            float d2 = cell * cell + acrossM * acrossM;
-            float rad = mix(0.22, 0.80, clamp(dist / 3000.0, 0.0, 1.0));
+
+        // 3. True Direction-Aware Runway Centerline Lights (ICAO Annex 14 §5.3.12):
+        //    White -> alternating Red/White (900..300 m remaining) -> Solid Red (< 300 m remaining)
+        if (halfW >= 18.0 && alongM >= leDisp + 15.0 && alongM <= L - heDisp - 15.0 && absY < 1.5 * wetHalo) {
+            float stepM = 15.0;
+            float lampIdx = floor((alongM - leDisp) / stepM + 0.5);
+            float lampAlong = leDisp + lampIdx * stepM;
+            float dAlong = alongM - lampAlong;
+            float d2 = dAlong * dAlong + acrossM * acrossM;
+            float rad = mix(0.20, 0.78, clamp(dist / 3000.0, 0.0, 1.0)) * (1.0 + 0.45 * wetFilm);
             float glow = exp(-d2 / (rad * rad));
-            float toEnd = min(alongM - leDisp, (L - heDisp) - alongM);
-            vec3 clCol = (toEnd < 300.0) ? vec3(1.0, 0.18, 0.12) : vec3(0.98, 0.95, 0.88);
-            emissive += clCol * glow * nightBoost * 0.75;
+            vec3 clCol = vec3(0.98, 0.95, 0.88);
+            if (distToFarEnd < 300.0) {
+                clCol = vec3(1.00, 0.14, 0.09);
+            } else if (distToFarEnd < 900.0 && ((int(lampIdx) & 1) != 0)) {
+                clCol = vec3(1.00, 0.14, 0.09);
+            }
+            emissive += clCol * glow * nightBoost * 0.78;
         }
         color += emissive;
     }
 
-    // Aerial perspective identical to Scattering.cpp (seamless blend with Earth tiles at all ranges)
-    const vec3 betaR = vec3(5.8e-6, 13.5e-6, 33.1e-6);
-    const float betaM = 4.0e-6;
-    const float scaleHeight = 8000.0;
-    const float g = 0.76;
-    vec3 viewDir = normalize(v_posRelEye); // eye -> ground
-    float cosZenith = max(abs(dot(viewDir, U)), 0.02);
-    float pathLen = min(dist, scaleHeight / cosZenith);
-    vec3 betaT = betaR + vec3(betaM);
-    vec3 fex = exp(-betaT * pathLen);
-    float cosTheta = dot(viewDir, Lsun);
-    float phaseR = 0.0596831 * (1.0 + cosTheta * cosTheta);
-    float gg = g * g;
-    float denom = max(1.0 + gg - 2.0 * g * cosTheta, 1e-4);
-    float phaseM = 0.1193662 * (1.0 - gg) / (denom * sqrt(denom));
-    float multiHere = 0.9 * (1.0 - cosZenith);
-    vec3 inScatter = (betaR * (phaseR + multiHere) + vec3(betaM * phaseM)) / betaT * sunCol * (1.0 - fex);
     color = color * fex + inScatter;
 
     float alpha = pow(vergeAlpha, 1.6) * distFade;

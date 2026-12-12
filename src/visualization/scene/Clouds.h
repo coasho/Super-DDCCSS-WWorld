@@ -74,6 +74,7 @@ public:
         double precipitation = 0.0;  ///< 0..1
         double windFromDeg = 0.0;
         double windMs = 0.0;
+        double visibilityM = 50000.0; ///< meteorological visibility (m), Koschmieder Mie haze
     };
     /// One of takram's layers: its base and depth (m above the ellipsoid).
     struct Layer {
@@ -87,6 +88,10 @@ public:
     /// How much of the sun's light an overcast takes away at this height (0 none .. 0.85 under a thick deck): the
     /// light everything is lit with there (world::setDaylight). A scattered sky takes none - its shadows are local.
     static double overcast(const Weather& w, double altitudeM);
+
+    /// Monahan & O'Muircheartaigh (1980) physical ocean whitecap area fraction as a function of
+    /// 10 m wind speed U_10 (m/s): strictly 0.0 below the ~3.5 m/s wave-breaking onset (Beaufort 0..2).
+    static double oceanWhitecapCover(double windSpeedMs) noexcept;
 
     /// `dir`: takram's files (assets/clouds); `earthMap`: the Blue Marble cloud map (one grey channel, 2:1, row 0
     /// north), or none; `seaMap`: GEBCO's sea (tools/data/ocean_map: R the water's depth, log-coded, G its share of the

@@ -26,9 +26,27 @@ struct Daylight {
     float ambient = 0.0f;              ///< from everywhere
     vsg::vec3 ambientColour{1.0f, 1.0f, 1.0f};
 };
-/// `overcast` (0..1, world::Clouds::overcast) is how much of the sun a deck of cloud overhead takes away: the light
-/// it lets through comes from the whole of a grey sky instead.
-Daylight daylightAt(const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, double overcast = 0.0);
+/// Physically-based solar/sky irradiance at a location on or above the WGS-84 globe:
+/// Kasten & Young (1989) optical airmass scaled by barometric pressure exp(-h/H_R),
+/// geometric horizon dip acos(R_E / (R_E + h)) + atmospheric refraction, Beer-Lambert
+/// spectral transmittance across Rayleigh (beta_R), Ozone Chappuis band (beta_O3,
+/// Bruneton 2017) and Koschmieder Mie aerosol (beta_M = 3.912 / V_vis - beta_R),
+/// and stratospheric diffuse sky decay with altitude.
+///
+/// `upEcef` may be either a unit zenith vector (treated as sea level unless `altitudeM >= 0`)
+/// or a full ECEF position (|upEcef| > 1e6 m, from which altitude MSL is inferred automatically).
+/// `overcast` (0..1, world::Clouds::overcast) attenuates direct sunlight and diffuses sky fill.
+Daylight daylightAt(const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, double overcast = 0.0,
+                    double altitudeM = -1.0, double visibilityM = 50000.0);
+
+/// Koschmieder Mie aerosol extinction coefficient (m^-1) at sea level from meteorological visibility (m),
+/// subtracting clean-air molecular Rayleigh extinction (550 nm, ~1.3558e-5 m^-1).
+double koschmiederBetaM(double visibilityM) noexcept;
+
+/// Exact analytical integral of exponential atmospheric density along a slant segment of length `distM`
+/// between altitudes `h0M` and `h1M` (m MSL) for scale height `scaleHeightM` (m):
+///   integral_0^d exp(-h(s) / H) ds
+double exponentialOpticalPathM(double distM, double h0M, double h1M, double scaleHeightM) noexcept;
 
 /// The sun (the first directional light: the haze takes its light from it), the sky's light from above, the ground's
 /// from below and the ambient, positioned by sunDirectionEcef() and lit for the subsolar point until setDaylight()
@@ -41,7 +59,8 @@ void currentUtc(int& dayOfYear, double& utcHours);
 /// Day of year and UTC hour of a Unix time (seconds).
 void utcOf(double unixSeconds, int& dayOfYear, double& utcHours);
 
-/// Re-aim and re-light a group made by createSunLight() for a place (its up, ECEF): every frame is cheap enough.
-void setDaylight(vsg::Node* sunLight, const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, double overcast = 0.0);
+/// Re-aim and re-light a group made by createSunLight() for a place (its up or ECEF position): every frame is cheap enough.
+void setDaylight(vsg::Node* sunLight, const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, double overcast = 0.0,
+                 double visibilityM = 50000.0);
 
 } // namespace fsim::world

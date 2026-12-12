@@ -5,6 +5,7 @@
 #include "foundation/core/Log.h"
 #include "foundation/platform/Threads.h"
 #include "visualization/scene/Frames.h"
+#include "visualization/scene/Sky.h"
 
 #include <algorithm>
 #include <cmath>
@@ -2500,6 +2501,11 @@ void WingVapour::setAir(double seaLevelK, double humidity) noexcept {
     humidity_ = std::isfinite(humidity) ? clampd(humidity, 0.0, 1.0) : 0.0;
 }
 
+void WingVapour::setWeather(double overcast, double visibilityM) noexcept {
+    overcast_ = std::isfinite(overcast) ? clampd(overcast, 0.0, 1.0) : 0.0;
+    visibilityM_ = (std::isfinite(visibilityM) && visibilityM > 50.0) ? visibilityM : 50000.0;
+}
+
 void WingVapour::update(Span<const sim::VehicleState> states, const std::vector<unsigned char>& alive, const VehicleVisuals& visuals,
                         const vsg::dmat4& view, const vsg::dmat4& projection, const vsg::dvec3& eye, const vsg::dvec3& sun,
                         float daylight) {
@@ -2519,7 +2525,7 @@ void WingVapour::update(Span<const sim::VehicleState> states, const std::vector<
     std::sort(order.begin(), order.end());
 
     const vsg::dvec3 sunDir = vsg::length(sun) > 0.0 ? vsg::normalize(sun) : vsg::dvec3(0.0, 0.0, 1.0);
-    const double day = clampd(daylight, 0.0, 1.0);
+    (void)daylight;
     std::size_t shown = 0;
     double coveredSum = 0.0;
     // Project an 8-corner convex hexahedron (AABB or tapered frustum) into a tight clamped NDC rect using
@@ -2710,11 +2716,20 @@ void WingVapour::update(Span<const sim::VehicleState> states, const std::vector<
         outlines[shown] = clipRect;
         const double detail = height / 2.0 > kDetailHeight ? 1.0 : 0.0;
 
-        // the light (types.ts default_vapor_look by day; apps/docs stage.tsx's NIGHT look by night): the sun's colour
-        // and intensity, the sky's, mixed with the daylight
+        // Physical solar + sky lighting at the aircraft's exact ECEF position & altitude:
+        // Kasten-Young/Bruneton spectral reddening at twilight, overcast attenuation, and moonlight fallback.
         const vsg::dvec3 sunC(vsg::dot(sunDir, cx), vsg::dot(sunDir, cy), vsg::dot(sunDir, cz));
-        const vsg::dvec3 sunRgb = vsg::dvec3(1.0, 0.96, 0.9) * (3.0 * day) + vsg::dvec3(0.7, 0.78, 1.0) * (0.6 * (1.0 - day));
-        const vsg::dvec3 sky = vsg::dvec3(0.55, 0.68, 0.9) * day + vsg::dvec3(0.08, 0.1, 0.18) * (0.15 * (1.0 - day));
+        const Daylight dl = daylightAt(sunDir, at, overcast_, -1.0, visibilityM_);
+        const double sunWeight = clampd(static_cast<double>(dl.sun) / 0.95, 0.0, 1.15);
+        const double moonMix = clampd(1.0 - sunWeight * 2.0, 0.0, 1.0);
+        const vsg::dvec3 sunRgb =
+            vsg::dvec3(dl.sunColour.r, dl.sunColour.g, dl.sunColour.b) * (3.0 * sunWeight) +
+            vsg::dvec3(0.68, 0.76, 1.0) * (0.45 * moonMix * (1.0 - 0.65 * overcast_));
+        const double skyLum = static_cast<double>(dl.sky) + 0.55 * static_cast<double>(dl.ambient);
+        const vsg::dvec3 sky =
+            vsg::dvec3(dl.skyColour.r, dl.skyColour.g, dl.skyColour.b) * (1.75 * static_cast<double>(dl.sky)) +
+            vsg::dvec3(dl.ambientColour.r, dl.ambientColour.g, dl.ambientColour.b) * (0.95 * static_cast<double>(dl.ambient)) +
+            vsg::dvec3(0.06, 0.08, 0.14) * (0.12 * moonMix * (1.0 - std::min(skyLum, 1.0)));
 
         const auto base = static_cast<std::uint32_t>(shown * kRowsPer);
         const auto row = [&](int first, int k) { return base + static_cast<std::uint32_t>(first + k); };

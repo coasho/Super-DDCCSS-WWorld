@@ -658,6 +658,14 @@ double Clouds::coverageForCover(double cover) {
     return kCurveCoverage[n - 1];
 }
 
+double Clouds::oceanWhitecapCover(double windSpeedMs) noexcept {
+    // Monahan & O'Muircheartaigh (1980): active wave breaking & whitecap formation begins at U_10 ~ 3.5-4.0 m/s
+    // (Beaufort 3). Below 3.5 m/s (Beaufort 0-2), capillary/gravity wavelets remain unbroken (0% whitecaps).
+    if (!std::isfinite(windSpeedMs) || windSpeedMs <= 3.4) return 0.0;
+    const double onset = smoothstep(3.4, 4.4, windSpeedMs);
+    return onset * std::clamp(2.95e-6 * std::pow(windSpeedMs, 3.52), 0.0, 0.24);
+}
+
 double Clouds::overcast(const Weather& w, double altitudeM) {
     const auto l = layersFor(w);
     const double base = l[0].altitudeM, top = l[1].altitudeM + l[1].heightM;
@@ -1528,14 +1536,16 @@ void Clouds::update(const vsg::dmat4& view, const vsg::dmat4& projection, const 
     // to see: the same waves, each one a little higher or lower, turned a little.
     if (seaShown_) {
         const double from = vsg::radians(weather_.windFromDeg);
-        // Keep open-ocean wave chop & whitecaps lively (Sea State 3 baseline) unless explicit --sea-wind override is set.
+        // Honor actual wind speed / sea state honestly (no artificial 8.2 m/s floor fabricating stormy waves on calm water!).
+        // Only fall back to calm/light open-ocean trade breeze when neither explicit --sea-wind nor weather was given.
         const double speed = seaWindOverride_ >= 0.0
                                  ? seaWindOverride_
-                                 : (weather_.windMs > 0.5 ? std::max(weather_.windMs, 8.2) : kSeaWindDefault);
+                                 : (weatherGiven_ ? std::max(weather_.windMs, 0.0) : kSeaWindDefault);
         const vsg::dvec2 target(-std::sin(from) * speed, -std::cos(from) * speed); // (towards: east, north)
         const bool first = !seaAnchored_;
         seaWind_ = first ? target : seaWind_ + (target - seaWind_) * (1.0 - std::exp(-dt / kSeaWindLag));
-        const double windMs = std::clamp(vsg::length(seaWind_), 2.0, 30.0);
+        // Keep JONSWAP spectral denominator numerically well-posed at 0.5 m/s (Sea State 0: H_s ~ 0.006 m mirror calm).
+        const double windMs = std::clamp(vsg::length(seaWind_), 0.5, 30.0);
         const double windAngle = vsg::length(seaWind_) > 1e-6 ? std::atan2(seaWind_.y, seaWind_.x) : 0.0; // from east towards north
         double turned = std::abs(windAngle - seaMadeAngle_);
         turned = std::min(turned, 2.0 * 3.141592653589793 - turned);
@@ -1570,16 +1580,17 @@ void Clouds::update(const vsg::dmat4& view, const vsg::dmat4& projection, const 
         const double fetch = std::min(kSeaFetch, kSeaFullyDeveloped * seaMadeMs_ * seaMadeMs_ / g);
         const double alpha = 0.076 * std::pow(seaMadeMs_ * seaMadeMs_ / (fetch * g), 0.22);
         const double peak = 22.0 * std::cbrt(g * g / (seaMadeMs_ * fetch));
-        // Whitecaps & persistent crest foam from Beaufort 3 (~3.5 m/s) upward
-        const double foamAmount = std::clamp((windMs - 3.5) / 1.75, 0.35, 5.0);
+        // Physical whitecap & crest-foam inception above Monahan threshold (~3.5 m/s / Beaufort 3; zero on calm water!)
+        const double whitecapCover = oceanWhitecapCover(windMs);
+        const double breakOnset = smoothstep(3.4, 4.4, windMs);
+        const double foamAmount = breakOnset * std::clamp((windMs - 3.4) / 1.75, 0.0, 5.0);
         const double grow = foamAmount * 8.5 * foamDt, decay = std::max(0.45, 9.0 - foamAmount) * 0.95 * foamDt;
         p.ocean = v4(seaClock_, seaMadeMs_, seaMadeAngle_, shown_ ? 1.0 : 0.0);
         p.oceanSpectrum = v4(alpha, peak, 1000.0, 0.38);
         p.oceanSpectrum2 = v4(0.24, 1.0, 0.58, grow);
-        // Cox & Munk's slopes for a clean sea: the variance along the wind and across it, plus CPU-hoisted whitecap cover
+        // Cox & Munk's slopes for a clean sea: the variance along the wind and across it, plus physical Monahan whitecaps
         const double up = 0.00316 * windMs, cross = 0.003 + 0.00192 * windMs;
         const double c2 = std::cos(windAngle) * std::cos(windAngle), s2 = 1.0 - c2;
-        const double whitecapCover = std::clamp(1.25e-5 * std::pow(windMs, 3.22), 0.008, 0.24);
         p.oceanFoam = v4(decay, up * c2 + cross * s2, up * s2 + cross * c2, whitecapCover);
         const double ra = 1.0 / ellipsoid.radiusEquator(), rb = 1.0 / ellipsoid.radiusPolar();
         const vsg::dvec3 o(eyeEcef.x * ra, eyeEcef.y * ra, eyeEcef.z * rb);
@@ -1598,9 +1609,10 @@ void Clouds::update(const vsg::dmat4& view, const vsg::dmat4& projection, const 
                                    c == 0 ? across : 0.0);
         }
         // the sun the terrain's haze is lit by where the camera looks (viewer_main's world::setDaylight, its overcast at the
-        // ground there): the sea hazed as the land beside it is
-        const Daylight lit = daylightAt(toSunEcef, normal, overcast(weather_, groundM));
-        p.oceanHaze = v4(lit.sunColour.x * lit.sun, lit.sunColour.y * lit.sun, lit.sunColour.z * lit.sun, 0.0);
+        // ground there): the sea hazed as the land beside it is, with live Koschmieder visibility betaM in oceanHaze.w
+        const Daylight lit = daylightAt(toSunEcef, normal, overcast(weather_, groundM), 0.0, weather_.visibilityM);
+        p.oceanHaze = v4(lit.sunColour.x * lit.sun, lit.sunColour.y * lit.sun, lit.sunColour.z * lit.sun,
+                         koschmiederBetaM(weather_.visibilityM));
         // and the light it gives level ground (VSG's Phong: the sun on it, the sky's from above, the ambient)
         const vsg::vec3 level = lit.sunColour * (lit.sun * static_cast<float>(std::max(vsg::dot(normal, sun), 0.0))) + lit.skyColour * lit.sky +
                                 lit.ambientColour * lit.ambient;

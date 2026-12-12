@@ -2095,12 +2095,12 @@ int main(int argc, char** argv) {
             return;
         }
         world::Clouds::Weather w;
-        if (preset == "clear") ownSky = w;
-        else if (preset == "few") { w.cover = 0.2; w.baseM = 1500.0; ownSky = w; }
-        else if (preset == "scattered") { w.cover = 0.4; w.baseM = 1500.0; ownSky = w; }
-        else if (preset == "broken") { w.cover = 0.7; w.baseM = 1200.0; ownSky = w; }
-        else if (preset == "overcast") { w.cover = 0.95; w.baseM = 900.0; ownSky = w; }
-        else if (preset == "rain") { w.cover = 1.0; w.baseM = 600.0; w.precipitation = 0.8; ownSky = w; }
+        if (preset == "clear") { w.visibilityM = 50000.0; ownSky = w; }
+        else if (preset == "few") { w.cover = 0.2; w.baseM = 1500.0; w.visibilityM = 50000.0; ownSky = w; }
+        else if (preset == "scattered") { w.cover = 0.4; w.baseM = 1500.0; w.visibilityM = 45000.0; ownSky = w; }
+        else if (preset == "broken") { w.cover = 0.7; w.baseM = 1200.0; w.visibilityM = 30000.0; ownSky = w; }
+        else if (preset == "overcast") { w.cover = 0.95; w.baseM = 900.0; w.visibilityM = 18000.0; ownSky = w; }
+        else if (preset == "rain") { w.cover = 1.0; w.baseM = 600.0; w.precipitation = 0.8; w.visibilityM = 6000.0; ownSky = w; }
         else if (preset != "off") LOG_WARN("app") << "--clouds " << preset << ": not a sky; the world's weather instead";
         if (ownSky) clouds.setWeather(*ownSky);
     };
@@ -2707,6 +2707,7 @@ int main(int argc, char** argv) {
             w.precipitation = std::isfinite(env.precipitation) ? env.precipitation : 0.0;
             w.windFromDeg = std::isfinite(env.windDirectionDeg) ? env.windDirectionDeg : 0.0;
             w.windMs = std::isfinite(env.windSpeedMs) ? env.windSpeedMs : 0.0;
+            w.visibilityM = (std::isfinite(env.visibilityM) && env.visibilityM > 50.0) ? env.visibilityM : 50000.0;
             clouds.setWeather(w);
         }
         {
@@ -2718,6 +2719,7 @@ int main(int argc, char** argv) {
             a.windMs = std::isfinite(env.windSpeedMs) ? env.windSpeedMs : 0.0;
             airflow.setAir(a);
             flow->setAir(world::flowfires::Air{a.seaLevelK, a.seaLevelPa, a.windFromDeg, a.windMs});
+            visuals.setAtmosphere(a.seaLevelK, a.seaLevelPa);
         }
         if (std::isfinite(env.temperatureSeaLevelK) && env.temperatureSeaLevelK > 150.0) {
             vapour.setAir(env.temperatureSeaLevelK, env.humidity);
@@ -5013,7 +5015,6 @@ int main(int argc, char** argv) {
             controls->activeSunElevationDeg.store(std::asin(sinEl) * (180.0 / 3.141592653589793), std::memory_order_relaxed);
         }
 
-        sky.update(viewer.lookAt()->eye);
         const auto renderExt = viewer.renderExtent();
         if (renderExt.width > 0u && renderExt.height > 0u) {
             controls->activeRenderWidth.store(renderExt.width, std::memory_order_relaxed);
@@ -5063,19 +5064,36 @@ int main(int argc, char** argv) {
         const double overcast = clouds.shown()
             ? world::Clouds::overcast(clouds.weather(), ellipsoid->convertECEFToLatLongAltitude(viewer.lookAt()->center).z)
             : 0.0;
-        if (sunLight) world::setDaylight(sunLight, sunDir, viewer.lookAt()->center, overcast);
+        const double liveVisM = (std::isfinite(clouds.weather().visibilityM) && clouds.weather().visibilityM > 50.0)
+            ? clouds.weather().visibilityM : 50000.0;
+        const double livePrecip = std::isfinite(clouds.weather().precipitation)
+            ? std::clamp(clouds.weather().precipitation, 0.0, 1.0) : 0.0;
+        const double liveTempK = (hasLastEnvState && std::isfinite(lastEnvState.temperatureSeaLevelK) && lastEnvState.temperatureSeaLevelK > 150.0)
+            ? lastEnvState.temperatureSeaLevelK : 288.15;
+        const double liveWindMs = (hasLastEnvState && std::isfinite(lastEnvState.windSpeedMs))
+            ? lastEnvState.windSpeedMs : clouds.weather().windMs;
+        const double liveWindFromDeg = (hasLastEnvState && std::isfinite(lastEnvState.windDirectionDeg))
+            ? lastEnvState.windDirectionDeg : clouds.weather().windFromDeg;
+        sky.setWeather(liveVisM, overcast);
+        sky.update(viewer.lookAt()->eye);
+        if (sunLight) world::setDaylight(sunLight, sunDir, viewer.lookAt()->center, overcast, liveVisM);
         atmosphere->update(viewer.lookAt()->eye);
 
         // 8. Volumetric VFX, Debris, GPU Particles, Wing Vapour & 3-D Tactical Overlays
         {
-            const double sunUp = vsg::dot(vsg::normalize(sunDir), vsg::normalize(viewer.lookAt()->eye));
-            const float light = static_cast<float>(std::clamp((sunUp + 0.10) / 0.25, 0.0, 1.0));
+            const world::Daylight eyeDl = world::daylightAt(sunDir, viewer.lookAt()->eye, 0.0, -1.0, liveVisM);
+            const float light = static_cast<float>(std::clamp(
+                (static_cast<double>(eyeDl.sun) + 0.65 * static_cast<double>(eyeDl.sky)) / 1.05, 0.0, 1.0));
             runways.update(viewer.lookAt()->center, viewer.lookAt()->eye, sunDir, light,
-                           static_cast<float>(overcast), frame.hasBatch ? frame.simTime : wallSeconds);
+                           static_cast<float>(overcast), frame.hasBatch ? frame.simTime : wallSeconds,
+                           liveVisM, livePrecip);
             if (!isReplay && !frame.hasBatch) {
                 pollLiveCarriersIfNeeded();
             }
             carrierVisuals.setSunDirection(sunDir);
+            carrierVisuals.setWeather(overcast, liveVisM, livePrecip, liveTempK, envHumidity > 1e-4 ? envHumidity : 0.68);
+            vapour.setWeather(overcast, liveVisM);
+            combatParticles.setEnvironment(liveWindMs, liveWindFromDeg, envHumidity, overcast, liveVisM);
             if (!carrierTrack.empty()) {
                 const double carrierTime = frame.hasBatch ? frame.interpMetrics.renderSimTime : wallSeconds;
                 if (!frame.hasBatch) {

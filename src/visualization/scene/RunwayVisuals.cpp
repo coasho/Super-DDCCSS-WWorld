@@ -27,13 +27,15 @@ vsg::ref_ptr<vsg::StateGroup> makePipelineState(vsg::ShaderStages stages,
         VkVertexInputBindingDescription{1, sizeof(vsg::vec3), VK_VERTEX_INPUT_RATE_VERTEX},
         VkVertexInputBindingDescription{2, sizeof(vsg::vec4), VK_VERTEX_INPUT_RATE_VERTEX},
         VkVertexInputBindingDescription{3, sizeof(vsg::vec4), VK_VERTEX_INPUT_RATE_VERTEX},
-        VkVertexInputBindingDescription{4, sizeof(vsg::vec4), VK_VERTEX_INPUT_RATE_VERTEX}};
+        VkVertexInputBindingDescription{4, sizeof(vsg::vec4), VK_VERTEX_INPUT_RATE_VERTEX},
+        VkVertexInputBindingDescription{5, sizeof(vsg::vec3), VK_VERTEX_INPUT_RATE_VERTEX}};
     vsg::VertexInputState::Attributes vAttribs{
         VkVertexInputAttributeDescription{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
         VkVertexInputAttributeDescription{1, 1, VK_FORMAT_R32G32B32_SFLOAT, 0},
         VkVertexInputAttributeDescription{2, 2, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
         VkVertexInputAttributeDescription{3, 3, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
-        VkVertexInputAttributeDescription{4, 4, VK_FORMAT_R32G32B32A32_SFLOAT, 0}};
+        VkVertexInputAttributeDescription{4, 4, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
+        VkVertexInputAttributeDescription{5, 5, VK_FORMAT_R32G32B32_SFLOAT, 0}};
 
     auto raster = vsg::RasterizationState::create();
     raster->cullMode = VK_CULL_MODE_NONE;
@@ -79,180 +81,20 @@ vsg::ref_ptr<vsg::StateGroup> makePipelineState(vsg::ShaderStages stages,
     return sg;
 }
 
-void enhanceRunwayFragmentShader(std::string& src) {
-    // 1. Upgrade 5-tap shadow filter to 9-tap soft PCF disk matching Sky.cpp's 4-cascade SoftShadows
-    const std::string pcfAnchor = R"(            // Subtle 5-tap PCF across VSG's shadow map for crisp yet anti-aliased aircraft shadows
-            float cov = 0.0;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st, c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( texel.x,  texel.y), c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-texel.x,  texel.y), c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( texel.x, -texel.y), c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-texel.x, -texel.y), c, tc.z)).r;
-            return clamp(1.0 - 0.2 * cov, 0.0, 1.0);)";
-    const std::string pcfRepl = R"(            // Smooth 9-tap soft PCF across VSG's 4-cascade shadow map for grounded landing-gear & wing shadows
-            vec2 tSoft = texel * 1.35;
-            float cov = 0.0;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st, c, tc.z)).r * 1.4;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( tSoft.x,  0.0), c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-tSoft.x,  0.0), c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( 0.0,  tSoft.y), c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( 0.0, -tSoft.y), c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( tSoft.x,  tSoft.y) * 0.72, c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-tSoft.x,  tSoft.y) * 0.72, c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( tSoft.x, -tSoft.y) * 0.72, c, tc.z)).r;
-            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-tSoft.x, -tSoft.y) * 0.72, c, tc.z)).r;
-            return clamp(1.0 - cov / 9.4, 0.0, 1.0);)";
-
-    // 2. Real 4.5 m x 4.5 m airfield PCC concrete expansion slabs + crisp 4.5 m aviation asphalt paving joints & micro-grooves
-    const std::string surfAnchor = R"(    if (surface == 1) {
-        // Concrete slabs (7.5 m x 7.5 m expansion joints, subtle per-slab tone variation)
-        vec2 slabId = floor(vec2(alongM, acrossM) / 7.5);
-        float slabTone = (hash21(slabId) - 0.5) * 0.075;
-        vec2 slabUv = abs(fract(vec2(alongM, acrossM) / 7.5) - 0.5);
-        float seam = max(smoothstep(0.478 - fw.x * 0.09, 0.494, slabUv.x),
-                         smoothstep(0.478 - fw.y * 0.09, 0.494, slabUv.y));
-        surfCol = vec3(0.37, 0.365, 0.35) + slabTone + (macroN - 0.5) * 0.06 + (grain - 0.5) * 0.045;
-        surfCol = mix(surfCol, vec3(0.11, 0.11, 0.115), seam * 0.65 * microFade);
-        roughness = 0.84;
-    } else if (surface == 2) {
-        // Aged bitumen tarmac
-        surfCol = vec3(0.125, 0.128, 0.132) + (macroN - 0.5) * 0.045 + (midN - 0.5) * 0.03 + (grain - 0.5) * 0.04;
-        roughness = 0.88;
-    } else if (surface == 3) {
-        // Natural mowed grass runway strip
-        float mowStripe = 0.5 + 0.5 * sin(acrossM * 0.65);
-        surfCol = mix(vec3(0.11, 0.17, 0.075), vec3(0.16, 0.22, 0.095), 0.55 * macroN + 0.45 * mowStripe);
-        surfCol += (grain - 0.5) * 0.035;
-        roughness = 0.94;
-    } else if (surface == 4) {
-        // Compacted gravel / dirt strip
-        surfCol = mix(vec3(0.24, 0.21, 0.165), vec3(0.32, 0.28, 0.22), 0.6 * macroN + 0.4 * midN);
-        surfCol += (grain - 0.5) * 0.05;
-        roughness = 0.95;
-    } else {
-        // Weathered heavy-duty aviation asphalt (paving lanes + aggregate)
-        float lane = sin(acrossM * 0.52);
-        float paveSeam = smoothstep(0.96, 0.998, abs(lane)) * microFade;
-        surfCol = vec3(0.145, 0.148, 0.155) + (macroN - 0.5) * 0.048 + (midN - 0.5) * 0.032 + (grain - 0.5) * 0.042;
-        surfCol *= (1.0 - 0.12 * paveSeam);
-        roughness = 0.85;
-    })";
-    const std::string surfRepl = R"(    float slabFade = 1.0 - smoothstep(180.0, 2200.0, dist);
-    float grooveFade = 1.0 - smoothstep(12.0, 95.0, dist);
-    if (surface == 1) {
-        // Airfield PCC concrete slabs: exact 4.5 m x 4.5 m (15 ft x 15 ft) tarred expansion joints
-        vec2 slabId = floor(vec2(alongM, acrossM) / 4.5);
-        float slabTone = (hash21(slabId) - 0.5) * 0.095;
-        float slabWarm = (hash21(slabId + vec2(19.3, 7.1)) - 0.5) * 0.025;
-        vec2 slabF = fract(vec2(alongM, acrossM) / 4.5);
-        vec2 distEdgeM = min(slabF, 1.0 - slabF) * 4.5;
-        float jHalfX = max(0.024, fw.x * 0.72);
-        float jHalfY = max(0.024, fw.y * 0.72);
-        float seam = max(1.0 - smoothstep(jHalfX * 0.35, jHalfX * 1.45, distEdgeM.x),
-                         1.0 - smoothstep(jHalfY * 0.35, jHalfY * 1.45, distEdgeM.y));
-        float lip = max(1.0 - smoothstep(0.03, 0.12, abs(distEdgeM.x - 0.055)),
-                        1.0 - smoothstep(0.03, 0.12, abs(distEdgeM.y - 0.055)));
-        float broom = (valueNoise(vec2(alongM * 9.0, acrossM * 1.4)) - 0.5) * 0.032 * grooveFade;
-        surfCol = vec3(0.39 + slabWarm, 0.382, 0.362 - slabWarm * 0.5) + slabTone + (macroN - 0.5) * 0.065 + (grain - 0.5) * 0.05 + broom;
-        surfCol *= (1.0 + 0.055 * lip * slabFade);
-        surfCol = mix(surfCol, vec3(0.065, 0.065, 0.070), seam * 0.84 * slabFade);
-        roughness = clamp(0.84 + slabTone * 0.45 - 0.14 * seam * slabFade, 0.58, 0.95);
-    } else if (surface == 2) {
-        // Aged bitumen tarmac with 4.5 m longitudinal lanes & sealed transverse thermal joints
-        float laneDistM = min(fract(acrossM / 4.5), 1.0 - fract(acrossM / 4.5)) * 4.5;
-        float laneSeam = (1.0 - smoothstep(max(0.020, fw.y * 0.65), max(0.065, fw.y * 1.5), laneDistM)) * slabFade;
-        float transM = min(fract((alongM + midN * 0.4) / 9.0), 1.0 - fract((alongM + midN * 0.4) / 9.0)) * 9.0;
-        float transSeam = (1.0 - smoothstep(max(0.018, fw.x * 0.65), max(0.055, fw.x * 1.4), transM)) * slabFade;
-        float laneTone = (hash21(vec2(floor(acrossM / 4.5), 4.0)) - 0.5) * 0.028;
-        surfCol = vec3(0.122, 0.125, 0.130) + laneTone + (macroN - 0.5) * 0.048 + (midN - 0.5) * 0.032 + (grain - 0.5) * 0.045;
-        surfCol = mix(surfCol, vec3(0.050, 0.050, 0.054), max(laneSeam * 0.58, transSeam * 0.48));
-        roughness = mix(0.88, 0.52, max(laneSeam, transSeam) * 0.65);
-    } else if (surface == 3) {
-        // Natural mowed grass runway strip
-        float mowStripe = 0.5 + 0.5 * sin(acrossM * 0.65);
-        surfCol = mix(vec3(0.11, 0.17, 0.075), vec3(0.16, 0.22, 0.095), 0.55 * macroN + 0.45 * mowStripe);
-        surfCol += (grain - 0.5) * 0.035;
-        roughness = 0.94;
-    } else if (surface == 4) {
-        // Compacted gravel / dirt strip
-        surfCol = mix(vec3(0.24, 0.21, 0.165), vec3(0.32, 0.28, 0.22), 0.6 * macroN + 0.4 * midN);
-        surfCol += (grain - 0.5) * 0.05;
-        roughness = 0.95;
-    } else {
-        // Heavy-duty grooved aviation asphalt: 4.5 m paver lanes, 9 m transverse tar joints, & close-up drainage grooves
-        float laneId = floor(acrossM / 4.5);
-        float laneTone = (hash21(vec2(laneId, 11.7)) - 0.5) * 0.032;
-        float laneDistM = min(fract(acrossM / 4.5), 1.0 - fract(acrossM / 4.5)) * 4.5;
-        float paveSeam = (1.0 - smoothstep(max(0.020, fw.y * 0.65), max(0.060, fw.y * 1.45), laneDistM)) * slabFade;
-        float transDistM = min(fract((alongM + macroN * 0.55) / 9.0), 1.0 - fract((alongM + macroN * 0.55) / 9.0)) * 9.0;
-        float tarCrack = (1.0 - smoothstep(max(0.016, fw.x * 0.60), max(0.048, fw.x * 1.35), transDistM)) * slabFade;
-        float groove = (0.5 + 0.5 * sin(alongM * 38.0)) * 0.045 * grooveFade;
-        surfCol = vec3(0.142, 0.145, 0.152) + laneTone + (macroN - 0.5) * 0.052 + (midN - 0.5) * 0.035 + (grain - 0.5) * 0.048 - groove;
-        surfCol = mix(surfCol, vec3(0.052, 0.053, 0.058), max(paveSeam * 0.55, tarCrack * 0.46));
-        roughness = clamp(0.85 - 0.25 * max(paveSeam, tarCrack) + laneTone * 0.5, 0.52, 0.94);
-    })";
-
-    // 3. Heavy multi-bogie vulcanized black rubber touchdown zone streaks & crisp high-contrast runway paint
-    const std::string rubberAnchor = R"(    // Touchdown rubber skid marks on paved runways (heaviest 150..650 m past each threshold along wheel tracks)
-    float rubber = 0.0;
-    if (paved && inMainPave > 0.01) {
-        float tdzLe = smoothstep(80.0, 260.0, alongM - leDisp) * (1.0 - smoothstep(420.0, 820.0, alongM - leDisp));
-        float tdzHe = smoothstep(80.0, 260.0, (L - alongM) - heDisp) * (1.0 - smoothstep(420.0, 820.0, (L - alongM) - heDisp));
-        float tdz = clamp(tdzLe + tdzHe, 0.0, 1.0);
-        // Twin main-gear rubber tracks + nosewheel track along centerline
-        float trackW = clamp(halfW * 0.24, 2.5, 7.5);
-        float mainTracks = exp(-pow((absY - trackW * 0.55) / (trackW * 0.48), 2.0));
-        float centerTrack = 0.55 * exp(-pow(absY / 2.2, 2.0));
-        float streakN = 0.55 + 0.45 * fbm2(vec2(alongM * 0.035, acrossM * 0.55));
-        rubber = clamp(tdz * (mainTracks + centerTrack) * streakN * 0.68, 0.0, 0.72);
-        albedo = mix(albedo, vec3(0.042, 0.042, 0.045), rubber);
-        roughness = mix(roughness, 0.58, rubber * 0.7);
-    })";
-    const std::string rubberRepl = R"(    // Heavy multi-bogie vulcanized black rubber touchdown zone streaks (unmistakable real-airport scale cue!)
-    float rubber = 0.0;
-    if (paved && inMainPave > 0.01) {
-        float tdzLe = smoothstep(70.0, 220.0, alongM - leDisp) * (1.0 - smoothstep(440.0, 920.0, alongM - leDisp));
-        float tdzHe = smoothstep(70.0, 220.0, (L - alongM) - heDisp) * (1.0 - smoothstep(440.0, 920.0, (L - alongM) - heDisp));
-        float tdz = clamp(tdzLe + tdzHe, 0.0, 1.0);
-        // Fighter main gear (~3.0 m), heavy wide-body main bogies (~5.4 m) + centerline nosewheel rubber
-        float trackNarrow = clamp(halfW * 0.16, 2.0, 3.6);
-        float trackWide   = clamp(halfW * 0.29, 3.8, 6.8);
-        float innerGear = exp(-pow((absY - trackNarrow) / 1.45, 2.0));
-        float outerBogie = 0.85 * exp(-pow((absY - trackWide) / 1.95, 2.0));
-        float centerTrack = 0.62 * exp(-pow(absY / 1.85, 2.0));
-        // Elongated longitudinal skid streaks from individual tire spin-up touchdowns
-        float fineSkids = 0.52 + 0.48 * fbm2(vec2(alongM * 0.024, acrossM * 1.55));
-        float microSkids = 0.68 + 0.32 * valueNoise(vec2(alongM * 0.09, acrossM * 5.2));
-        float rollTracks = 0.16 * (innerGear + 0.5 * centerTrack) * fineSkids;
-        rubber = clamp((tdz * (innerGear + outerBogie + centerTrack) * fineSkids * microSkids * 0.86) + rollTracks, 0.0, 0.86);
-        albedo = mix(albedo, vec3(0.030, 0.031, 0.034), rubber);
-        roughness = mix(roughness, 0.42, rubber * 0.78);
-    })";
-
-    const std::string paintAnchor = R"(    // Weather painted markings slightly by surface rubber & micro-wear so paint looks authentic, never plastic
-    float paintWear = (1.0 - 0.45 * rubber) * (0.86 + 0.14 * midN);
-    vec3 whiteCol = vec3(0.76, 0.755, 0.735) * paintWear;
-    vec3 yellowCol = vec3(0.78, 0.56, 0.09) * paintWear;
-    albedo = mix(albedo, whiteCol, whitePaint * 0.92);
-    albedo = mix(albedo, yellowCol, yellowPaint * 0.90);)";
-    const std::string paintRepl = R"(    // Weather crisp ICAO/FAA markings realistically under heavy TDZ rubber & aggregate texture
-    float paintWear = (1.0 - 0.48 * rubber) * (0.88 + 0.12 * midN);
-    vec3 whiteCol = vec3(0.84, 0.835, 0.815) * paintWear;
-    vec3 yellowCol = vec3(0.86, 0.62, 0.10) * paintWear;
-    albedo = mix(albedo, whiteCol, whitePaint * 0.95);
-    albedo = mix(albedo, yellowCol, yellowPaint * 0.93);)";
-
-    auto tryReplace = [&](const std::string& anchor, const std::string& repl) {
-        const auto pos = src.find(anchor);
-        if (pos != std::string::npos) src.replace(pos, anchor.size(), repl);
-    };
-    tryReplace(paintAnchor, paintRepl);
-    tryReplace(rubberAnchor, rubberRepl);
-    tryReplace(surfAnchor, surfRepl);
-    tryReplace(pcfAnchor, pcfRepl);
-}
-
 } // namespace
+
+std::array<bool, 4> RunwayVisuals::evalPapiLights(double approachElevationDeg) noexcept {
+    // ICAO Annex 14 §5.3.5.24 / FAA AC 150/5340-30J standard 3.0 deg PAPI transition angles (inner -> outer):
+    // Box 0 = 3 deg 30' (3.50 deg), Box 1 = 3 deg 10' (3.167 deg),
+    // Box 2 = 2 deg 50' (2.833 deg), Box 3 = 2 deg 30' (2.50 deg).
+    static constexpr double kAnglesDeg[4] = {3.50, 3.0 + 1.0 / 6.0, 3.0 - 1.0 / 6.0, 2.50};
+    return {
+        approachElevationDeg > kAnglesDeg[0],
+        approachElevationDeg > kAnglesDeg[1],
+        approachElevationDeg > kAnglesDeg[2],
+        approachElevationDeg > kAnglesDeg[3],
+    };
+}
 
 std::uint32_t RunwayVisuals::packRunwayIdent(const std::string& ident) noexcept {
     std::uint32_t d0 = 15u, d1 = 15u, lt = 15u;
@@ -288,7 +130,8 @@ RunwayVisuals::MeshBuildStats RunwayVisuals::appendRunwayMesh(
     std::vector<vsg::vec4>& specs,
     std::vector<vsg::vec4>& marks,
     std::vector<std::uint32_t>& opaqueIdx,
-    std::vector<std::uint32_t>& vergeIdx) {
+    std::vector<std::uint32_t>& vergeIdx,
+    std::vector<vsg::vec3>* outFwds) {
 
     MeshBuildStats stats{};
     const double L = std::max(r.lengthM, 100.0);
@@ -310,6 +153,16 @@ RunwayVisuals::MeshBuildStats RunwayVisuals::appendRunwayMesh(
 
     const double rightNorth = -r.dirEast;
     const double rightEast = r.dirNorth;
+
+    // Exact unit ECEF runway forward vector (LE -> HE) for directional threshold/end/centerline/PAPI optics.
+    const vsg::dvec3 leEcef = ellipsoid.convertLatLongAltitudeToECEF(
+        vsg::dvec3(r.leLatRad * kRadToDeg, r.leLonRad * kRadToDeg, static_cast<double>(r.leElevM)));
+    const double heLatRad = r.leLatRad + (L * r.dirNorth) / r.mPerRadLat;
+    const double heLonRad = r.leLonRad + (L * r.dirEast) / r.mPerRadLon;
+    const vsg::dvec3 heEcef = ellipsoid.convertLatLongAltitudeToECEF(
+        vsg::dvec3(heLatRad * kRadToDeg, heLonRad * kRadToDeg, static_cast<double>(r.heElevM)));
+    const vsg::dvec3 fwdEcefD = vsg::length2(heEcef - leEcef) > 1.0 ? vsg::normalize(heEcef - leEcef) : vsg::dvec3(1.0, 0.0, 0.0);
+    const vsg::vec3 fwdEcef(static_cast<float>(fwdEcefD.x), static_cast<float>(fwdEcefD.y), static_cast<float>(fwdEcefD.z));
 
     const auto& catalog = core::RunwayCatalog::global();
     auto emitPoint = [&](double alongM, double acrossM, double dropM, float alpha) -> std::uint32_t {
@@ -335,6 +188,7 @@ RunwayVisuals::MeshBuildStats RunwayVisuals::appendRunwayMesh(
                            static_cast<float>(halfW));
         specs.push_back(specVec);
         marks.emplace_back(packedLe, packedHe, flags, alpha);
+        if (outFwds) outFwds->push_back(fwdEcef);
         return vi;
     };
 
@@ -369,6 +223,54 @@ RunwayVisuals::MeshBuildStats RunwayVisuals::appendRunwayMesh(
             opaqueIdx.push_back(b);
             opaqueIdx.push_back(c);
             opaqueIdx.push_back(d);
+        }
+    }
+    // 1b. Optical 4-unit PAPI (Precision Approach Path Indicator, ICAO Annex 14 §5.3.5.24)
+    //     on the pilot's LEFT side beside each aiming point for lighted paved runways >= 900 m.
+    if (r.lighted && r.paved && L >= 900.0) {
+        static constexpr float kPapiAnglesDeg[4] = {3.50f, 3.1666667f, 2.8333333f, 2.50f};
+        const double aimDist = (L >= 1100.0) ? 305.0 : 185.0;
+        const float papiFlags = static_cast<float>((r.lighted ? 1 : 0) | (r.paved ? 2 : 0) | 4);
+        for (int end = 0; end < 2; ++end) {
+            const float approachSign = (end == 0) ? +1.0f : -1.0f;
+            const double alongPapi = (end == 0) ? (r.leDisplacedM + aimDist) : (L - r.heDisplacedM - aimDist);
+            if (alongPapi < 80.0 || alongPapi > L - 80.0) continue;
+            // Pilot's left side: -acrossM when approaching LE (+1), +acrossM when approaching HE (-1)
+            const double leftSign = (end == 0) ? -1.0 : +1.0;
+            for (int u = 0; u < 4; ++u) {
+                const double acrossCenter = leftSign * (halfW + 15.0 + static_cast<double>(u) * 9.0);
+                const double dNorth = alongPapi * r.dirNorth + acrossCenter * rightNorth;
+                const double dEast = alongPapi * r.dirEast + acrossCenter * rightEast;
+                const double latRad = r.leLatRad + dNorth / r.mPerRadLat;
+                const double lonRad = r.leLonRad + dEast / r.mPerRadLon;
+                const double sFrac = std::clamp(alongPapi / L, 0.0, 1.0);
+                const double hLin = static_cast<double>(r.leElevM) + static_cast<double>(r.heElevM - r.leElevM) * sFrac;
+                const double hBase = catalog.flattenHeightM(latRad, lonRad, hLin, false) + layerLiftM + 0.55;
+                const vsg::dvec3 centerEcef = ellipsoid.convertLatLongAltitudeToECEF(
+                    vsg::dvec3(latRad * kRadToDeg, lonRad * kRadToDeg, hBase));
+                const vsg::dvec3 upE = vsg::normalize(centerEcef);
+                const vsg::dvec3 rightE = vsg::normalize(vsg::cross(fwdEcefD * static_cast<double>(approachSign), upE));
+                const vsg::dvec3 relC = centerEcef - anchorEcef;
+                constexpr double kHalfW = 0.85, kHalfH = 0.55;
+                const vsg::dvec3 corners[4] = {
+                    relC - rightE * kHalfW - upE * kHalfH,
+                    relC + rightE * kHalfW - upE * kHalfH,
+                    relC + rightE * kHalfW + upE * kHalfH,
+                    relC - rightE * kHalfW + upE * kHalfH,
+                };
+                static constexpr float kUv[4][2] = {{-1.0f, -1.0f}, {1.0f, -1.0f}, {1.0f, 1.0f}, {-1.0f, 1.0f}};
+                const std::uint32_t base = static_cast<std::uint32_t>(positions.size());
+                for (int c = 0; c < 4; ++c) {
+                    positions.emplace_back(static_cast<float>(corners[c].x), static_cast<float>(corners[c].y), static_cast<float>(corners[c].z));
+                    normals.emplace_back(static_cast<float>(upE.x), static_cast<float>(upE.y), static_cast<float>(upE.z));
+                    geoms.emplace_back(kUv[c][0], kUv[c][1], kPapiAnglesDeg[u], approachSign);
+                    specs.push_back(specVec);
+                    marks.emplace_back(packedLe, packedHe, papiFlags, 1.0f);
+                    if (outFwds) outFwds->push_back(fwdEcef);
+                }
+                opaqueIdx.push_back(base + 0u); opaqueIdx.push_back(base + 1u); opaqueIdx.push_back(base + 2u);
+                opaqueIdx.push_back(base + 0u); opaqueIdx.push_back(base + 2u); opaqueIdx.push_back(base + 3u);
+            }
         }
     }
     stats.opaqueVertices = static_cast<std::uint32_t>(positions.size()) - baseOpaque;
@@ -447,13 +349,6 @@ RunwayVisuals::RunwayVisuals(vsg::ref_ptr<const vsg::Options>, const std::filesy
 
     auto vert = loadCloudShader(shaderDir, "runway.vert", VK_SHADER_STAGE_VERTEX_BIT);
     auto frag = loadCloudShader(shaderDir, "runway.frag", VK_SHADER_STAGE_FRAGMENT_BIT);
-    if (frag && frag->module && !frag->module->source.empty()) {
-        std::string patched = frag->module->source;
-        enhanceRunwayFragmentShader(patched);
-        auto patchedFrag = vsg::ShaderStage::create(frag->stage, frag->entryPointName, patched, frag->module->hints);
-        patchedFrag->specializationConstants = frag->specializationConstants;
-        frag = patchedFrag;
-    }
     vsg::ShaderStages stages{vert, frag};
     auto compiler = vsg::ShaderCompiler::create();
     if (!vert || !frag || !compiler->supported() || !compiler->compile(stages)) {
@@ -469,7 +364,8 @@ RunwayVisuals::RunwayVisuals(vsg::ref_ptr<const vsg::Options>, const std::filesy
         vsg::DescriptorSetLayouts{setLayout, viewSetLayout},
         vsg::PushConstantRanges{{VK_SHADER_STAGE_VERTEX_BIT, 0, 128}});
 
-    frameUbo_ = vsg::vec4Array::create(4, vsg::vec4(0.0f, 0.0f, 1.0f, 1.0f));
+    frameUbo_ = vsg::vec4Array::create(5, vsg::vec4(0.0f, 0.0f, 1.0f, 1.0f));
+    frameUbo_->set(4, vsg::vec4(4.0e-6f, 0.0f, 0.0f, 0.0f));
     frameUbo_->properties.dataVariance = vsg::DYNAMIC_DATA;
     auto descSet = vsg::DescriptorSet::create(
         setLayout,
@@ -481,6 +377,7 @@ RunwayVisuals::RunwayVisuals(vsg::ref_ptr<const vsg::Options>, const std::filesy
     geoms_ = vsg::vec4Array::create(kMaxVertices, vsg::vec4(0.0f, 0.0f, 1000.0f, 22.5f));
     specs_ = vsg::vec4Array::create(kMaxVertices, vsg::vec4(0.0f, 0.0f, 0.0f, 6.0f));
     marks_ = vsg::vec4Array::create(kMaxVertices, vsg::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+    fwds_ = vsg::vec3Array::create(kMaxVertices, vsg::vec3(1.0f, 0.0f, 0.0f));
     opaqueIndices_ = vsg::uintArray::create(kMaxIndices, 0u);
     vergeIndices_ = vsg::uintArray::create(kMaxIndices / 2u, 0u);
 
@@ -489,10 +386,11 @@ RunwayVisuals::RunwayVisuals(vsg::ref_ptr<const vsg::Options>, const std::filesy
     geoms_->properties.dataVariance = vsg::DYNAMIC_DATA;
     specs_->properties.dataVariance = vsg::DYNAMIC_DATA;
     marks_->properties.dataVariance = vsg::DYNAMIC_DATA;
+    fwds_->properties.dataVariance = vsg::DYNAMIC_DATA;
     opaqueIndices_->properties.dataVariance = vsg::DYNAMIC_DATA;
     vergeIndices_->properties.dataVariance = vsg::DYNAMIC_DATA;
 
-    vsg::DataList sharedVerts{positions_, normals_, geoms_, specs_, marks_};
+    vsg::DataList sharedVerts{positions_, normals_, geoms_, specs_, marks_, fwds_};
 
     opaqueDraw_ = vsg::VertexIndexDraw::create();
     opaqueDraw_->assignArrays(sharedVerts);
@@ -522,23 +420,24 @@ void RunwayVisuals::rebuildBuffer(const vsg::dvec3& anchorEcef, const std::vecto
     anchorEcef_ = anchorEcef;
     anchorXf_->matrix = vsg::translate(anchorEcef_);
 
-    std::vector<vsg::vec3> pos, norm;
+    std::vector<vsg::vec3> pos, norm, fwd;
     std::vector<vsg::vec4> geom, spec, mark;
     std::vector<std::uint32_t> oIdx, vIdx;
-    pos.reserve(std::min<std::size_t>(kMaxVertices, runways.size() * 800u));
+    pos.reserve(std::min<std::size_t>(kMaxVertices, runways.size() * 840u));
     norm.reserve(pos.capacity());
+    fwd.reserve(pos.capacity());
     geom.reserve(pos.capacity());
     spec.reserve(pos.capacity());
     mark.reserve(pos.capacity());
-    oIdx.reserve(runways.size() * 2400u);
+    oIdx.reserve(runways.size() * 2500u);
     vIdx.reserve(runways.size() * 1200u);
 
     for (const auto& r : runways) {
-        if (pos.size() + 1800u > kMaxVertices || oIdx.size() + 6000u > kMaxIndices ||
+        if (pos.size() + 1850u > kMaxVertices || oIdx.size() + 6100u > kMaxIndices ||
             vIdx.size() + 3000u > (kMaxIndices / 2u)) {
             break;
         }
-        appendRunwayMesh(r, *ellipsoid_, anchorEcef_, pos, norm, geom, spec, mark, oIdx, vIdx);
+        appendRunwayMesh(r, *ellipsoid_, anchorEcef_, pos, norm, geom, spec, mark, oIdx, vIdx, &fwd);
     }
 
     const std::size_t nv = std::min<std::size_t>(pos.size(), kMaxVertices);
@@ -551,11 +450,13 @@ void RunwayVisuals::rebuildBuffer(const vsg::dvec3& anchorEcef, const std::vecto
         std::copy_n(geom.data(), nv, geoms_->data());
         std::copy_n(spec.data(), nv, specs_->data());
         std::copy_n(mark.data(), nv, marks_->data());
+        std::copy_n(fwd.data(), nv, fwds_->data());
         positions_->dirty();
         normals_->dirty();
         geoms_->dirty();
         specs_->dirty();
         marks_->dirty();
+        fwds_->dirty();
     }
     if (noi > 0) {
         std::copy_n(oIdx.data(), noi, opaqueIndices_->data());
@@ -572,7 +473,8 @@ void RunwayVisuals::rebuildBuffer(const vsg::dvec3& anchorEcef, const std::vecto
 }
 
 void RunwayVisuals::update(const vsg::dvec3& focusEcef, const vsg::dvec3& eyeEcef,
-                           const vsg::dvec3& sunDirEcef, float daylight, float overcast, double simTimeS) {
+                           const vsg::dvec3& sunDirEcef, float daylight, float overcast, double simTimeS,
+                           double visibilityM, double precipitation) {
     if (!valid_ || !ellipsoid_) return;
 
     const auto& catalog = core::RunwayCatalog::global();
@@ -620,9 +522,13 @@ void RunwayVisuals::update(const vsg::dvec3& focusEcef, const vsg::dvec3& eyeEce
 
     const vsg::dvec3 eyeRel = eyeEcef - anchorEcef_;
     const vsg::dvec3 up = vsg::normalize(anchorEcef_);
-    const Daylight dl = daylightAt(sunDirEcef, up, overcast);
+    const Daylight dl = daylightAt(sunDirEcef, anchorEcef_, overcast, -1.0, visibilityM);
     const vsg::vec3 sunCol = dl.sunColour * dl.sun;
     const float sunVis = std::clamp(daylight, 0.0f, 1.0f);
+    const float betaM = static_cast<float>(koschmiederBetaM(visibilityM));
+    const float precip = std::isfinite(precipitation) ? static_cast<float>(std::clamp(precipitation, 0.0, 1.0)) : 0.0f;
+    const double eyeAltM = std::max(0.0, vsg::length(eyeEcef) - 6371008.8);
+    const double rwyAltM = std::max(0.0, vsg::length(anchorEcef_) - 6371008.8);
 
     frameUbo_->set(0, vsg::vec4(static_cast<float>(sunDirEcef.x), static_cast<float>(sunDirEcef.y),
                                 static_cast<float>(sunDirEcef.z), sunVis));
@@ -632,6 +538,7 @@ void RunwayVisuals::update(const vsg::dvec3& focusEcef, const vsg::dvec3& eyeEce
                                 static_cast<float>(up.z), 1.0f));
     frameUbo_->set(3, vsg::vec4(sunCol.x, sunCol.y, sunCol.z,
                                 dl.sky + dl.ambient * 0.45f));
+    frameUbo_->set(4, vsg::vec4(betaM, precip, static_cast<float>(eyeAltM), static_cast<float>(rwyAltM)));
     frameUbo_->dirty();
 }
 

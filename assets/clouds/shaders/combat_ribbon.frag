@@ -123,8 +123,9 @@ void main() {
     float alpha = clamp((rim * 0.36 + innerMist * 0.28 + ringPulse * 0.30) * env, 0.0, 0.30);
     if (alpha < 1e-3) discard;
     float flash = (1.0 - smoothstep(0.0, 0.20, ageNorm)) * clamp(extra, 0.0, 1.0);
-    vec3 mistCol = mix(vec3(0.84, 0.90, 0.97) * (0.44 + 0.56 * daylight) * v_lighting.w,
+    vec3 lightTint = (dot(frame.flowMeta.yzw, vec3(1.0)) > 0.1) ? frame.flowMeta.yzw : vec3(1.0);
+    vec3 mistCol = mix(vec3(0.84, 0.90, 0.97) * lightTint * (0.44 + 0.56 * daylight) * v_lighting.w,
                        vec3(1.0, 0.82, 0.52), flash * 0.48);
-    vec3 lipGlow = mix(vec3(0.88, 0.93, 1.0) * (0.35 + 0.65 * daylight), vec3(1.0, 0.86, 0.62), flash);
+    vec3 lipGlow = mix(vec3(0.88, 0.93, 1.0) * lightTint * (0.35 + 0.65 * daylight), vec3(1.0, 0.86, 0.62), flash);
     outColor = vec4(mistCol * alpha + lipGlow * ringPulse * env * 0.18, alpha);
 }

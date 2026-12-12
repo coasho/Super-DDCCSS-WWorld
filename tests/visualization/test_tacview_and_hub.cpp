@@ -3,8 +3,10 @@
 #include "visualization/scene/AviationPbr.h"
 #include "visualization/scene/CameraController.h"
 #include "visualization/scene/CarrierVisuals.h"
+#include "visualization/scene/Clouds.h"
 #include "visualization/scene/RunwayVisuals.h"
 #include "visualization/scene/Sky.h"
+#include "visualization/scene/SkyDome.h"
 #include "visualization/scene/VehicleVisuals.h"
 #include "visualization/ui/AvionicsMfdGui.h"
 #include "visualization/ui/Colour.h"
@@ -14,6 +16,8 @@
 #include "visualization/ui/ScenarioHubGui.h"
 #include "visualization/ui/ViewerControls.h"
 #include "visualization/ui/ViewerPrefs.h"
+#include "visualization/vfx/effects/Exhaust.h"
+#include "visualization/vfx/effects/GpuParticles.h"
 #include "visualization/vfx/effects/TacviewRibbon.h"
 
 #include <catch2/catch_approx.hpp>
@@ -1965,4 +1969,213 @@ def deploy(sim):
         empty.pythonCode = "SCENARIO_META = {\"title\": \"空地球\"}\ndef setup(sim):\n    pass\n";
         CHECK(hub->previewEntityCount(empty) == 0u);
     }
+}
+
+TEST_CASE("Pass 25 physical atmospheric optics, SkyDome radiative transfer and Koschmieder path", "[render][pass25]") {
+    // 1. Kasten-Young solar airmass reddening, geometric horizon dip at high altitude, stratospheric sky darkening
+    const vsg::dvec3 zenith(0.0, 0.0, 1.0);
+    const auto sunAtDeg = [](double elDeg) {
+        const double r = elDeg * kDegToRad;
+        return vsg::dvec3(std::cos(r), 0.0, std::sin(r));
+    };
+
+    const auto noon = world::daylightAt(sunAtDeg(55.0), zenith, 0.0, 0.0, 50000.0);
+    const auto sunset = world::daylightAt(sunAtDeg(2.5), zenith, 0.0, 0.0, 50000.0);
+    const auto overcastNoon = world::daylightAt(sunAtDeg(55.0), zenith, 0.95, 0.0, 15000.0);
+    const auto stratoNoon = world::daylightAt(sunAtDeg(55.0), zenith, 0.0, 22000.0, 50000.0);
+
+    CHECK(noon.sun > 0.7f);
+    CHECK(sunset.sun > 0.05f);
+    CHECK(sunset.sun < noon.sun * 0.7f);
+    // Low sun must strongly redden through Rayleigh + Chappuis ozone extinction (R/B ratio >> noon)
+    const float noonRB = noon.sunColour.r / std::max(noon.sunColour.b, 1e-4f);
+    const float sunsetRB = sunset.sunColour.r / std::max(sunset.sunColour.b, 1e-4f);
+    CHECK(sunsetRB > noonRB * 1.6f);
+    // Overcast attenuates direct sun while preserving diffuse ambient/sky fill
+    CHECK(overcastNoon.sun < noon.sun * 0.25f);
+    CHECK(overcastNoon.ambient > 0.1f);
+    // Stratospheric sky scatter drops dramatically above 20 km (~exp(-22/8) < 0.07)
+    CHECK(stratoNoon.sky < noon.sky * 0.25f);
+
+    // Geometric horizon dip: at -2.5 deg below sea-level horizon, ground is dark but 18 km altitude sees sunlit sun!
+    const auto groundBelowHorizon = world::daylightAt(sunAtDeg(-2.5), zenith, 0.0, 0.0, 50000.0);
+    const auto hiAltHorizon = world::daylightAt(sunAtDeg(-2.5), vsg::dvec3(0.0, 0.0, 6371000.0 + 18000.0), 0.0, -1.0, 50000.0);
+    CHECK(groundBelowHorizon.sun < 0.02f);
+    CHECK(hiAltHorizon.sun > 0.10f);
+
+    // Koschmieder extinction & exact two-scale-height exponential optical path
+    CHECK(world::koschmiederBetaM(2000.0) > world::koschmiederBetaM(50000.0) * 15.0);
+    const double pathLow = world::exponentialOpticalPathM(20000.0, 0.0, 0.0, 1200.0);
+    const double pathHigh = world::exponentialOpticalPathM(20000.0, 10000.0, 10000.0, 1200.0);
+    const double pathSlant = world::exponentialOpticalPathM(20000.0, 0.0, 10000.0, 1200.0);
+    CHECK(pathLow == Catch::Approx(20000.0).margin(1.0));
+    CHECK(pathHigh < 10.0);
+    CHECK(pathSlant > pathHigh);
+    CHECK(pathSlant < pathLow * 0.2);
+
+    // 2. SkyDome physical radiance: stratospheric zenith darkens, sunset horizon reddens, haze whitens, night is dark
+    const vsg::vec3 viewZenith(0.0f, 0.0f, 1.0f);
+    const vsg::vec3 viewHorizonSun(0.996f, 0.0f, 0.087f);
+    const vsg::vec3 sunHigh(0.5f, 0.0f, 0.866f);
+    const vsg::vec3 sunLow(0.999f, 0.0f, 0.044f);
+    const vsg::vec3 sunNight(0.94f, 0.0f, -0.34f);
+
+    const vsg::vec3 zSea = world::SkyDome::radianceAt(viewZenith, sunHigh, 0.0, 50000.0, 0.0);
+    const vsg::vec3 zStrato = world::SkyDome::radianceAt(viewZenith, sunHigh, 22000.0, 50000.0, 0.0);
+    const vsg::vec3 hClear = world::SkyDome::radianceAt(viewHorizonSun, sunLow, 0.0, 50000.0, 0.0);
+    const vsg::vec3 zHazy = world::SkyDome::radianceAt(viewZenith, sunHigh, 0.0, 3000.0, 0.0);
+    const vsg::vec3 zNight = world::SkyDome::radianceAt(viewZenith, sunNight, 0.0, 50000.0, 0.0);
+
+    CHECK(zSea.z > zSea.x);                 // Rayleigh blue zenith at sea level
+    CHECK(vsg::length(zStrato) < vsg::length(zSea) * 0.28f); // Deep dark indigo stratosphere at 22 km
+    CHECK(hClear.x > hClear.z);             // Warm sunset sky toward low sun
+    CHECK((zHazy.x / std::max(zHazy.z, 1e-4f)) > (zSea.x / std::max(zSea.z, 1e-4f))); // Mie haze desaturates blue
+    CHECK(vsg::length(zNight) < 0.08f);     // Astronomical night is dark
+
+    // GPU SkyDome GLSL shader builds cleanly without Vulkan device
+    auto opts = vsg::Options::create();
+    world::SkyDome dome(opts, vsg::dvec3(0.5, 0.0, 0.866));
+    REQUIRE(dome.node());
+    dome.setWeather(12000.0, 0.45);
+    dome.update(vsg::dvec3(0.0, 0.0, 6371000.0 + 15000.0));
+}
+
+TEST_CASE("Pass 25 ICAO PAPI optical glide path, runway shaders, EMALS steam, ocean whitecaps, exhaust and Wilson cloud", "[render][pass25]") {
+    // 1. ICAO Annex 14 4-unit PAPI optical transition angles (3.50 / 3.167 / 2.833 / 2.50 deg)
+    const auto pHigh = world::RunwayVisuals::evalPapiLights(4.0);
+    const auto pSlHigh = world::RunwayVisuals::evalPapiLights(3.30);
+    const auto pOnGlide = world::RunwayVisuals::evalPapiLights(3.0);
+    const auto pSlLow = world::RunwayVisuals::evalPapiLights(2.65);
+    const auto pLow = world::RunwayVisuals::evalPapiLights(2.0);
+    CHECK((pHigh == std::array<bool, 4>{true, true, true, true}));       // 4W
+    CHECK((pSlHigh == std::array<bool, 4>{false, true, true, true}));    // 1R 3W (innermost 3.5 deg is Red)
+    CHECK((pOnGlide == std::array<bool, 4>{false, false, true, true}));  // 2R 2W on 3.0 deg glide
+    CHECK((pSlLow == std::array<bool, 4>{false, false, false, true}));   // 3R 1W
+    CHECK((pLow == std::array<bool, 4>{false, false, false, false}));    // 4R
+
+    // Runway mesh emits unit forward vectors & PAPI geometry and live runway.vert/frag compile cleanly
+    auto ell = vsg::EllipsoidModel::create();
+    core::RunwaySpec rwy{};
+    rwy.icao = "KSFO";
+    rwy.leIdent = "10L";
+    rwy.heIdent = "28R";
+    rwy.leLatRad = 37.628 * kDegToRad;
+    rwy.leLonRad = -122.393 * kDegToRad;
+    rwy.heLatRad = 37.613 * kDegToRad;
+    rwy.heLonRad = -122.357 * kDegToRad;
+    rwy.leElevM = 4.0f;
+    rwy.heElevM = 4.0f;
+    rwy.lengthM = 3618.0;
+    rwy.widthM = 61.0f;
+    rwy.surface = core::RunwaySurface::Asphalt;
+    rwy.paved = true;
+    rwy.lighted = true;
+    std::vector<vsg::vec3> rPos, rNorm, rFwds;
+    std::vector<vsg::vec4> rGeom, rSpec, rMark;
+    std::vector<std::uint32_t> rOIdx, rVIdx;
+    const vsg::dvec3 anchor = ell->convertLatLongAltitudeToECEF(vsg::dvec3(37.62, -122.375, 4.0));
+    const auto rStats = world::RunwayVisuals::appendRunwayMesh(rwy, *ell, anchor, rPos, rNorm, rGeom, rSpec, rMark, rOIdx, rVIdx, &rFwds);
+    CHECK(rStats.opaqueVertices > 100u);
+    REQUIRE(rFwds.size() == rPos.size());
+    int papiVerts = 0;
+    for (std::size_t i = 0; i < rPos.size(); ++i) {
+        CHECK(vsg::length(rFwds[i]) == Catch::Approx(1.0f).margin(0.02f));
+        if (rSpec[i].w >= 3.5f) ++papiVerts;
+    }
+    CHECK(papiVerts >= 32); // 8 PAPI optical boxes (4 per runway end)
+
+    const std::filesystem::path shaderDir = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "clouds" / "shaders";
+    if (std::filesystem::exists(shaderDir / "runway.frag")) {
+        auto opts = vsg::Options::create();
+        world::RunwayVisuals rv(opts, shaderDir, ell);
+        CHECK(rv.valid());
+    }
+
+    // 2. Carrier catapult steam physics: ZERO steam on EMALS (CVN-78, CV-18) and STOBAR (CV-16);
+    //    ambient temp/RH-scaled steam on C-13 steam catapults (CVN-68)
+    const effects::CarrierGeometry cGeom{};
+    effects::CarrierVisualOverlayState cOv{};
+    cOv.catapultFiring[0] = true;
+    cOv.catapultShuttleProgress[0] = 0.55;
+    cOv.catapultFiring[1] = true;
+    cOv.catapultShuttleProgress[1] = 0.35;
+    std::vector<vsg::vec3> sVerts(world::CarrierVisuals::kSteamVertexCount);
+    std::vector<vsg::vec4> sCols(world::CarrierVisuals::kSteamVertexCount);
+
+    const auto idFord = world::CarrierVisuals::resolveCarrierIdentity("CVN-78");
+    world::CarrierVisuals::fillCatapultSteamVertices(cGeom, cOv, 10.0, sVerts.data(), sCols.data(), sVerts.size(), &idFord, 280.0, 0.85);
+    float maxFordAlpha = 0.0f;
+    for (const auto& c : sCols) maxFordAlpha = std::max(maxFordAlpha, c.a);
+    CHECK(maxFordAlpha == 0.0f);
+
+    const auto idFujian = world::CarrierVisuals::resolveCarrierIdentity("CV-18");
+    world::CarrierVisuals::fillCatapultSteamVertices(cGeom, cOv, 10.0, sVerts.data(), sCols.data(), sVerts.size(), &idFujian, 280.0, 0.85);
+    float maxFujianAlpha = 0.0f;
+    for (const auto& c : sCols) maxFujianAlpha = std::max(maxFujianAlpha, c.a);
+    CHECK(maxFujianAlpha == 0.0f);
+
+    const auto idNimitz = world::CarrierVisuals::resolveCarrierIdentity("CVN-68");
+    world::CarrierVisuals::fillCatapultSteamVertices(cGeom, cOv, 10.0, sVerts.data(), sCols.data(), sVerts.size(), &idNimitz, 276.0, 0.90);
+    float maxNimitzColdAlpha = 0.0f;
+    for (const auto& c : sCols) maxNimitzColdAlpha = std::max(maxNimitzColdAlpha, c.a);
+    world::CarrierVisuals::fillCatapultSteamVertices(cGeom, cOv, 10.0, sVerts.data(), sCols.data(), sVerts.size(), &idNimitz, 308.0, 0.25);
+    float maxNimitzHotAlpha = 0.0f;
+    for (const auto& c : sCols) maxNimitzHotAlpha = std::max(maxNimitzHotAlpha, c.a);
+    CHECK(maxNimitzColdAlpha > 0.25f);
+    CHECK(maxNimitzHotAlpha > 0.05f);
+    CHECK(maxNimitzColdAlpha > maxNimitzHotAlpha * 1.4f);
+
+    // 3. Monahan & O'Muircheartaigh (1980) ocean whitecap fraction: strictly 0 in Beaufort 0..2, monotonic above onset
+    CHECK(world::Clouds::oceanWhitecapCover(0.0) == 0.0);
+    CHECK(world::Clouds::oceanWhitecapCover(2.0) == 0.0);
+    CHECK(world::Clouds::oceanWhitecapCover(3.3) == 0.0);
+    const double wc5 = world::Clouds::oceanWhitecapCover(5.5);
+    const double wc9 = world::Clouds::oceanWhitecapCover(8.5);
+    const double wc13 = world::Clouds::oceanWhitecapCover(12.5);
+    const double wc18 = world::Clouds::oceanWhitecapCover(17.5);
+    const double wc24 = world::Clouds::oceanWhitecapCover(23.5);
+    CHECK(wc5 > 0.0);
+    CHECK(wc9 > wc5);
+    CHECK(wc13 > wc9);
+    CHECK(wc18 > wc13);
+    CHECK(wc24 > wc18);
+    CHECK(wc24 <= 0.30);
+
+    // 4. Exhaust: dead windmilling engine suppresses fake glow/shimmer; live atmosphere alters ambient density row
+    auto opts = vsg::Options::create();
+    world::Exhaust exhaust(2, opts);
+    REQUIRE(exhaust.valid());
+    sim::VehicleState st{};
+    st.engineCount = 1;
+    st.engineN2[0] = 38.0; // Windmilling core RPM in flight
+    st.airspeedTrueMs = 220.0;
+    st.altitudeMslM = 3000.0;
+    ipc::TacticalPropulsionExtWireV1 propDead{};
+    propDead.engineCount = 1;
+    propDead.engineN2[0] = 38.0f;
+    propDead.thrustN[0] = 0.0f;
+    propDead.fuelFlowKgS[0] = 0.0f;
+    CHECK_FALSE(exhaust.set(0, 0, 0.4, 0.4, st, 0, world::Exhaust::Kind{}, &propDead));
+
+    ipc::TacticalPropulsionExtWireV1 propLive = propDead;
+    propLive.engineN2[0] = 92.0f;
+    propLive.thrustN[0] = 55000.0f;
+    propLive.fuelFlowKgS[0] = 1.25f;
+    exhaust.setAtmosphere(250.0, 102000.0);
+    REQUIRE(exhaust.set(0, 0, 0.4, 0.4, st, 0, world::Exhaust::Kind{}, &propLive));
+    const float coldDensity = exhaust.rows()->at(9).x;
+    exhaust.setAtmosphere(315.0, 99000.0);
+    REQUIRE(exhaust.set(0, 0, 0.4, 0.4, st, 0, world::Exhaust::Kind{}, &propLive));
+    const float hotDensity = exhaust.rows()->at(9).x;
+    CHECK(coldDensity > hotDensity * 1.20f);
+
+    // 5. Wilson blast adiabatic rarefaction condensation physics
+    const double wilsonHumidSea = world::GpuParticles::wilsonCondensationFactor(200.0, 0.85);
+    const double wilsonDryDesert = world::GpuParticles::wilsonCondensationFactor(200.0, 0.15);
+    const double wilsonMidAlt = world::GpuParticles::wilsonCondensationFactor(5000.0, 0.65);
+    const double wilsonStrato = world::GpuParticles::wilsonCondensationFactor(15000.0, 0.85);
+    CHECK(wilsonHumidSea > 0.75);
+    CHECK(wilsonDryDesert == 0.0);
+    CHECK(wilsonMidAlt < wilsonHumidSea * 0.5);
+    CHECK(wilsonStrato == 0.0);
 }

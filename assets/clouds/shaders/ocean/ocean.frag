@@ -316,18 +316,19 @@ void main() {
   // (at least a quarter of Cox & Munk's: the capillaries finer than the smallest cascade are always there - with none,
   // the glints near the eye were the smallest cascade's texels, magnified into squares)
   vec2 sigmaSq = (variance + max(OCEAN_COX_MUNK - resolved, 0.25 * OCEAN_COX_MUNK)) * rough * rough + 2e-5;
-  // Breaking-crest whitecaps + domain-warped organic cellular breakup (zero periodic diagonal foam stripes!)
+  // Breaking-crest whitecaps + domain-warped organic cellular breakup (zero periodic diagonal foam stripes,
+  // and strictly zero whitecaps below the Monahan 3.5 m/s breaking threshold on Beaufort 0-2 calm seas!)
   {
     float cover = clamp(P_oceanFoam.w * rough * rough, 0.0, 0.32);
-    if (farSea) {
+    if (cover <= 1e-5) {
+      foam = 0.0;
+    } else if (farSea) {
       foam = cover * 0.85;
     } else {
       float statFoam = 0.0;
-      if (cover > 1e-4) {
-        float threshold = -sqrt(2.0 * max(divWhole, 1e-8)) * erfinvApprox(1.0 - 2.0 * cover);
-        float local = sqrt(2.0 * (divVariance + 0.05 * divWhole + 1e-8));
-        statFoam = 0.5 * erfcApprox((divMean - threshold) / local);
-      }
+      float threshold = -sqrt(2.0 * max(divWhole, 1e-8)) * erfinvApprox(1.0 - 2.0 * cover);
+      float local = sqrt(2.0 * (divVariance + 0.05 * divWhole + 1e-8));
+      statFoam = 0.5 * erfcApprox((divMean - threshold) / local);
       // Multi-directional domain-warped coordinates decorrelate FFT cascade tile periodicity at 80-300 m altitude
       float cw = cos(OCEAN_WIND_ANGLE), sw = sin(OCEAN_WIND_ANGLE);
       vec2 windDrift = vec2(cw, sw) * (OCEAN_TIME * 0.38);
@@ -340,7 +341,8 @@ void main() {
       float macroB = valueNoise(rotM2 * (foamCoord / 109.0) + vec2(41.2, 11.8));
       float macroPatch = mix(0.28, 1.38, smoothstep(0.18, 0.84, 0.58 * macroA + 0.42 * macroB));
       float nearLace = 1.0 - smoothstep(1800.0, 9500.0, t);
-      float rawCrest = max(statFoam, smoothstep(0.18, 0.76, fftFoam) * 0.82);
+      float foamGate = smoothstep(0.0, 0.0015, cover);
+      float rawCrest = max(statFoam, smoothstep(0.18, 0.76, fftFoam) * 0.82 * foamGate);
       // Irregular lacy ocean whitecaps (never periodic parallel stripes!)
       float crispFoam = smoothstep(0.28, 0.82, rawCrest * macroPatch * mix(1.0, 0.35 + 1.25 * lace, nearLace));
       // Organic meandering sea-foam wisps (strongly domain-warped, zero straight parallel lanes)
@@ -631,17 +633,29 @@ void main() {
   vec3 oceanScale = mix(P_oceanLight.rgb, vec3(lightLum), 0.42);
   vec3 color = own / white * oceanScale;
   {
-    const vec3 betaR = vec3(5.8e-6, 13.5e-6, 33.1e-6);
-    const float betaM = 4.0e-6, scaleHeight = 8000.0, g = 0.76, multi = 0.9;
+    // Exact two-scale-height exponential aerial perspective (H_R = 8000 m, H_M = 1200 m) with live Koschmieder betaM
+    const vec3 betaR = vec3(5.802e-6, 13.558e-6, 33.100e-6);
+    float betaM = max(P_oceanHaze.w, 1.5e-6);
     float cosZenith = max(abs(dot(d, up)), 0.02);
-    float path = min(t, scaleHeight / cosZenith);
-    vec3 betaT = betaR + vec3(betaM);
-    vec3 fex = exp(-betaT * path);
+    float eyeAlt = max(P_camera.w, 0.0);
+    float dR = eyeAlt / 8000.0;
+    float pathR = (dR > 1e-3) ? (t * (1.0 - exp(-dR)) / dR) : (t * (1.0 - 0.5 * dR));
+    float dM = eyeAlt / 1200.0;
+    float pathM = (dM > 1e-3) ? (t * (1.0 - exp(-dM)) / dM) : (t * (1.0 - 0.5 * dM));
+    pathR = min(pathR, 8000.0 / cosZenith);
+    pathM = min(pathM, 1200.0 / cosZenith);
+    vec3 tauR = betaR * pathR;
+    vec3 tauM = vec3(betaM * pathM);
+    vec3 tauT = max(tauR + tauM, vec3(1e-7));
+    vec3 fex = exp(-tauT);
     float cosTheta = dot(d, sunDirection);
     float phaseR = 0.0596831 * (1.0 + cosTheta * cosTheta);
-    float denom = max(1.0 + g * g - 2.0 * g * cosTheta, 1e-4);
-    float phaseM = 0.1193662 * (1.0 - g * g) / (denom * sqrt(denom));
-    vec3 haze = (betaR * (phaseR + multi * (1.0 - cosZenith)) + vec3(betaM * phaseM)) / betaT * P_oceanHaze.rgb * (1.0 - fex);
+    float g = mix(0.76, 0.62, clamp((betaM - 4.0e-6) / 6.0e-4, 0.0, 1.0));
+    float gg = g * g;
+    float denom = max(1.0 + gg - 2.0 * g * cosTheta, 1e-4);
+    float phaseM = 0.1193662 * (1.0 - gg) * (1.0 + cosTheta * cosTheta) / ((2.0 + gg) * denom * sqrt(denom));
+    const float multi = 0.85;
+    vec3 haze = (tauR * (phaseR + multi * (1.0 - cosZenith)) + tauM * phaseM) / tauT * P_oceanHaze.rgb * (vec3(1.0) - fex);
     color = shoulder(color * fex + haze * (1.0 - seen));
   }
 
