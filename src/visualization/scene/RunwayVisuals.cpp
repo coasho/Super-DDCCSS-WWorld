@@ -386,8 +386,9 @@ RunwayVisuals::RunwayVisuals(vsg::ref_ptr<const vsg::Options>, const std::filesy
         vsg::DescriptorSetLayouts{setLayout, viewSetLayout},
         vsg::PushConstantRanges{{VK_SHADER_STAGE_VERTEX_BIT, 0, 128}});
 
-    frameUbo_ = vsg::vec4Array::create(5, vsg::vec4(0.0f, 0.0f, 1.0f, 1.0f));
+    frameUbo_ = vsg::vec4Array::create(6, vsg::vec4(0.0f, 0.0f, 1.0f, 1.0f));
     frameUbo_->set(4, vsg::vec4(4.0e-6f, 0.0f, 0.0f, 0.0f));
+    frameUbo_->set(5, vsg::vec4(1.0f, 0.0f, 0.0f, 0.0f));
     frameUbo_->properties.dataVariance = vsg::DYNAMIC_DATA;
     auto descSet = vsg::DescriptorSet::create(
         setLayout,
@@ -496,7 +497,7 @@ void RunwayVisuals::rebuildBuffer(const vsg::dvec3& anchorEcef, const std::vecto
 
 void RunwayVisuals::update(const vsg::dvec3& focusEcef, const vsg::dvec3& eyeEcef,
                            const vsg::dvec3& sunDirEcef, float daylight, float overcast, double simTimeS,
-                           double visibilityM, double precipitation) {
+                           double visibilityM, double precipitation, float brightnessScale) {
     if (!valid_ || !ellipsoid_) return;
 
     const auto& catalog = core::RunwayCatalog::global();
@@ -560,7 +561,9 @@ void RunwayVisuals::update(const vsg::dvec3& focusEcef, const vsg::dvec3& eyeEce
                                 static_cast<float>(up.z), 1.0f));
     frameUbo_->set(3, vsg::vec4(sunCol.x, sunCol.y, sunCol.z,
                                 dl.sky * 1.15f + dl.ambient * 0.72f));
+    const float envDim = std::isfinite(brightnessScale) ? std::clamp(brightnessScale, 0.05f, 2.0f) : 1.0f;
     frameUbo_->set(4, vsg::vec4(betaM, precip, static_cast<float>(eyeAltM), static_cast<float>(rwyAltM)));
+    frameUbo_->set(5, vsg::vec4(envDim, 0.0f, 0.0f, 0.0f));
     frameUbo_->dirty();
 }
 

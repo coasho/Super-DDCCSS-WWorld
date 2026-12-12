@@ -172,7 +172,8 @@ void main() {
   float front = cloudStart(c.a, false);
   if (front > 1e8) discard;
   gl_FragDepth = depthAt(front);
-  outColor = vec4((agx(c.rgb / c.a * exposure) + P_night.rgb) * c.a, c.a);
+  float envBrightness = (P_oceanLight.w > 0.001) ? P_oceanLight.w : 1.0;
+  outColor = vec4((agx(c.rgb / c.a * exposure) + P_night.rgb) * envBrightness * c.a, c.a);
 #else
   if (c.a < 0.98) discard;
   float front = cloudStart(c.a, true);

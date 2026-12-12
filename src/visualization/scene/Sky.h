@@ -63,8 +63,11 @@ void utcOf(double unixSeconds, int& dayOfYear, double& utcHours);
 /// `eyeAltM` (< 0 infers from `upEcef` when |upEcef| > 1e6 m) and `visibilityM` / `overcast` are also published
 /// into the zero-intensity `"atmo"` carrier ambient slot so terrain (`Scattering`) and aircraft (`AviationPbr`)
 /// share one unified live Koschmieder/Rayleigh atmosphere. `groundColour` sets maritime ocean vs. land bounce tint.
+/// `groundColour` sets maritime ocean vs. land bounce tint. `brightnessScale` scales the linear light
+/// intensities uniformly (1.0 in Realistic mode; dimmed in Tacview mode so full-bright entities pop).
 void setDaylight(vsg::Node* sunLight, const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, double overcast = 0.0,
                  double visibilityM = 50000.0, double eyeAltM = -1.0,
-                 const vsg::vec3& groundColour = vsg::vec3(0.70f, 0.66f, 0.58f));
+                 const vsg::vec3& groundColour = vsg::vec3(0.70f, 0.66f, 0.58f),
+                 float brightnessScale = 1.0f);
 
 } // namespace fsim::world

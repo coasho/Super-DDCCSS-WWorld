@@ -1,5 +1,6 @@
 // Req #4 Tacview-Style Observation Mode & AI-Era Scenario Hub Unit Tests (CPU-only, no Vulkan device required).
 
+#include "visualization/scene/Atmosphere.h"
 #include "visualization/scene/AviationPbr.h"
 #include "visualization/scene/CameraController.h"
 #include "visualization/scene/CarrierVisuals.h"
@@ -2242,4 +2243,114 @@ TEST_CASE("Pass 30 optical canopy PBR, unified live Koschmieder scattering, mari
     const std::string exhaustSrc(world::Exhaust::marchSource());
     CHECK(exhaustSrc.find("plumeExpose") != std::string::npos);
     CHECK(exhaustSrc.find("plumeAgx") == std::string::npos);
+}
+
+TEST_CASE("Tacview 3-tier luminance hierarchy dims Earth (-5) and 3-D layers (-3) while keeping entities full-bright and missile sizing restored",
+          "[tacview][render][pass31]") {
+    auto opts = vsg::Options::create();
+    auto ell = vsg::EllipsoidModel::create();
+    auto compiler = vsg::ShaderCompiler::create();
+    REQUIRE(compiler);
+    REQUIRE(compiler->supported());
+
+    // 1. Pre-Pass-28 missile Tacview sizing restored: 44 px target span (not inflated 58 px), fighters 68 px
+    const double fovY = 45.0 * kDegToRad;
+    const double distM = 10000.0;
+    const double mslR = 1.85;
+    const double jetR = 7.5;
+    const double mslScale = world::VehicleVisuals::computeTacviewScale(distM, fovY, 1080.0, mslR, true);
+    const double jetScale = world::VehicleVisuals::computeTacviewScale(distM, fovY, 1080.0, jetR, false);
+    const double mslPx = (2.0 * mslR * mslScale) / (2.0 * distM * std::tan(0.5 * fovY)) * 1080.0;
+    const double jetPx = (2.0 * jetR * jetScale) / (2.0 * distM * std::tan(0.5 * fovY)) * 1080.0;
+    CHECK(mslPx > 40.0);
+    CHECK(mslPx < 50.0); // ~46.8 px with depthCue at 10 km (was inflated > 61 px at baseTargetPx=58)
+    CHECK(jetPx > 65.0);
+    CHECK(jetPx < 76.0);
+    CHECK(mslPx < jetPx * 0.72);
+
+    // 2. Tier 1 (Earth environment) linear dimming: 1.0x in Realistic, 0.22x linear (~0.50 sRGB / -5/10) in Tacview
+    auto sunNode = world::createSunLight(172, 12.0);
+    REQUIRE(sunNode);
+    const vsg::dvec3 zenith(0.0, 0.0, 1.0);
+    const vsg::dvec3 sunDir = vsg::normalize(vsg::dvec3(0.4, 0.0, 0.9));
+    world::setDaylight(sunNode.get(), sunDir, zenith, 0.0, 50000.0, 5000.0, vsg::vec3(0.66f, 0.63f, 0.56f), 1.0f);
+
+    auto readLightIntensities = [&](float& outSun, float& outSky, float& outGround, float& outAmb, float& outAtmo) {
+        auto* grp = dynamic_cast<vsg::Group*>(sunNode.get());
+        REQUIRE(grp != nullptr);
+        for (auto& ch : grp->children) {
+            if (auto* d = dynamic_cast<vsg::DirectionalLight*>(ch.get())) {
+                if (d->name == "sun") outSun = d->intensity;
+                else if (d->name == "sky") outSky = d->intensity;
+                else if (d->name == "ground") outGround = d->intensity;
+            } else if (auto* a = dynamic_cast<vsg::AmbientLight*>(ch.get())) {
+                if (a->name == "atmo") outAtmo = a->intensity;
+                else outAmb = a->intensity;
+            }
+        }
+    };
+    float sunFull = 0.0f, skyFull = 0.0f, gndFull = 0.0f, ambFull = 0.0f, atmoFull = 0.0f;
+    readLightIntensities(sunFull, skyFull, gndFull, ambFull, atmoFull);
+    CHECK(sunFull > 0.5f);
+
+    world::setDaylight(sunNode.get(), sunDir, zenith, 0.0, 50000.0, 5000.0, vsg::vec3(0.66f, 0.63f, 0.56f), 0.22f);
+    float sunDim = 0.0f, skyDim = 0.0f, gndDim = 0.0f, ambDim = 0.0f, atmoDim = 0.0f;
+    readLightIntensities(sunDim, skyDim, gndDim, ambDim, atmoDim);
+    CHECK(sunDim == Catch::Approx(sunFull * 0.22f).epsilon(1e-4));
+    CHECK(skyDim == Catch::Approx(skyFull * 0.22f).epsilon(1e-4));
+    CHECK(gndDim == Catch::Approx(gndFull * 0.22f).epsilon(1e-4));
+    CHECK(ambDim == Catch::Approx(ambFull * 0.22f).epsilon(1e-4));
+    CHECK(atmoDim == Catch::Approx(1.0e-6f)); // Atmospheric telemetry carrier untouched
+
+    // 3. SkyDome, Atmosphere, and CarrierVisuals brightness scale controls default to 1.0 and clamp cleanly
+    world::SkyDome skyDome(opts, sunDir);
+    CHECK(skyDome.brightnessScale() == Catch::Approx(1.0f));
+    skyDome.setBrightnessScale(0.22f);
+    CHECK(skyDome.brightnessScale() == Catch::Approx(0.22f));
+    skyDome.setBrightnessScale(-5.0f);
+    CHECK(skyDome.brightnessScale() == Catch::Approx(0.05f));
+
+    world::Atmosphere atmoShell(opts, ell, sunDir);
+    CHECK(atmoShell.brightnessScale() == Catch::Approx(1.0f));
+    atmoShell.setBrightnessScale(0.22f);
+    CHECK(atmoShell.brightnessScale() == Catch::Approx(0.22f));
+
+    world::CarrierVisuals carrierVis(opts);
+    CHECK(carrierVis.brightnessScale() == Catch::Approx(1.0f));
+    carrierVis.setBrightnessScale(0.22f);
+    CHECK(carrierVis.brightnessScale() == Catch::Approx(0.22f));
+
+    // 4. Tier 2 (3-D tactical layers) shader & runway shader compile cleanly with Tacview luminance hierarchy
+    auto readFileStr = [](const std::filesystem::path& p) {
+        std::ifstream ifs(p, std::ios::binary);
+        REQUIRE(ifs.good());
+        return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    };
+#ifdef FSIM_TEST_AIRCRAFT_DIR
+    const std::filesystem::path shaderRoot = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "clouds" / "shaders";
+#else
+    const std::filesystem::path shaderRoot = std::filesystem::path("assets") / "clouds" / "shaders";
+#endif
+    const std::string tvFragSrc = readFileStr(shaderRoot / "tactical_volume.frag");
+    CHECK(tvFragSrc.find("tacviewLumaMul = mix(1.0, 0.46, isTacview)") != std::string::npos);
+    {
+        auto vs = vsg::ShaderStage::create(VK_SHADER_STAGE_VERTEX_BIT, "main",
+                                           readFileStr(shaderRoot / "tactical_volume.vert"));
+        auto fs = vsg::ShaderStage::create(VK_SHADER_STAGE_FRAGMENT_BIT, "main", tvFragSrc);
+        vsg::ShaderStages st{vs, fs};
+        CHECK(compiler->compile(st));
+    }
+    const std::string rwyFragSrc = readFileStr(shaderRoot / "runway.frag");
+    CHECK(rwyFragSrc.find("frame.envScale.x") != std::string::npos);
+    {
+        auto vs = vsg::ShaderStage::create(VK_SHADER_STAGE_VERTEX_BIT, "main",
+                                           readFileStr(shaderRoot / "runway.vert"));
+        auto fs = vsg::ShaderStage::create(VK_SHADER_STAGE_FRAGMENT_BIT, "main", rwyFragSrc);
+        vsg::ShaderStages st{vs, fs};
+        CHECK(compiler->compile(st));
+    }
+    const std::string oceanFragSrc = readFileStr(shaderRoot / "ocean" / "ocean.frag");
+    CHECK(oceanFragSrc.find("P_oceanLight.w") != std::string::npos);
+    const std::string composeFragSrc = readFileStr(shaderRoot / "composite.frag");
+    CHECK(composeFragSrc.find("P_oceanLight.w") != std::string::npos);
 }

@@ -37,6 +37,10 @@ public:
     /// Synchronize live weather visibility (m, Koschmieder Mie turbidity) and cloud overcast fraction (0..1).
     void setWeather(double visibilityM, double overcast) noexcept;
 
+    /// Linear radiance multiplier (1.0 in Realistic mode; dimmed in Tacview to separate Earth from entities).
+    void setBrightnessScale(float scale) noexcept;
+    float brightnessScale() const noexcept { return brightnessScale_; }
+
     /// Pure-CPU evaluation of the physical sky radiance (linear sRGB, tone-mapped for display)
     /// for a unit view ray `viewDirLocal` and unit sun vector `sunDirLocal` in local ENU (+z up).
     static vsg::vec3 radianceAt(const vsg::vec3& viewDirLocal, const vsg::vec3& sunDirLocal,
@@ -55,10 +59,12 @@ private:
     double radius_;
     double visibilityM_ = 50000.0;
     double overcast_ = 0.0;
+    float brightnessScale_ = 1.0f;
     vsg::dvec3 lastUp_{0.0, 0.0, 0.0};
     double lastAltitudeM_ = -1e9;
     double lastVisM_ = -1.0;
     double lastOvercast_ = -1.0;
+    float lastBrightnessScale_ = -1.0f;
     bool coloured_ = false;
 };
 

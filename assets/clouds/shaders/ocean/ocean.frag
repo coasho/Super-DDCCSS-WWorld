@@ -836,5 +836,6 @@ void main() {
     }
   }
 
-  outColor = vec4(color * water, 1.0 - water * (1.0 - seen));
+  float envBrightness = (P_oceanLight.w > 0.001) ? P_oceanLight.w : 1.0;
+  outColor = vec4(color * envBrightness * water, 1.0 - water * (1.0 - seen));
 }

@@ -508,7 +508,8 @@ void main() {
         color = color * fex + inScatter;
     }
 
-    outColor = vec4(shoulderTone(max(color, vec3(0.0))), v_color.a);
+    float envDim = (ubo.weatherEnv.w > 0.001) ? ubo.weatherEnv.w : 1.0;
+    outColor = vec4(shoulderTone(max(color, vec3(0.0))) * envDim, v_color.a);
 }
 )GLSL";
 
@@ -691,7 +692,8 @@ void main() {
     vec3 col = mix(bubbleTurq, foamWhite, smoothstep(0.18, 0.72, whiteRatio));
 
     float distFade = 1.0 - smoothstep(4500.0, 12000.0, v_viewDist);
-    outColor = vec4(col, totalAlpha * distFade);
+    float envDim = (ubo.weatherEnv.w > 0.001) ? ubo.weatherEnv.w : 1.0;
+    outColor = vec4(col * envDim, totalAlpha * distFade);
 }
 )GLSL";
 
@@ -4248,7 +4250,7 @@ void CarrierVisuals::update(const std::vector<effects::CarrierState>& carriers,
             }
             slot.pbrUbo->set(41u, vsg::vec4(static_cast<float>(weatherOvercast_),
                                             static_cast<float>(weatherPrecipitation_),
-                                            skyFillScale, 0.0f));
+                                            skyFillScale, brightnessScale_));
             slot.pbrUbo->set(42u, vsg::vec4(sunCol.x, sunCol.y, sunCol.z,
                                             0.2126f * sunCol.x + 0.7152f * sunCol.y + 0.0722f * sunCol.z));
         }

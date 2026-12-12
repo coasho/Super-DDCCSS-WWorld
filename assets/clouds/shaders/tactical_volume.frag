@@ -163,10 +163,12 @@ void main() {
     // Ensures red/amber/gold tactical strokes and fills stay sharp over warm sunset/dusk clouds too!
     vec3 baseCol = v_color.rgb;
     float isTacview = clamp(frame.keyLight.w, 0.0, 1.0);
-    // In Tacview tactical observation mode, render 3-D volume shells gossamer-subtle (0.28x) while keeping
-    // crisp lines/locks legible (0.78x) so aircraft and especially active missiles stand out unmistakably!
+    // 3-tier Tacview luminance hierarchy (Realistic stays strictly 1.0x):
+    //   Earth environment = -5/10 sRGB (~0.22 linear), 3-D tactical layers = -3/10 sRGB (~0.46 linear),
+    //   3-D entities (aircraft/missiles) = 1.00x unchanged so entities separate cleanly without inflating missiles!
     bool isThinLineStyle = (style > 3.5 && style < 4.5) || (style > 5.5 && style < 6.5);
-    float tacviewAlphaMul = mix(1.0, isThinLineStyle ? 0.78 : 0.28, isTacview);
+    float tacviewAlphaMul = mix(1.0, isThinLineStyle ? 0.85 : 0.42, isTacview);
+    float tacviewLumaMul = mix(1.0, 0.46, isTacview);
     float baseAlpha = v_color.a * tacviewAlphaMul;
     float bgMax = max(max(bgCol.r, bgCol.g), bgCol.b);
     float bgMin = min(min(bgCol.r, bgCol.g), bgCol.b);
@@ -319,7 +321,7 @@ void main() {
 
         alpha = clamp(alpha * baseAlpha * softClip, 0.0, 0.95);
         if (alpha < 0.004) discard;
-        outColor = vec4(col, alpha);
+        outColor = vec4(col * tacviewLumaMul, alpha);
         return;
     }
 
@@ -360,7 +362,7 @@ void main() {
 
         alpha = clamp(alpha * baseAlpha, 0.0, isInnerIfov ? 0.88 : 0.80);
         if (alpha < 0.004) discard;
-        outColor = vec4(col, alpha);
+        outColor = vec4(col * tacviewLumaMul, alpha);
         return;
     }
 
@@ -382,7 +384,7 @@ void main() {
         addFramedStroke(col, alpha, merDist, 1.10, 2.3, vividCol, 0.52 * faceWeight, contrastNeed, dpiScale);
         alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.88);
         if (alpha < 0.004) discard;
-        outColor = vec4(col, alpha);
+        outColor = vec4(col * tacviewLumaMul, alpha);
         return;
     }
 
@@ -418,7 +420,7 @@ void main() {
         addFramedStroke(col, alpha, min(rimR, rimAz), isNez ? 2.0 : 1.65, isNez ? 4.0 : 3.4, borderCol, 0.94, contrastNeed, dpiScale);
         alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.92);
         if (alpha < 0.004) discard;
-        outColor = vec4(col, alpha);
+        outColor = vec4(col * tacviewLumaMul, alpha);
         return;
     }
 
@@ -447,7 +449,7 @@ void main() {
         vec3 col = mix(rimCol, lineCol, coreMask);
         float alpha = clamp(max(casingA, coreA) * softClip * baseAlpha, 0.0, 0.96);
         if (alpha < 0.004) discard;
-        outColor = vec4(col, alpha);
+        outColor = vec4(col * tacviewLumaMul, alpha);
         return;
     }
 
@@ -464,7 +466,7 @@ void main() {
             addFramedStroke(col, alpha, frameDist, 1.55, 3.1, vividCol, 0.76, contrastNeed, dpiScale);
             alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.78);
             if (alpha < 0.004) discard;
-            outColor = vec4(col, alpha);
+            outColor = vec4(col * tacviewLumaMul, alpha);
             return;
         }
         vec3 col = mix(shadowTint, vividCol, mix(0.68, 0.95, 1.0 - 0.5 * abs(uCoord)));
@@ -472,7 +474,7 @@ void main() {
         addFramedStroke(col, alpha, frameDist, 1.85, 3.7, mix(vividCol, vec3(0.92, 1.0, 1.0), 0.25), 0.92, contrastNeed, dpiScale);
         alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.90);
         if (alpha < 0.004) discard;
-        outColor = vec4(col, alpha);
+        outColor = vec4(col * tacviewLumaMul, alpha);
         return;
     }
 
@@ -526,7 +528,7 @@ void main() {
         vec3 col = mix(rimCol, lineCol, coreMask);
         float alpha = clamp(max(casingA, coreA) * dashMask * softClip * baseAlpha, 0.0, 0.98);
         if (alpha < 0.004) discard;
-        outColor = vec4(col, alpha);
+        outColor = vec4(col * tacviewLumaMul, alpha);
         return;
     }
 
@@ -618,7 +620,7 @@ void main() {
 
             alpha = clamp(alpha * baseAlpha * bgAlphaBoost * softClip, 0.0, 0.48);
             if (alpha < 0.003) discard;
-            outColor = vec4(col, alpha);
+            outColor = vec4(col * tacviewLumaMul, alpha);
             return;
         }
 
@@ -637,7 +639,7 @@ void main() {
                            + hEdge * 0.052 + topRim * 0.028 + fresnel * 0.058) * backDamp;
             alpha = clamp(alpha * baseAlpha * bgAlphaBoost * softClip, 0.0, 0.48);
             if (alpha < 0.003) discard;
-            outColor = vec4(col, alpha);
+            outColor = vec4(col * tacviewLumaMul, alpha);
             return;
         }
 
@@ -665,7 +667,7 @@ void main() {
             }
             alpha = clamp(alpha * baseAlpha * bgAlphaBoost * softClip, 0.0, 0.48);
             if (alpha < 0.003) discard;
-            outColor = vec4(col, alpha);
+            outColor = vec4(col * tacviewLumaMul, alpha);
             return;
         }
 
@@ -683,7 +685,7 @@ void main() {
                        + frameProx * 0.095 + fresnel * 0.054) * backDamp;
         alpha = clamp(alpha * baseAlpha * bgAlphaBoost * softClip, 0.0, 0.46);
         if (alpha < 0.003) discard;
-        outColor = vec4(col, alpha);
+        outColor = vec4(col * tacviewLumaMul, alpha);
         return;
     }
 
@@ -710,7 +712,7 @@ void main() {
         float alpha = (0.16 * vertProfile + 0.24 * centerCore + 0.28 * edgeHighlight) * sweepPulse * farFade * apexFade * bgAlphaBoost;
         alpha = clamp(alpha * baseAlpha * softClip, 0.0, 0.68);
         if (alpha < 0.004) discard;
-        outColor = vec4(col, alpha);
+        outColor = vec4(col * tacviewLumaMul, alpha);
         return;
     }
 

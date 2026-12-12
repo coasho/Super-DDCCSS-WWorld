@@ -30,10 +30,11 @@ public:
     vsg::ref_ptr<vsg::Node> node() const { return root_; }
     bool valid() const noexcept { return valid_; }
 
-    /// Update active nearby runways, lighting, live visibility haze, and precipitation wetness once per frame.
+    /// Update active nearby runways, lighting, live visibility haze, precipitation wetness, and optional
+    /// environment brightness scale (1.0 in Realistic, dimmed in Tacview) once per frame.
     void update(const vsg::dvec3& focusEcef, const vsg::dvec3& eyeEcef,
                 const vsg::dvec3& sunDirEcef, float daylight, float overcast, double simTimeS,
-                double visibilityM = 50000.0, double precipitation = 0.0);
+                double visibilityM = 50000.0, double precipitation = 0.0, float brightnessScale = 1.0f);
 
     /// Number of runways currently built into the active local mesh (diagnostics/tests).
     std::size_t activeRunwayCount() const noexcept { return activeRunways_.size(); }

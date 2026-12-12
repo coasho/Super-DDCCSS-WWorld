@@ -32,6 +32,16 @@ public:
         coloured_ = false;
     }
 
+    /// Linear brightness multiplier (1.0 in Realistic mode; dimmed in Tacview).
+    void setBrightnessScale(float scale) noexcept {
+        const float clamped = (scale >= 0.05f && scale <= 2.0f) ? scale : 1.0f;
+        if (clamped != brightnessScale_) {
+            brightnessScale_ = clamped;
+            coloured_ = false;
+        }
+    }
+    float brightnessScale() const noexcept { return brightnessScale_; }
+
 private:
     void colour(const vsg::dvec3& eyeEcef, float strength);
 
@@ -43,6 +53,7 @@ private:
     vsg::dvec3 sun_;
     vsg::dvec3 lastEye_{0.0, 0.0, 0.0};
     float lastStrength_ = -1.0f;
+    float brightnessScale_ = 1.0f;
     bool coloured_ = false;
 };
 

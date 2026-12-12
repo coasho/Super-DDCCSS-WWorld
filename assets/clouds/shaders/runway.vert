@@ -16,6 +16,7 @@ layout(std140, set = 0, binding = 0) uniform Frame {
     vec4 eyeUpFade;     // xyz = local up ECEF at anchor, w = global fade (0..1)
     vec4 sunColorVis;   // rgb = direct sun color, a = skyAmbScale
     vec4 weatherAtm;    // x = betaM (m^-1), y = precipitation (0..1), z = eyeAltM, w = groundAltM
+    vec4 envScale;      // x = linear brightness scale (1.0 Realistic, dimmed Tacview)
 } frame;
 
 layout(location = 0) in vec3 inPos;     // local ECEF offset from anchor (m)

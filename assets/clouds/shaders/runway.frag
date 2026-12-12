@@ -10,6 +10,7 @@ layout(std140, set = 0, binding = 0) uniform Frame {
     vec4 eyeUpFade;     // xyz = local up ECEF at anchor, w = global fade (0..1)
     vec4 sunColorVis;   // rgb = direct sun color, a = skyAmbScale
     vec4 weatherAtm;    // x = betaM (m^-1), y = precipitation (0..1), z = eyeAltM, w = groundAltM
+    vec4 envScale;      // x = linear brightness scale (1.0 Realistic, dimmed Tacview)
 } frame;
 
 // VSG ViewDependentState (set = 1): receives real-time cascaded aircraft shadows identically to Earth tiles.
@@ -369,7 +370,8 @@ void main() {
             float alpha = clamp((haloCore * 0.72 + haloWide * 0.48) * beamH * distFade, 0.0, 0.88);
             if (alpha < 0.004) discard;
             vec3 col = lampCol * (intensity * (haloCore + haloWide)) * fex + inScatter * alpha;
-            outColor = vec4(col, alpha);
+            float envDim = (frame.envScale.x > 0.001) ? frame.envScale.x : 1.0;
+            outColor = vec4(col * envDim, alpha);
             return;
         }
         // Dark aviation optical housing shell with intense central dichromatic projector lens
@@ -387,7 +389,8 @@ void main() {
             color += lampCol * (lens * intensity);
         }
         color = color * fex + inScatter;
-        outColor = vec4(color, distFade);
+        float envDim = (frame.envScale.x > 0.001) ? frame.envScale.x : 1.0;
+        outColor = vec4(color * envDim, distFade);
         return;
     }
 
@@ -661,8 +664,9 @@ void main() {
     }
 
     color = color * fex + inScatter;
+    float envDim = (frame.envScale.x > 0.001) ? frame.envScale.x : 1.0;
 
     float alpha = pow(vergeAlpha, 1.6) * distFade;
     if (alpha <= 0.002) discard;
-    outColor = vec4(color, alpha);
+    outColor = vec4(color * envDim, alpha);
 }

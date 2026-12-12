@@ -41,7 +41,7 @@ const char* kSkyDomeFragGlsl = R"GLSL(#version 450
 layout(std140, set = 0, binding = 0) uniform SkyFrame {
     vec4 sunLocal;   // xyz = unit sun direction in local ENU (+z up), w = altitudeM
     vec4 weather;    // x = betaM (m^-1), y = overcast (0..1), z = earthRadiusM, w = atmTopM
-    vec4 basisE;     // xyz = local East unit vector in ECEF (for Earth-locked starfield)
+    vec4 basisE;     // xyz = local East unit vector in ECEF, w = linear brightness scale (1.0 Realistic, dimmed Tacview)
     vec4 basisN;     // xyz = local North unit vector in ECEF
     vec4 basisU;     // xyz = local Up unit vector in ECEF
 } sky;
@@ -306,7 +306,8 @@ void main() {
         color += evalStars(dirEcef, bgLum) * (1.0 - ov * 0.95);
     }
 
-    outColor = vec4(clamp(color, vec3(0.0), vec3(1.0)), 1.0);
+    float envDim = (sky.basisE.w > 0.001) ? sky.basisE.w : 1.0;
+    outColor = vec4(clamp(color * envDim, vec3(0.0), vec3(1.0)), 1.0);
 }
 )GLSL";
 
@@ -620,6 +621,14 @@ void SkyDome::setWeather(double visibilityM, double overcast) noexcept {
     }
 }
 
+void SkyDome::setBrightnessScale(float scale) noexcept {
+    const float clamped = std::isfinite(scale) ? std::clamp(scale, 0.05f, 2.0f) : 1.0f;
+    if (std::abs(clamped - brightnessScale_) > 1e-4f) {
+        brightnessScale_ = clamped;
+        coloured_ = false;
+    }
+}
+
 void SkyDome::colourFallback(const vsg::dvec3& upEcef, double altitudeM) {
     vsg::dvec3 east = vsg::cross(vsg::dvec3(0.0, 0.0, 1.0), upEcef);
     if (vsg::length(east) < 1e-6) east = vsg::dvec3(1.0, 0.0, 0.0);
@@ -629,8 +638,10 @@ void SkyDome::colourFallback(const vsg::dvec3& upEcef, double altitudeM) {
                              static_cast<float>(vsg::dot(sun_, north)),
                              static_cast<float>(vsg::dot(sun_, upEcef)));
     for (std::uint32_t i = 0; i < vertices_->size(); ++i) {
-        const vsg::vec3 c = radianceAt(vertices_->at(i), sunLocal, altitudeM, visibilityM_, overcast_);
-        colors_->set(i, vsg::vec4(c.x, c.y, c.z, 1.0f));
+        const vsg::vec3 c = radianceAt(vertices_->at(i), sunLocal, altitudeM, visibilityM_, overcast_) * brightnessScale_;
+        colors_->set(i, vsg::vec4(std::clamp(c.x, 0.0f, 1.0f),
+                                  std::clamp(c.y, 0.0f, 1.0f),
+                                  std::clamp(c.z, 0.0f, 1.0f), 1.0f));
     }
     colors_->dirty();
 }
@@ -658,7 +669,7 @@ void SkyDome::update(const vsg::dvec3& eyeEcef) {
         frameUbo_->set(0, vsg::vec4(sunLocal.x, sunLocal.y, sunLocal.z, static_cast<float>(altitudeM)));
         frameUbo_->set(1, vsg::vec4(betaM, static_cast<float>(overcast_),
                                     static_cast<float>(kPlanetRadiusM), static_cast<float>(kAtmTopM)));
-        frameUbo_->set(2, vsg::vec4(static_cast<float>(east.x), static_cast<float>(east.y), static_cast<float>(east.z), 0.0f));
+        frameUbo_->set(2, vsg::vec4(static_cast<float>(east.x), static_cast<float>(east.y), static_cast<float>(east.z), brightnessScale_));
         frameUbo_->set(3, vsg::vec4(static_cast<float>(north.x), static_cast<float>(north.y), static_cast<float>(north.z), 0.0f));
         frameUbo_->set(4, vsg::vec4(static_cast<float>(up.x), static_cast<float>(up.y), static_cast<float>(up.z), 0.0f));
         frameUbo_->dirty();
@@ -669,12 +680,14 @@ void SkyDome::update(const vsg::dvec3& eyeEcef) {
     const double altDiff = std::abs(altitudeM - lastAltitudeM_);
     const double altTol = std::max(150.0, 0.03 * altitudeM);
     if (!coloured_ || vsg::length(up - lastUp_) > 0.005 || altDiff > altTol ||
-        std::abs(visibilityM_ - lastVisM_) > 25.0 || std::abs(overcast_ - lastOvercast_) > 0.005) {
+        std::abs(visibilityM_ - lastVisM_) > 25.0 || std::abs(overcast_ - lastOvercast_) > 0.005 ||
+        std::abs(brightnessScale_ - lastBrightnessScale_) > 1e-4f) {
         colourFallback(up, altitudeM);
         lastUp_ = up;
         lastAltitudeM_ = altitudeM;
         lastVisM_ = visibilityM_;
         lastOvercast_ = overcast_;
+        lastBrightnessScale_ = brightnessScale_;
         coloured_ = true;
     }
 }

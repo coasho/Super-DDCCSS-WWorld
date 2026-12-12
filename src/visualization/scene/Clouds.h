@@ -135,6 +135,11 @@ public:
     /// The wind the sea's waves are made for (m/s), whatever the weather says; < 0: the weather's.
     void setSeaWind(double ms) { seaWindOverride_ = ms; }
     bool seaShown() const noexcept { return seaShown_; }
+    /// Linear brightness multiplier applied to ocean and cloud rendering (1.0 in Realistic, dimmed in Tacview).
+    void setBrightnessScale(float scale) noexcept {
+        brightnessScale_ = (std::isfinite(scale) && scale >= 0.05f && scale <= 2.0f) ? scale : 1.0f;
+    }
+    float brightnessScale() const noexcept { return brightnessScale_; }
     /// Where the land is near the eye, for the sea's shore (the height above the ellipsoid at a latitude and longitude,
     /// radians: land where it is above 0 m - the map set's elevation tiles, the coast burnt into them). Called from a
     /// worker thread; none, and the sea has no surf.
@@ -242,6 +247,7 @@ private:
     bool lastEntityClearEnabled_ = false;
     std::array<OceanCarrier, kMaxOceanCarriers> oceanCarriers_{};
     std::size_t oceanCarrierCount_ = 0;
+    float brightnessScale_ = 1.0f;
 };
 
 } // namespace fsim::world

@@ -229,7 +229,7 @@ void utcOf(double unixSeconds, int& dayOfYear, double& utcHours) {
 }
 
 void setDaylight(vsg::Node* sunLight, const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, double overcast,
-                 double visibilityM, double eyeAltM, const vsg::vec3& groundColour) {
+                 double visibilityM, double eyeAltM, const vsg::vec3& groundColour, float brightnessScale) {
     auto* group = dynamic_cast<vsg::Group*>(sunLight);
     if (!group) return;
     const Daylight d = daylightAt(toSunEcef, upEcef, overcast, -1.0, visibilityM);
@@ -242,20 +242,21 @@ void setDaylight(vsg::Node* sunLight, const vsg::dvec3& toSunEcef, const vsg::dv
     const float betaM = static_cast<float>(koschmiederBetaM(visibilityM));
     const float ov = static_cast<float>(std::clamp(overcast, 0.0, 1.0));
     const float eyeAltKm = static_cast<float>(std::clamp(resolvedEyeAltM * 1.0e-3, 0.0, 500.0));
+    const float dim = std::isfinite(brightnessScale) ? std::clamp(brightnessScale, 0.05f, 2.0f) : 1.0f;
     for (auto& child : group->children) {
         if (auto* light = dynamic_cast<vsg::DirectionalLight*>(child.get())) { // direction: the way the light travels
             if (light->name == "sun") {
                 light->direction = -vsg::normalize(toSunEcef);
                 light->color = d.sunColour;
-                light->intensity = d.sun;
+                light->intensity = d.sun * dim;
             } else if (light->name == "sky") {
                 light->direction = -up;
                 light->color = d.skyColour;
-                light->intensity = d.sky;
+                light->intensity = d.sky * dim;
             } else if (light->name == "ground") {
                 light->direction = up;
                 light->color = groundColour;
-                light->intensity = d.ground;
+                light->intensity = d.ground * dim;
             }
         } else if (auto* ambient = dynamic_cast<vsg::AmbientLight*>(child.get())) {
             if (ambient->name == "atmo") {
@@ -263,7 +264,7 @@ void setDaylight(vsg::Node* sunLight, const vsg::dvec3& toSunEcef, const vsg::dv
                 ambient->intensity = 1.0e-6f;
             } else {
                 ambient->color = d.ambientColour;
-                ambient->intensity = d.ambient;
+                ambient->intensity = d.ambient * dim;
             }
         }
     }

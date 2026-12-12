@@ -122,6 +122,12 @@ public:
     void setWeather(double overcast, double visibilityM = 50000.0, double precipitation = 0.0,
                     double temperatureK = 288.15, double humidity = 0.65) noexcept;
 
+    /// Linear brightness multiplier (1.0 in Realistic mode; dimmed in Tacview).
+    void setBrightnessScale(float scale) noexcept {
+        brightnessScale_ = (scale >= 0.05f && scale <= 2.0f) ? scale : 1.0f;
+    }
+    float brightnessScale() const noexcept { return brightnessScale_; }
+
     /// Provide live aircraft poses so aircraft approaching or parked on the flight deck cast
     /// crisp sunlit silhouette shadows and wheel-contact ambient occlusion onto the nonskid deck.
     void setAircraftShadowCasters(const std::vector<AircraftShadowCaster>& casters);
@@ -243,6 +249,7 @@ private:
     double weatherPrecipitation_ = 0.0;
     double weatherTempK_ = 288.15;
     double weatherHumidity_ = 0.65;
+    float brightnessScale_ = 1.0f;
     std::vector<AircraftShadowCaster> aircraftCasters_;
 };
 

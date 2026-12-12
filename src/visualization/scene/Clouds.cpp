@@ -1562,6 +1562,8 @@ void Clouds::update(const vsg::dmat4& view, const vsg::dmat4& projection, const 
     // map's clouds lie there (fsim/coverage.glsl)
     p.ground.z = static_cast<float>(std::clamp(weather_.cover, 0.0, 1.0));
     p.ground.w = static_cast<float>(mapAround_);
+    // Always publish linear brightness multiplier in oceanLight.w so composite.frag (clouds) sees it even when sea is off.
+    p.oceanLight = v4(0.0, 0.0, 0.0, brightnessScale_);
 
     // the sea: the wind its waves are made for, the plane they lie in (east and north at an anchor near the eye), its
     // clock. The sea's wind follows the weather's as a sea builds and calms, over minutes (a wind's gust or a turn of
@@ -1649,7 +1651,7 @@ void Clouds::update(const vsg::dmat4& view, const vsg::dmat4& projection, const 
         // and the light it gives level ground (VSG's Phong: the sun on it, the sky's from above, the ambient)
         const vsg::vec3 level = lit.sunColour * (lit.sun * static_cast<float>(std::max(vsg::dot(normal, sun), 0.0))) + lit.skyColour * lit.sky +
                                 lit.ambientColour * lit.ambient;
-        p.oceanLight = v4(level.x, level.y, level.z, 0.0);
+        p.oceanLight = v4(level.x, level.y, level.z, brightnessScale_);
         // (Hs from Pierson & Moskowitz's, which the fetch cap holds the spectrum to: 0.0246 U^2)
         p.oceanGrid = v4(seaGridCell_, kSeaGridMargin, peak * peak / g, 0.0246 * seaMadeMs_ * seaMadeMs_);
 

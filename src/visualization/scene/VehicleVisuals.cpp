@@ -3787,8 +3787,9 @@ double VehicleVisuals::computeTacviewScale(double distanceM,
     const double safeR = std::max(std::isfinite(refRadiusM) ? refRadiusM : 7.5, 1.35);
 
     // DPI-consistent visual span: 68 px on 1080p (~136 px on 4K) for fighters,
-    // 84 px for heavy AWACS/tankers (refRadiusM > 14 m), 58 px for missiles so active weapons pop cleanly!
-    double baseTargetPx = isMissile ? 58.0 : (safeR > 14.0 ? 84.0 : 68.0);
+    // 84 px for heavy AWACS/tankers (refRadiusM > 14 m), 44 px for missiles, with gentle
+    // perspective range cue and high BVR scale cap so silhouettes stay legible without bloating missiles.
+    double baseTargetPx = isMissile ? 44.0 : (safeR > 14.0 ? 84.0 : 68.0);
     const double rangeFrac = std::clamp((distanceM - 2000.0) / 80000.0, 0.0, 1.0);
     const double depthCue = 1.08 - 0.16 * rangeFrac;
     const double dpiScale = std::clamp(safeH / 1080.0, 0.75, 2.5);

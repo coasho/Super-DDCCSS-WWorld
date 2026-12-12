@@ -5171,6 +5171,19 @@ int main(int argc, char** argv) {
             clouds.setOceanCarriers(oceanCarriers);
         }
 
+        // 3-tier Tacview luminance hierarchy (Realistic remains strictly 1.00x unchanged):
+        //   Tier 1 (Earth / Sky / Ocean / Clouds / Runways / Carriers): -5/10 perceived sRGB (~0.50 sRGB => 0.22 linear)
+        //   Tier 2 (3-D tactical layers in tactical_volume.frag): -3/10 perceived sRGB (~0.70 sRGB => 0.46 linear)
+        //   Tier 3 (3-D aircraft & missiles in TacviewEntityShaderLibrary): 1.00x full brightness!
+        bool isSrgbSwapchain = true;
+        if (auto w = viewer.window()) {
+            const VkFormat fmt = w->surfaceFormat().format;
+            isSrgbSwapchain = (fmt == VK_FORMAT_B8G8R8A8_SRGB || fmt == VK_FORMAT_R8G8B8A8_SRGB ||
+                               fmt == VK_FORMAT_A8B8G8R8_SRGB_PACK32);
+        }
+        const float envDim = effView.isTacview ? (isSrgbSwapchain ? 0.22f : 0.50f) : 1.0f;
+
+        clouds.setBrightnessScale(envDim);
         clouds.update(viewer.camera()->viewMatrix->transform(), viewer.camera()->projectionMatrix->transform(),
                       viewer.lookAt()->eye, *ellipsoid, sunDir, groundM, wallSeconds);
         const double overcast = clouds.shown()
@@ -5187,6 +5200,7 @@ int main(int argc, char** argv) {
         const double liveWindFromDeg = (hasLastEnvState && std::isfinite(lastEnvState.windDirectionDeg))
             ? lastEnvState.windDirectionDeg : clouds.weather().windFromDeg;
         sky.setWeather(liveVisM, overcast);
+        sky.setBrightnessScale(envDim);
         sky.update(viewer.lookAt()->eye);
         if (sunLight) {
             const double eyeAltM = std::max(0.0, ellipsoid->convertECEFToLatLongAltitude(viewer.lookAt()->eye).z);
@@ -5199,8 +5213,9 @@ int main(int argc, char** argv) {
             const vsg::vec3 landBounce(0.66f, 0.63f, 0.56f);
             const vsg::vec3 seaBounce(0.28f, 0.46f, 0.62f);
             const vsg::vec3 groundCol = landBounce * (1.0f - seaMix) + seaBounce * seaMix;
-            world::setDaylight(sunLight, sunDir, viewer.lookAt()->center, overcast, liveVisM, eyeAltM, groundCol);
+            world::setDaylight(sunLight, sunDir, viewer.lookAt()->center, overcast, liveVisM, eyeAltM, groundCol, envDim);
         }
+        atmosphere->setBrightnessScale(envDim);
         atmosphere->update(viewer.lookAt()->eye);
 
         // 8. Volumetric VFX, Debris, GPU Particles, Wing Vapour & 3-D Tactical Overlays
@@ -5210,12 +5225,13 @@ int main(int argc, char** argv) {
                 (static_cast<double>(eyeDl.sun) + 0.65 * static_cast<double>(eyeDl.sky)) / 1.05, 0.0, 1.0));
             runways.update(viewer.lookAt()->center, viewer.lookAt()->eye, sunDir, light,
                            static_cast<float>(overcast), frame.hasBatch ? frame.simTime : wallSeconds,
-                           liveVisM, livePrecip);
+                           liveVisM, livePrecip, envDim);
             if (!isReplay && !frame.hasBatch) {
                 pollLiveCarriersIfNeeded();
             }
             carrierVisuals.setSunDirection(sunDir);
             carrierVisuals.setWeather(overcast, liveVisM, livePrecip, liveTempK, envHumidity > 1e-4 ? envHumidity : 0.68);
+            carrierVisuals.setBrightnessScale(envDim);
             vapour.setWeather(overcast, liveVisM);
             combatParticles.setEnvironment(liveWindMs, liveWindFromDeg, envHumidity, overcast, liveVisM);
             if (!carrierTrack.empty()) {

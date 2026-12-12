@@ -120,7 +120,10 @@ void Atmosphere::colour(const vsg::dvec3& eyeEcef, float strength) {
         // Limb emphasis matches the physical single-scattered opacity (transparent at nadir, crisp glowing arc on the limb)
         const double limbMask = std::pow(std::clamp(1.0 - cosGraz, 0.0, 1.0), 1.6);
         const float alpha = static_cast<float>(std::clamp(maxExt * limbMask * sunVis * static_cast<double>(strength) * 0.92, 0.0, 1.0));
-        colors_->set(i, vsg::vec4(scatter.x, scatter.y, scatter.z, alpha));
+        const vsg::vec3 outRgb = scatter * brightnessScale_;
+        colors_->set(i, vsg::vec4(std::clamp(outRgb.x, 0.0f, 1.0f),
+                                  std::clamp(outRgb.y, 0.0f, 1.0f),
+                                  std::clamp(outRgb.z, 0.0f, 1.0f), alpha));
     }
     colors_->dirty();
 }
