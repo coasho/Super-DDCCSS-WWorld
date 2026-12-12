@@ -243,14 +243,13 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
 
             // Live EA jammer interference & burn-through range under (1 + J0/N0)^(-1/4)
             double totalJ0 = 0.0;
-            if (!emissions_.empty()) {
+            if (!noiseJammers_.empty()) {
                 const double cb = std::cos(st.beamElevationRad);
                 const double beamBody[3] = {cb * std::cos(st.beamAzimuthRad), cb * std::sin(st.beamAzimuthRad), -std::sin(st.beamElevationRad)};
                 const double sy = beamBody[1], sz = beamBody[2];
                 const double rxBwHz = std::max(1.0e5, 1.0 / std::max(rad->spec().dwellS, 1e-4));
-                for (const ms::Emission& em : emissions_) {
-                    if (em.mode != ms::EmitterMode::Jammer || !em.state || em.entity == e->info.id ||
-                        em.deceptionMode != ms::EaDeceptionModeV1::Noise) continue;
+                for (const ms::Emission& em : noiseJammers_) {
+                    if (!em.state || em.entity == e->info.id) continue;
                     const double overlap = ms::ea::spectralOverlap(em.frequencyHz, em.bandwidthHz, rad->spec().frequencyHz, rxBwHz);
                     if (overlap <= 0.0) continue;
                     double los[3];
@@ -296,6 +295,7 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
 
             // Additive radar tracks & recent raw detections (including electronic false targets / chaff / CFAR false alarms)
             // so replay Fog-of-War displays strictly radar-detected contacts without ever consulting omniscient truth.
+            const std::size_t slotTrackStart = out.radarTracks.size();
             for (const auto& tr : tracks) {
                 if (out.radarTracks.size() >= ipc::kMaxTacticalRadarTracksV1) break;
                 ipc::TacticalRadarTrackWireV1 tk{};
@@ -327,8 +327,8 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
                 const double py = own.positionEcef[1] + relEcef[1];
                 const double pz = own.positionEcef[2] + relEcef[2];
                 bool nearTrack = false;
-                for (const auto& existing : out.radarTracks) {
-                    if (existing.slot != static_cast<std::uint32_t>(s)) continue;
+                for (std::size_t ti = slotTrackStart; ti < out.radarTracks.size(); ++ti) {
+                    const auto& existing = out.radarTracks[ti];
                     const double dx = existing.positionEcef[0] - px;
                     const double dy = existing.positionEcef[1] - py;
                     const double dz = existing.positionEcef[2] - pz;

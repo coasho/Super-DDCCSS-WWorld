@@ -61,11 +61,12 @@ private:
     ipc::DebrisInterpolatorV1 debrisInterpolator_;
     ipc::DebrisFrameV1 activeDebrisFrame_;
 
-    struct RefuelInterpSample {
+    struct TacticalInterpSample {
         double simTime = 0.0;
         std::vector<ipc::TacticalRefuelWireV1> refuels;
+        std::vector<ipc::TacticalRadarVolumeWireV1> radars;
     };
-    std::deque<RefuelInterpSample> refuelHistory_;
+    std::deque<TacticalInterpSample> tactHistory_;
     ipc::TacticalOverlayFrameV1 activeTacticalFrame_;
 
     sim::SnapshotBatch rawBatch_;

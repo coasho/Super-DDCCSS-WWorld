@@ -942,6 +942,9 @@ private:
         bool crewLost = false;             ///< its controls held where they were
         bool crewEjected = false;          ///< VIS-M11: pilot ejection already triggered once for this life
         double nominalExtentRmsM = 0.0;    ///< cached undamaged uniform bounding-volume RMS extent (m) for O(1) radar/IR queries
+        double cachedExtentRmsM = 0.0;     ///< O(1) per-tick live attached-geometry RMS extent (recomputed only on detachment)
+        std::size_t cachedExtentAttachedCount = ~static_cast<std::size_t>(0); ///< attached panel+component count for extent cache
+        std::vector<std::string> cachedPayloadCapStrings; ///< static payload capability list strings for zero-alloc publishMission()
         const ms::damage::Airframe* cachedAirframe = nullptr; ///< cached immutable Airframe pointer (0 map lookups/tick)
         double cachedAirframeOriginRadiusM = 60.0;            ///< cached max panel corner radius from model origin (m)
         double overspeedQultPa = 0.0;                         ///< FAR 25.335 / MIL-A-8861 ultimate dive dynamic pressure q_ult (Pa)

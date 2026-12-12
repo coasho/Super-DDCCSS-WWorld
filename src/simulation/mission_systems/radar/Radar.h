@@ -460,6 +460,8 @@ private:
     std::vector<UnfoldCandidate> dwellUnfoldBuf_;
     std::vector<std::size_t> dwellLookDetBuf_;
     std::vector<track::Detection> trackerDetBuf_;
+    // Immutable spec-constant 5.0 m^2 Pd=0.5 Swerling-1 reference range cache by Mode (0-ULP identical to detectionRangeM).
+    mutable double refRange5m2Cache_[4] = {-1.0, -1.0, -1.0, -1.0};
 };
 
 } // namespace fsim::ms::radar

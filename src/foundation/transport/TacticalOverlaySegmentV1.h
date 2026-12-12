@@ -77,6 +77,22 @@ private:
     std::FILE* file_ = nullptr;
 };
 
+/// Time-synchronize aerial refueling boom/drogue rig poses between two bracketing snapshots
+/// without blending across discrete state transitions (Ready <-> Contact <-> Breakaway).
+void interpolateTacticalRefuelsV1(const std::vector<TacticalRefuelWireV1>& r0List,
+                                  const std::vector<TacticalRefuelWireV1>& r1List,
+                                  double alpha,
+                                  std::vector<TacticalRefuelWireV1>& out);
+
+/// Time-synchronize radar/seeker beam angles and lock-ray endpoints to renderTime for continuous
+/// mechanical/raster sweeps and smooth STT/seeker tracking, while snapping cleanly across AESA
+/// electronic track-update jumps, multi-bar frame wraps, and discrete mode changes (zero fake sweep).
+void interpolateTacticalRadarsV1(const std::vector<TacticalRadarVolumeWireV1>& r0List,
+                                 const std::vector<TacticalRadarVolumeWireV1>& r1List,
+                                 double alpha,
+                                 double dtS,
+                                 std::vector<TacticalRadarVolumeWireV1>& out);
+
 /// Companion .tact sidecar reader for deterministic replay seeking.
 class TacticalOverlayReplayV1 {
 public:
@@ -85,7 +101,7 @@ public:
     bool empty() const noexcept { return frames_.empty(); }
     std::size_t frameCount() const noexcept { return frames_.size(); }
     const std::vector<TacticalOverlayFrameV1>& frames() const noexcept { return frames_; }
-    bool atTime(double simTimeS, TacticalOverlayFrameV1& out) const;
+    bool atTime(double simTimeS, TacticalOverlayFrameV1& out, bool interpolate = false) const;
 
 private:
     std::vector<TacticalOverlayFrameV1> frames_;

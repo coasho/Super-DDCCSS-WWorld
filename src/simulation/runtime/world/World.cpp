@@ -3710,21 +3710,29 @@ void World::publishMission() {
         m.~MissionRecord(), new (&m) ipc::MissionRecord(); // (empty again: its SeqLock is not assignable)
         m.vehicleId = e->info.id;
         m.simTime = simTime_;
-        const auto& caps = host.capabilities();
-        for (const auto& p : host.payloads()) {
+        const auto& payloads = host.payloads();
+        if (e->cachedPayloadCapStrings.size() != payloads.size()) {
+            const auto& caps = host.capabilities();
+            e->cachedPayloadCapStrings.resize(payloads.size());
+            for (std::size_t pi = 0; pi < payloads.size(); ++pi) {
+                std::string list;
+                for (const auto& c : caps) {
+                    if (c.payload != payloads[pi].index || c.type == ms::CapabilityType::Status) continue;
+                    std::string id = ms::capabilityTypeId(c.type);
+                    id = id.substr(id.rfind('.') + 1);
+                    if (c.support != control::Support::Supported) id += " (MS-" + std::to_string(c.stage) + ")";
+                    list += (list.empty() ? "" : ", ") + id;
+                }
+                e->cachedPayloadCapStrings[pi] = std::move(list);
+            }
+        }
+        for (std::size_t pi = 0; pi < payloads.size(); ++pi) {
+            const auto& p = payloads[pi];
             if (m.payloadCount >= ipc::kMissionPayloads) break;
             ipc::MissionPayload& out = m.payloads[m.payloadCount++];
             copyName(out.name, sizeof out.name, p.name);
             copyName(out.designation, sizeof out.designation, p.designation);
-            std::string list;
-            for (const auto& c : caps) {
-                if (c.payload != p.index || c.type == ms::CapabilityType::Status) continue;
-                std::string id = ms::capabilityTypeId(c.type);
-                id = id.substr(id.rfind('.') + 1);
-                if (c.support != control::Support::Supported) id += " (MS-" + std::to_string(c.stage) + ")";
-                list += (list.empty() ? "" : ", ") + id;
-            }
-            copyName(out.capabilities, sizeof out.capabilities, list);
+            copyName(out.capabilities, sizeof out.capabilities, e->cachedPayloadCapStrings[pi]);
             static_assert(static_cast<std::uint32_t>(ms::Family::Count) == ipc::kMissionFamilies,
                           "the published family codes are the wire contract's");
             out.family = static_cast<std::uint8_t>(p.family);

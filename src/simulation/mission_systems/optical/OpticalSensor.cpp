@@ -459,16 +459,6 @@ public:
                 }
             }
 
-            // Line-of-sight horizon / terrain masking
-            if (!isFlare) {
-                if (scene.masked(id, rangeM)) return;
-            } else {
-                const double hA = std::max(0.0, own.altitudeMslM);
-                const double hB = std::max(0.0, st.altitudeMslM);
-                const double horizon = std::sqrt(2.0 * kEarthRadiusM * hA) + std::sqrt(2.0 * kEarthRadiusM * hB);
-                if (rangeM > horizon) return;
-            }
-
             // Target band radiant intensity (W/sr)
             double intensityWSr = 0.0;
             if (isFlare) {
@@ -507,6 +497,18 @@ public:
             const double neiEff = neiWm2_ * (lookDown ? lookdownFactor_ : 1.0) * sunGlare * domeNoiseStep * turb.snrPenaltyFactor;
             const double snr = irradiance / std::max(neiEff, 1e-24);
             if (!(snr >= 1.0)) return;
+
+            // Line-of-sight horizon / terrain masking evaluated strictly after radiometric SNR >= 1.0 gate
+            // (0-ULP bit-identical: no RNG is drawn before this gate, while skipping 2,000-point terrain profiles
+            // for targets already below the sensor noise floor in unobstructed sky).
+            if (!isFlare) {
+                if (scene.masked(id, rangeM)) return;
+            } else {
+                const double hA = std::max(0.0, own.altitudeMslM);
+                const double hB = std::max(0.0, st.altitudeMslM);
+                const double horizon = std::sqrt(2.0 * kEarthRadiusM * hA) + std::sqrt(2.0 * kEarthRadiusM * hB);
+                if (rangeM > horizon) return;
+            }
 
             Held* h = findHeld(id);
             const bool newMeas = (!h) || (now - h->measuredS >= measureS_);
@@ -687,6 +689,7 @@ public:
             if (!targets[k]) continue;
             const Role role = scene.role(ids[k]);
             if (role == Role::Debris) continue;
+            if (uvOnly_ && role != Role::Weapon) continue; // Solar-blind UV sensors see rocket plumes only
             if (role == Role::Weapon && (targets[k]->crashed || targets[k]->diverged)) continue;
             const bool burning = (role == Role::Weapon) ? scene.weaponBurning(ids[k]) : false;
             evaluateCandidate(ids[k], *targets[k], role, burning, false, 0.0);
@@ -1255,6 +1258,8 @@ double targetRadiantIntensityWSr(const sim::VehicleState& target, Role role, boo
 
     double iNozzle = 0.0;
     double iPlume = 0.0;
+    double prevTNoz = -1.0, prevNozRad = 0.0;
+    double prevTPlume = -1.0, prevPlumeScale = 0.0;
     for (int e = 0; e < sampleEngines; ++e) {
         const double thr = std::max(0.15, std::clamp(target.throttlePosition[e], 0.0, 1.0));
         const double ab = std::clamp(target.afterburner[e], 0.0, 1.0);
@@ -1294,13 +1299,19 @@ double targetRadiantIntensityWSr(const sim::VehicleState& target, Role role, boo
                                   : ((areaNozM2 / 0.45) * (950.0 * thr + 6200.0 * ab));
         }
 
-        iNozzle += engineScale * visNozzle * (0.90 * areaNozM2 * kStefanBoltzmann / kPi) *
-                   std::pow(tNozzleK, 4) * planckBandFraction(tNozzleK, lowUm, highUm);
+        if (tNozzleK != prevTNoz) {
+            prevTNoz = tNozzleK;
+            prevNozRad = std::pow(tNozzleK, 4) * planckBandFraction(tNozzleK, lowUm, highUm);
+        }
+        iNozzle += engineScale * visNozzle * (0.90 * areaNozM2 * kStefanBoltzmann / kPi) * prevNozRad;
 
-        const double fPlumeMwir = planckBandFraction(tPlumeK, std::max(lowUm, 2.7), std::min(highUm, 5.2));
-        const double fPlumeLwir = planckBandFraction(tPlumeK, std::max(lowUm, 7.5), std::min(highUm, 13.0));
-        const double plumeBandScale = fPlumeMwir + 0.25 * fPlumeLwir;
-        iPlume += engineScale * visPlume * plumeRadiantWSr * plumeBandScale;
+        if (tPlumeK != prevTPlume) {
+            prevTPlume = tPlumeK;
+            const double fPlumeMwir = planckBandFraction(tPlumeK, std::max(lowUm, 2.7), std::min(highUm, 5.2));
+            const double fPlumeLwir = planckBandFraction(tPlumeK, std::max(lowUm, 7.5), std::min(highUm, 13.0));
+            prevPlumeScale = fPlumeMwir + 0.25 * fPlumeLwir;
+        }
+        iPlume += engineScale * visPlume * plumeRadiantWSr * prevPlumeScale;
     }
 
     return std::max(0.0, iSkin + iNozzle + iPlume);

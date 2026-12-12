@@ -345,7 +345,7 @@ void ReplaySessionSource::advance(const SessionAdvanceInput& input, SessionFrame
         if (!combatVfxReplay_.empty() && combatVfxReplay_.atTime(out.renderTime, activeCombatVfxFrame_, input.interpolate)) {
             out.combatVfxFrame = &activeCombatVfxFrame_;
         }
-        if (!tacticalReplay_.empty() && tacticalReplay_.atTime(out.renderTime, activeTacticalFrame_)) {
+        if (!tacticalReplay_.empty() && tacticalReplay_.atTime(out.renderTime, activeTacticalFrame_, input.interpolate)) {
             out.tacticalFrame = &activeTacticalFrame_;
         }
         if (!avionicsReplay_.empty() && avionicsReplay_.atTime(out.renderTime, activeAvionicsFrame_)) {

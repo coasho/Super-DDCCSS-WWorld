@@ -523,7 +523,10 @@ void MissionGui::drawLiveRadarBody(const ipc::MissionRadar& r) const {
             dl->AddLine(ImVec2(x, p0.y), ImVec2(x, p1.y), grid);
         }
         if (r.searching) {
-            const float bx = std::clamp(xOf(r.beamAzimuthRad), p0.x, p1.x);
+            const double dispBeamAz = (matchedTact && (matchedTact->flags & ipc::kTactRadarSearching) != 0u)
+                                          ? static_cast<double>(matchedTact->beamAzimuthRad)
+                                          : static_cast<double>(r.beamAzimuthRad);
+            const float bx = std::clamp(xOf(dispBeamAz), p0.x, p1.x);
             dl->AddLine(ImVec2(bx, p0.y), ImVec2(bx, p1.y), beamCol, 2.0f * k);
         }
         // VIS-M15: Vertical EA Jammer Azimuth Strobes strictly from own receiver context
@@ -584,7 +587,12 @@ void MissionGui::drawLiveRadarBody(const ipc::MissionRadar& r) const {
         };
         for (int q = 1; q <= 4; ++q) dl->AddCircle(c, radius * static_cast<float>(q) / 4.0f, grid, 56);
         for (int deg = 0; deg < 360; deg += 30) dl->AddLine(c, at(deg * kDeg, scale), grid);
-        if (r.searching) dl->AddLine(c, at(r.beamAzimuthRad, scale), beamCol, 2.0f * k);
+        if (r.searching) {
+            const double dispBeamAz = (matchedTact && (matchedTact->flags & ipc::kTactRadarSearching) != 0u)
+                                          ? static_cast<double>(matchedTact->beamAzimuthRad)
+                                          : static_cast<double>(r.beamAzimuthRad);
+            dl->AddLine(c, at(dispBeamAz, scale), beamCol, 2.0f * k);
+        }
         for (std::uint32_t i = 0; i < r.recentCount && i < ipc::kMissionDetections; ++i) {
             const auto& d = r.recent[i];
             if (d.rangeM <= scale) dl->AddCircleFilled(at(d.azimuthRad, d.rangeM), 2.8f * k, hitCol);

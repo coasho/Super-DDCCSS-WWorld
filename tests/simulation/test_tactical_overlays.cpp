@@ -1056,3 +1056,104 @@ TEST_CASE("VIS-M14 4K visual acceptance showcase replay generator", "[tactical_o
         std::cout << "[VIS-M14 visual-gen] wrote " << opts.recordPath.string() << " (+ .tact)\n";
     }
 }
+
+TEST_CASE("interpolateTacticalRadarsV1 synchronizes continuous sweeps without faking AESA jumps", "[tactical_overlay][radar_sync]") {
+    using namespace fsim::ipc;
+    constexpr float kPiF = 3.14159265358979323846f;
+
+    // 1. Continuous sector raster sweep (interpolates smoothly between bracketing snapshots)
+    {
+        TacticalRadarVolumeWireV1 r0{};
+        r0.vehicleId = 1u;
+        r0.payloadIndex = 0u;
+        r0.azimuthCentreRad = 0.0f;
+        r0.azimuthHalfWidthRad = 1.0f;
+        r0.beamAzimuthRad = 0.10f;
+        r0.beamElevationRad = 0.02f;
+        r0.flags = kTactRadarSearching | kTactRadarElectronic;
+
+        TacticalRadarVolumeWireV1 r1 = r0;
+        r1.beamAzimuthRad = 0.22f; // +6.9 deg over 50 ms (~138 deg/s)
+        r1.beamElevationRad = 0.02f;
+
+        std::vector<TacticalRadarVolumeWireV1> out;
+        interpolateTacticalRadarsV1({r0}, {r1}, 0.5, 0.05, out);
+        REQUIRE(out.size() == 1u);
+        CHECK(out[0].beamAzimuthRad == Catch::Approx(0.16f).margin(1e-5f));
+        CHECK(out[0].beamElevationRad == Catch::Approx(0.02f).margin(1e-5f));
+    }
+
+    // 2. 360-degree rotodome wrap across +pi / -pi (continuous circular shortest arc, never sweeps backward!)
+    {
+        TacticalRadarVolumeWireV1 r0{};
+        r0.vehicleId = 2u;
+        r0.payloadIndex = 0u;
+        r0.beamAzimuthRad = kPiF - 0.05f;
+        r0.beamElevationRad = 0.0f;
+        r0.flags = kTactRadarSearching | kTactRadarRotodome;
+
+        TacticalRadarVolumeWireV1 r1 = r0;
+        r1.beamAzimuthRad = -kPiF + 0.05f; // +0.10 rad across +/-pi seam
+
+        std::vector<TacticalRadarVolumeWireV1> out;
+        interpolateTacticalRadarsV1({r0}, {r1}, 0.5, 0.05, out);
+        REQUIRE(out.size() == 1u);
+        CHECK(std::fabs(std::fabs(out[0].beamAzimuthRad) - kPiF) < 1e-4f);
+    }
+
+    // 3. Instantaneous AESA electronic track-interleave jump (> maxSweepRad): snaps honestly, ZERO fake sweep!
+    {
+        TacticalRadarVolumeWireV1 r0{};
+        r0.vehicleId = 3u;
+        r0.payloadIndex = 0u;
+        r0.azimuthCentreRad = 0.0f;
+        r0.azimuthHalfWidthRad = 1.0f;
+        r0.beamAzimuthRad = -0.75f;
+        r0.beamElevationRad = 0.0f;
+        r0.flags = kTactRadarSearching | kTactRadarElectronic;
+
+        TacticalRadarVolumeWireV1 r1 = r0;
+        r1.beamAzimuthRad = 0.65f; // +80 deg electronic jump in 16 ms
+
+        std::vector<TacticalRadarVolumeWireV1> outEarly, outLate;
+        interpolateTacticalRadarsV1({r0}, {r1}, 0.25, 0.0167, outEarly);
+        interpolateTacticalRadarsV1({r0}, {r1}, 0.75, 0.0167, outLate);
+        REQUIRE(outEarly.size() == 1u);
+        REQUIRE(outLate.size() == 1u);
+        CHECK(outEarly[0].beamAzimuthRad == Catch::Approx(-0.75f).margin(1e-6f));
+        CHECK(outLate[0].beamAzimuthRad == Catch::Approx(0.65f).margin(1e-6f));
+    }
+
+    // 4. STT lock / missile seeker smooth target tracking + targetEcef ray endpoint interpolation
+    {
+        TacticalRadarVolumeWireV1 r0{};
+        r0.vehicleId = 4u;
+        r0.payloadIndex = 0u;
+        r0.beamAzimuthRad = 0.12f;
+        r0.beamElevationRad = -0.04f;
+        r0.flags = kTactRadarSearching | kTactRadarSttLock | kTactRadarHasTarget;
+        r0.targetId = 99u;
+        r0.targetRangeM = 20000.0f;
+        r0.targetEcef[0] = 1000.0;
+        r0.targetEcef[1] = 2000.0;
+        r0.targetEcef[2] = 3000.0;
+
+        TacticalRadarVolumeWireV1 r1 = r0;
+        r1.beamAzimuthRad = 0.16f;
+        r1.beamElevationRad = -0.02f;
+        r1.targetRangeM = 19960.0f;
+        r1.targetEcef[0] = 1020.0;
+        r1.targetEcef[1] = 2040.0;
+        r1.targetEcef[2] = 3060.0;
+
+        std::vector<TacticalRadarVolumeWireV1> out;
+        interpolateTacticalRadarsV1({r0}, {r1}, 0.5, 0.05, out);
+        REQUIRE(out.size() == 1u);
+        CHECK(out[0].beamAzimuthRad == Catch::Approx(0.14f).margin(1e-5f));
+        CHECK(out[0].beamElevationRad == Catch::Approx(-0.03f).margin(1e-5f));
+        CHECK(out[0].targetRangeM == Catch::Approx(19980.0f).margin(1e-3f));
+        CHECK(out[0].targetEcef[0] == Catch::Approx(1010.0).margin(1e-6));
+        CHECK(out[0].targetEcef[1] == Catch::Approx(2020.0).margin(1e-6));
+        CHECK(out[0].targetEcef[2] == Catch::Approx(3030.0).margin(1e-6));
+    }
+}

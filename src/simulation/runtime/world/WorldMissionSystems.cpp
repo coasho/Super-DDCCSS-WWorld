@@ -1115,22 +1115,7 @@ void World::sense() {
                 return 0.0;
             }
             const auto* e=world.entryFast(target);
-            if(!e)return 0.;
-            if(!e->damage)return e->nominalExtentRmsM;
-            const auto view=e->damage->attachedGeometry();const auto& frame=view.airframe();
-            if(!frame.contactGeometry)return e->nominalExtentRmsM;
-            double lo[3]={INFINITY,INFINITY,INFINITY},hi[3]={-INFINITY,-INFINITY,-INFINITY};
-            bool any=false;
-            auto include=[&](const ms::damage::ContactMesh* mesh){
-                if(!mesh)return;
-                any=true;const double low[3]={mesh->low.x,mesh->low.y,mesh->low.z},high[3]={mesh->high.x,mesh->high.y,mesh->high.z};
-                for(int k=0;k<3;++k){lo[k]=std::min(lo[k],low[k]);hi[k]=std::max(hi[k],high[k]);}
-            };
-            for(auto i:view.panelIndices())include(frame.contactGeometry->panel(i));
-            for(auto i:view.componentIndices())include(frame.contactGeometry->component(i));
-            if(!any)return e->nominalExtentRmsM;
-            double squared=0;for(int k=0;k<3;++k)squared+=(hi[k]-lo[k])*(hi[k]-lo[k]);
-            return std::sqrt(squared/12.); // uniform bounding-volume RMS, explicitly an engineering geometry scale
+            return e ? e->cachedExtentRmsM : 0.0;
         }
         bool resolveRfEndpoint(std::uint32_t id, double ecef[3], double& lat, double& lon, double& alt) const noexcept {
             if (id == own && ownEntry) {
@@ -1173,9 +1158,18 @@ void World::sense() {
             const double range = std::max(1.0, std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
             const double freeSpace = 20.0 * std::log10(4.0 * 3.14159265358979323846 * range * frequencyHz / 299792458.0);
             const bool forward = idA < idB;
-            const PathKey key{forward ? idA : idB, forward ? idB : idA, frequencyHz};
+            const std::uint32_t idLo = forward ? idA : idB;
+            const std::uint32_t idHi = forward ? idB : idA;
+            const PathKey key{idLo, idHi, frequencyHz};
+            // Deterministic pair-keyed TTL staggering in [0.80 s, 1.20 s) (mean 1.0 s): eliminates
+            // 1.0 s thundering-herd terrain-profile spikes in high-entity scenarios while staying
+            // strictly thread-count deterministic and preserving full ITU-R P.528 + terrain fidelity.
+            const std::uint64_t ttlHash =
+                (static_cast<std::uint64_t>(idLo) * 0x9E3779B97F4A7C15ull) ^
+                (static_cast<std::uint64_t>(idHi) * 0xBF58476D1CE4E5B9ull);
+            const double pairTtlS = 0.80 + 0.40 * (static_cast<double>(ttlHash & 0x3FFu) / 1024.0);
             if (const PathExcess* cached = world.pathExcess_.find(key);
-                cached && cached->hasLoss && world.simTime_ - cached->timeS < 1.0) {
+                cached && cached->hasLoss && world.simTime_ - cached->timeS < pairTtlS) {
                 return freeSpace + cached->excessDb;
             }
             if (localMisses) {
@@ -1407,19 +1401,19 @@ void World::sense() {
         std::uint32_t ownEntity() const override { return own; }
         ms::Role role(std::uint32_t id) const override {
             if (id >= ms::kDecoyIds) return ms::Role::Debris;
-            const Entry* e = world.entry(id);
+            const Entry* e = world.entryFast(id);
             return e ? e->info.role : ms::Role::Aircraft;
         }
         std::uint32_t launcher(std::uint32_t id) const override {
-            const Entry* e = world.entry(id);
+            const Entry* e = world.entryFast(id);
             return e ? e->info.launcher : 0;
         }
         bool weaponBurning(std::uint32_t id) const override {
-            const Entry* e = world.entry(id);
+            const Entry* e = world.entryFast(id);
             return e ? e->origin.burning : false;
         }
         bool iffTransponderActive(std::uint32_t id) const override {
-            const Entry* e = world.entry(id);
+            const Entry* e = world.entryFast(id);
             if (!e || e->slot >= states.size()) return false;
             return e->ms.iffResponderActive(e->crewLost, states[e->slot].crashed || states[e->slot].diverged);
         }
@@ -1433,7 +1427,7 @@ void World::sense() {
             double rxPos[3] = {ownState.positionEcef[0], ownState.positionEcef[1], ownState.positionEcef[2]};
             std::uint32_t victimId = own;
             if (isUplink1030) {
-                const Entry* te = world.entry(target);
+                const Entry* te = world.entryFast(target);
                 if (!te || te->slot >= states.size()) return 0.0;
                 rxPos[0] = states[te->slot].positionEcef[0];
                 rxPos[1] = states[te->slot].positionEcef[1];
@@ -1636,6 +1630,43 @@ void World::sense() {
         if (!e.rcsTableResolved) {
             e.cachedRcsTable = rcsTable(e.info.aircraft);
             e.rcsTableResolved = true;
+        }
+        // Cache live attached-geometry bounding-volume RMS extent once per entity (recomputed only when
+        // panels/components detach) so O(N^2) optical/radar extent queries are a single O(1) load.
+        if (!e.damage) {
+            e.cachedExtentRmsM = e.nominalExtentRmsM;
+        } else {
+            const auto view = e.damage->attachedGeometry();
+            const std::size_t attachedCnt = view.panelIndices().size() + view.componentIndices().size();
+            if (e.cachedExtentAttachedCount != attachedCnt) {
+                e.cachedExtentAttachedCount = attachedCnt;
+                const auto& frame = view.airframe();
+                if (!frame.contactGeometry) {
+                    e.cachedExtentRmsM = e.nominalExtentRmsM;
+                } else {
+                    double lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+                    bool any = false;
+                    auto include = [&](const ms::damage::ContactMesh* mesh) {
+                        if (!mesh) return;
+                        any = true;
+                        const double low[3] = {mesh->low.x, mesh->low.y, mesh->low.z};
+                        const double high[3] = {mesh->high.x, mesh->high.y, mesh->high.z};
+                        for (int k = 0; k < 3; ++k) {
+                            lo[k] = std::min(lo[k], low[k]);
+                            hi[k] = std::max(hi[k], high[k]);
+                        }
+                    };
+                    for (auto idx : view.panelIndices()) include(frame.contactGeometry->panel(idx));
+                    for (auto idx : view.componentIndices()) include(frame.contactGeometry->component(idx));
+                    if (!any) {
+                        e.cachedExtentRmsM = e.nominalExtentRmsM;
+                    } else {
+                        double squared = 0.0;
+                        for (int k = 0; k < 3; ++k) squared += (hi[k] - lo[k]) * (hi[k] - lo[k]);
+                        e.cachedExtentRmsM = std::sqrt(squared / 12.0);
+                    }
+                }
+            }
         }
         const std::uint64_t rev = e.ms.massRevision();
         if (e.cachedStoreRcsRev != rev) {

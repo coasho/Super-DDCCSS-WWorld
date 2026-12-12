@@ -387,12 +387,177 @@ bool TacticalOverlayReplayV1::load(const std::filesystem::path& path, std::strin
     return !frames_.empty();
 }
 
-bool TacticalOverlayReplayV1::atTime(double simTimeS, TacticalOverlayFrameV1& out) const {
+void interpolateTacticalRefuelsV1(const std::vector<TacticalRefuelWireV1>& r0List,
+                                  const std::vector<TacticalRefuelWireV1>& r1List,
+                                  double alpha,
+                                  std::vector<TacticalRefuelWireV1>& out) {
+    out.clear();
+    out.reserve(r1List.size());
+    const double u = std::clamp(alpha, 0.0, 1.0);
+    auto lerpI8 = [](std::int8_t a, std::int8_t b, double t) noexcept -> std::int8_t {
+        return static_cast<std::int8_t>(std::clamp(
+            std::lround(static_cast<double>(a) + (static_cast<double>(b) - static_cast<double>(a)) * t),
+            -127L, 127L));
+    };
+    for (const auto& r1 : r1List) {
+        const TacticalRefuelWireV1* match0 = nullptr;
+        for (const auto& r0 : r0List) {
+            if (r0.tankerVehicleId == r1.tankerVehicleId && r0.method == r1.method) {
+                match0 = &r0;
+                break;
+            }
+        }
+        if (!match0) {
+            if (u >= 0.5) out.push_back(r1);
+            continue;
+        }
+        if (match0->state != r1.state) {
+            // Never blend across discrete state transitions (Ready <-> Contact <-> Breakaway)
+            out.push_back(u < 0.5 ? *match0 : r1);
+            continue;
+        }
+        TacticalRefuelWireV1 ri = (u < 0.5) ? *match0 : r1;
+        ri.boomLengthM = static_cast<float>(static_cast<double>(match0->boomLengthM) +
+                                            (static_cast<double>(r1.boomLengthM) - static_cast<double>(match0->boomLengthM)) * u);
+        ri.boomAzRad = static_cast<float>(static_cast<double>(match0->boomAzRad) +
+                                          (static_cast<double>(r1.boomAzRad) - static_cast<double>(match0->boomAzRad)) * u);
+        ri.boomElRad = static_cast<float>(static_cast<double>(match0->boomElRad) +
+                                          (static_cast<double>(r1.boomElRad) - static_cast<double>(match0->boomElRad)) * u);
+        ri.deployProgress01 = static_cast<float>(static_cast<double>(match0->deployProgress01) +
+                                                 (static_cast<double>(r1.deployProgress01) - static_cast<double>(match0->deployProgress01)) * u);
+        for (int k = 0; k < 3; ++k) {
+            ri.pivotEcef[k] = match0->pivotEcef[k] + (r1.pivotEcef[k] - match0->pivotEcef[k]) * u;
+            ri.tipEcef[k] = match0->tipEcef[k] + (r1.tipEcef[k] - match0->tipEcef[k]) * u;
+        }
+        if ((match0->flags & kTactRefuelFlagHasExt) && (r1.flags & kTactRefuelFlagHasExt)) {
+            ri.mode1Vert25mm = lerpI8(match0->mode1Vert25mm, r1.mode1Vert25mm, u);
+            ri.mode1Lat20mm = lerpI8(match0->mode1Lat20mm, r1.mode1Lat20mm, u);
+            ri.mode2VertOrElev = lerpI8(match0->mode2VertOrElev, r1.mode2VertOrElev, u);
+            ri.mode2LatOrRud = lerpI8(match0->mode2LatOrRud, r1.mode2LatOrRud, u);
+            if (ri.method == kTactRefuelMethodDrogue) {
+                ri.basketPitchOrPdl = lerpI8(match0->basketPitchOrPdl, r1.basketPitchOrPdl, u);
+                ri.basketYaw = lerpI8(match0->basketYaw, r1.basketYaw, u);
+            }
+        }
+        out.push_back(ri);
+    }
+}
+
+void interpolateTacticalRadarsV1(const std::vector<TacticalRadarVolumeWireV1>& r0List,
+                                 const std::vector<TacticalRadarVolumeWireV1>& r1List,
+                                 double alpha,
+                                 double dtS,
+                                 std::vector<TacticalRadarVolumeWireV1>& out) {
+    out.clear();
+    out.reserve(r1List.size());
+    constexpr double kTwoPi = 6.28318530717958647692;
+    const double u = std::clamp(alpha, 0.0, 1.0);
+    const double safeDt = std::max(dtS, 0.016);
+    constexpr std::uint32_t kModeMask =
+        kTactRadarSearching | kTactRadarRotodome | kTactRadarElectronic |
+        kTactRadarSttLock | kTactRadarIlluminating | kTactRadarSeeker;
+
+    for (const auto& r1 : r1List) {
+        const bool isSeeker1 = (r1.flags & kTactRadarSeeker) != 0u;
+        const TacticalRadarVolumeWireV1* match0 = nullptr;
+        for (const auto& r0 : r0List) {
+            const bool isSeeker0 = (r0.flags & kTactRadarSeeker) != 0u;
+            if (r0.vehicleId == r1.vehicleId && r0.payloadIndex == r1.payloadIndex && isSeeker0 == isSeeker1) {
+                match0 = &r0;
+                break;
+            }
+        }
+        if (!match0) {
+            if (u >= 0.5) out.push_back(r1);
+            continue;
+        }
+        // Never fabricate intermediate beam sweeps across discrete mode/lock state changes.
+        if (match0->mode != r1.mode || ((match0->flags & kModeMask) != (r1.flags & kModeMask))) {
+            out.push_back(u < 0.5 ? *match0 : r1);
+            continue;
+        }
+        TacticalRadarVolumeWireV1 ri = (u < 0.5) ? *match0 : r1;
+        const bool roto = (r1.flags & kTactRadarRotodome) != 0u;
+        const bool stt = (r1.flags & kTactRadarSttLock) != 0u;
+        const bool searching = (r1.flags & kTactRadarSearching) != 0u;
+        const double az0 = static_cast<double>(match0->beamAzimuthRad);
+        const double az1 = static_cast<double>(r1.beamAzimuthRad);
+        const double el0 = static_cast<double>(match0->beamElevationRad);
+        const double el1 = static_cast<double>(r1.beamElevationRad);
+        const double dEl = el1 - el0;
+
+        if (isSeeker1 || stt) {
+            // Smooth continuous target tracking for STT locks and active/IR missile seekers.
+            const double dAz = std::remainder(az1 - az0, kTwoPi);
+            if (std::fabs(dAz) <= 0.65 && std::fabs(dEl) <= 0.65) {
+                ri.beamAzimuthRad = static_cast<float>(std::remainder(az0 + dAz * u, kTwoPi));
+                ri.beamElevationRad = static_cast<float>(el0 + dEl * u);
+            }
+        } else if (searching && roto) {
+            // Continuous 360-deg rotodome sweep with exact circular wrap across +-pi.
+            const double dAz = std::remainder(az1 - az0, kTwoPi);
+            const double maxRotoRad = std::clamp(6.5 * safeDt + 0.18, 0.30, 2.20);
+            if (std::fabs(dAz) <= maxRotoRad && std::fabs(dEl) <= 0.14) {
+                ri.beamAzimuthRad = static_cast<float>(std::remainder(az0 + dAz * u, kTwoPi));
+                ri.beamElevationRad = static_cast<float>(el0 + dEl * u);
+            }
+        } else if (searching) {
+            // Continuous sector raster sweep (including serpentine bar turnaround), while snapping cleanly
+            // across instantaneous AESA track-interleave jumps or multi-bar frame wraps.
+            const bool sameVol =
+                std::fabs(static_cast<double>(r1.azimuthCentreRad) - static_cast<double>(match0->azimuthCentreRad)) < 0.05 &&
+                std::fabs(static_cast<double>(r1.azimuthHalfWidthRad) - static_cast<double>(match0->azimuthHalfWidthRad)) < 0.05;
+            const double dAz = az1 - az0;
+            const double maxSweepRad = std::clamp(5.2 * safeDt + 0.12, 0.20, 0.90);
+            if (sameVol && std::fabs(dAz) <= maxSweepRad && std::fabs(dEl) <= 0.12) {
+                ri.beamAzimuthRad = static_cast<float>(az0 + dAz * u);
+                ri.beamElevationRad = static_cast<float>(el0 + dEl * u);
+            }
+        }
+
+        // Keep lock/track ray endpoint glued smoothly to the 160 Hz interpolated target when holding the same target.
+        if ((match0->flags & kTactRadarHasTarget) != 0u && (r1.flags & kTactRadarHasTarget) != 0u &&
+            match0->targetId == r1.targetId && match0->targetId != 0u) {
+            for (int k = 0; k < 3; ++k) {
+                ri.targetEcef[k] = match0->targetEcef[k] + (r1.targetEcef[k] - match0->targetEcef[k]) * u;
+            }
+            ri.targetRangeM = static_cast<float>(static_cast<double>(match0->targetRangeM) +
+                                                 (static_cast<double>(r1.targetRangeM) - static_cast<double>(match0->targetRangeM)) * u);
+        }
+
+        out.push_back(ri);
+    }
+}
+
+bool TacticalOverlayReplayV1::atTime(double simTimeS, TacticalOverlayFrameV1& out, bool interpolate) const {
     if (frames_.empty() || !std::isfinite(simTimeS)) return false;
     auto it = std::upper_bound(frames_.begin(), frames_.end(), simTimeS,
                                [](double t, const TacticalOverlayFrameV1& f) { return t < f.simTime; });
-    if (it == frames_.begin()) out = frames_.front();
-    else out = *std::prev(it);
+    if (it == frames_.begin()) {
+        out = frames_.front();
+        return true;
+    }
+    const auto prevIt = std::prev(it);
+    if (!interpolate || it == frames_.end()) {
+        out = *prevIt;
+        return true;
+    }
+    const TacticalOverlayFrameV1& f0 = *prevIt;
+    const TacticalOverlayFrameV1& f1 = *it;
+    const double dtS = f1.simTime - f0.simTime;
+    if (!(dtS > 1e-6) || dtS > 0.5) {
+        out = f0;
+        return true;
+    }
+    const double alpha = std::clamp((simTimeS - f0.simTime) / dtS, 0.0, 1.0);
+    out = f0;
+    out.simTime = simTimeS;
+    if (!f0.refuels.empty() || !f1.refuels.empty()) {
+        interpolateTacticalRefuelsV1(f0.refuels, f1.refuels, alpha, out.refuels);
+    }
+    if (!f0.radars.empty() || !f1.radars.empty()) {
+        interpolateTacticalRadarsV1(f0.radars, f1.radars, alpha, dtS, out.radars);
+    }
     return true;
 }
 
