@@ -356,9 +356,9 @@ const float BARREL_RIM = 0.55, BARREL_BOW = 0.35, BARREL_WIDTH = 0.06, BARREL_HE
 const vec3 SOOT_SPECTRUM = vec3(550.0 / 610.0, 1.0, 550.0 / 465.0);
 const vec3 BAND_COLOR = vec3(0.153, 0.188, 1.0); // #6d78ff, linear
 const vec3 LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
-const float SHOCK_RELAXATION = 3.2, ACTIVATION_K = 18000.0, EDDY_STRETCH = 2.5, SHUTTER = 1.0 / 60.0, MEANDER_SCALE = 5.0;
+const float SHOCK_RELAXATION = 2.45, ACTIVATION_K = 18000.0, EDDY_STRETCH = 2.5, SHUTTER = 1.0 / 60.0, MEANDER_SCALE = 5.0;
 const float STEP_SAFETY = 0.8, DITHER_SCALE = 37.0, GAUSSIAN_DEPTH = 2.13, PLUME_OPAQUE = 0.01;
-const float SAMPLES_PER_CELL = 3.5, SAMPLES_ACROSS_CORE = 3.2, SHOCK_TRAIN_LENGTHS = 3.0;
+const float SAMPLES_PER_CELL = 5.0, SAMPLES_ACROSS_CORE = 3.8, SHOCK_TRAIN_LENGTHS = 3.0;
 const float TURBINE_DEPTH = 2.0, PIPE_GLOW_LIP = 0.55, PIPE_GLOW = 0.8;
 const float PIPE_EMISSIVITY = 0.85; // (oxidised nickel alloy, the turbine's coated blades)
 const int NEAR_STEPS = 32, MID_STEPS = 14;
@@ -407,29 +407,28 @@ vec3 blackbody(float T) {
     return v.rgb * exp2(v.a);
 }
 
-// three.js r180 tonemapping_pars_fragment: AgX (Filament's, after Blender's), linear sRGB in and out, exposure 1
-vec3 plumeAgx(vec3 color) {
-    const mat3 LINEAR_SRGB_TO_LINEAR_REC2020 = mat3(vec3(0.6274, 0.0691, 0.0164), vec3(0.3293, 0.9195, 0.0880), vec3(0.0433, 0.0113, 0.8956));
-    const mat3 LINEAR_REC2020_TO_LINEAR_SRGB = mat3(vec3(1.6605, -0.1246, -0.0182), vec3(-0.5876, 1.1329, -0.1006), vec3(-0.0728, -0.0083, 1.1187));
-    const mat3 AgXInsetMatrix = mat3(vec3(0.856627153315983, 0.137318972929847, 0.11189821299995),
-                                     vec3(0.0951212405381588, 0.761241990602591, 0.0767994186031903),
-                                     vec3(0.0482516061458583, 0.101439036467562, 0.811302368396859));
-    const mat3 AgXOutsetMatrix = mat3(vec3(1.1271005818144368, -0.1413297634984383, -0.14132976349843826),
-                                      vec3(-0.11060664309660323, 1.157823702216272, -0.11060664309660294),
-                                      vec3(-0.016493938717834573, -0.016493938717834257, 1.2519364065950405));
-    const float AgxMinEv = -12.47393, AgxMaxEv = 4.026069;
-    color = LINEAR_SRGB_TO_LINEAR_REC2020 * color;
-    color = AgXInsetMatrix * color;
-    color = max(color, 1e-10);
-    color = log2(color);
-    color = (color - AgxMinEv) / (AgxMaxEv - AgxMinEv);
-    color = clamp(color, 0.0, 1.0);
-    vec3 x2 = color * color, x4 = x2 * x2;
-    color = 15.5 * x4 * x2 - 40.14 * x4 * color + 31.96 * x4 - 6.868 * x2 * color + 0.4298 * x2 + 0.1191 * color - 0.00232;
-    color = AgXOutsetMatrix * color;
-    color = pow(max(vec3(0.0), color), vec3(2.2));
-    color = LINEAR_REC2020_TO_LINEAR_SRGB * color;
-    return clamp(color, 0.0, 1.0);
+// Hue-preserving incandescent tone-map for additive volumetric plumes over linear/sRGB daylight & night skies.
+// Unlike isolated AgX (whose InsetMatrix shifts mid-intensity orange soot emission into milky pastel salmon-pink
+// when composited over bright daytime ocean/sky), compressing luminance smoothly preserves pure Planckian
+// amber-gold-to-white incandescent shock diamonds and subtle CH*/C2* blue-violet inner shear.
+vec3 plumeExpose(vec3 exposed, float daylight, bool isRocket) {
+    float day = clamp(daylight, 0.0, 1.0);
+    // In bright daytime skies, faint outer shear emission falls below sky brightness and reads as clean
+    // transparent heat shimmer rather than a wide milky pink cone; scorching shock diamonds & rocket cores stay vivid.
+    vec3 c = exposed * (isRocket ? mix(1.0, 0.85, day) : mix(1.0, 0.46, day));
+    float lum = dot(c, LUMINANCE);
+    if (lum <= 1e-6) return vec3(0.0);
+    // Smooth daytime threshold suppresses dim cold outer-cone veil while preserving hot core & shock cells
+    float dayFloor = isRocket ? 0.0 : (0.045 * day);
+    float visGain = (dayFloor > 1e-5) ? smoothstep(dayFloor * 0.25, dayFloor * 2.6, lum) : 1.0;
+    c *= visGain;
+    lum *= visGain;
+    // Luminance-preserving Reinhard shoulder + physical blackbody core whitening ONLY above high radiance (lum > 1.8)
+    float compLum = lum / (1.0 + 0.58 * lum);
+    vec3 mapped = c * (compLum / max(lum, 1e-6));
+    float whiteCore = smoothstep(1.6, 8.5, lum);
+    mapped = mix(mapped, vec3(1.0, 0.94, 0.82) * min(compLum * 1.15, 1.0), whiteCore * 0.65);
+    return clamp(mapped, 0.0, 1.0);
 }
 
 float plumeHash(vec3 c) {
@@ -568,25 +567,30 @@ void plumeField(Fr f, vec2 footprint, bool turbulent, float time, out float T, o
     float sp = max(spacing, EPS);
     float expanding = 1.0 - smoothstep(0.0, max(firstDisk * sp, EPS), f.x);
     float coreT = mix(temperature, max(lipT, temperature), max(expanding, meanTrain));
-    float mixed = ambient + (coreT - ambient) * mixture + afterburning * mixture * (1.0 - mixture) * 4.0;
-    // the shock train: hot behind each Mach disk, cold through the fan; the barrel shock a ring round each cell
+    // Secondary shear-layer combustion peaks near the fuel-rich inner shear layer (mixture ~= 0.59)
+    // and quenches rapidly in cool entrained ambient air so the outer cone stays sleek & translucent.
+    float shearBurn = pow(max(mixture, 0.0), 1.45) * (1.0 - mixture) * 4.5;
+    float mixed = ambient + (coreT - ambient) * mixture + afterburning * shearBurn;
+    // the shock train: hot behind each Mach disk, smooth expansion fan, barrel shock ring round each cell
     float cells = f.x / sp - firstDisk;
     float behind = fract(cells);
     float inviscid = radius * clamp(1.0 - f.x / max(shockLength, EPS) * 0.65, 0.12, 1.0);
     float radialShare = f.radial / max(inviscid, EPS);
-    float hotLength = clamp(2.5 / max(SHOCK_RELAXATION, 0.5), 0.05, 0.9);
-    float lozenge = abs(behind - hotLength * 0.5) / (hotLength * 0.5) + radialShare / 0.85;
-    float recovering = 1.0 - clamp(behind / hotLength, 0.0, 1.0) * 0.55;
-    float lozengeHot = (1.0 - smoothstep(0.2, 1.05, lozenge)) * recovering;
+    float hotLength = clamp(2.5 / max(SHOCK_RELAXATION, 0.5), 0.08, 0.92);
+    float lozenge = abs(behind - hotLength * 0.44) / (hotLength * 0.50) + radialShare / 0.88;
+    float recovering = 1.0 - clamp(behind / hotLength, 0.0, 1.0) * 0.45;
+    float lozengeHot = (1.0 - smoothstep(0.18, 1.08, lozenge)) * recovering;
     float barrel = BARREL_RIM + behind * (1.0 - behind) * 4.0 * BARREL_BOW;
     float sideways = sqrt(max(footprint.x * footprint.x - footprint.y * footprint.y, 0.0)) / max(inviscid, EPS);
     float sheetWidth = max(BARREL_WIDTH, sideways * 0.5);
     float sheet = exp2(-pow((radialShare - barrel) / sheetWidth, 2.0)) * (BARREL_WIDTH / sheetWidth) * BARREL_HEAT;
     float hot = max(lozengeHot, sheet);
     float started = smoothstep(-0.15, 0.0, cells);
-    float resolved = 1.0 - smoothstep(0.15, 0.6, footprint.y / sp);
+    float resolved = 1.0 - smoothstep(0.18, 0.65, footprint.y / sp);
     float swing = shockHeat * exp(-max(cells, 0.0) * sp / max(shockLength, EPS)) * resolved;
-    float cell = hot * started - (1.0 - hot) * (1.0 - expanding) * 0.6 * (1.0 - meanTrain);
+    // Gentler inter-disk expansion cooling (-0.36 vs -0.60) preserves a coherent translucent supersonic jet spine
+    // connecting the Mach diamonds instead of breaking into isolated polka-dot speckles.
+    float cell = hot * started - (1.0 - hot) * (1.0 - expanding) * 0.36 * (1.0 - meanTrain);
     float disked = hot * started * (swing / max(shockHeat, EPS));
     float relit = reheat * disked * mixture;
     float dense = min(mix(thinning, 1.0, expanding) * mix(1.0, compression, disked), 1.0);
@@ -694,7 +698,7 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
     float segIn = max(max(t0, (-cb - croot) / ca), min(xlo, xhi));
     float segOut = min(min(t1, (-cb + croot) / ca), max(xlo, xhi));
     float segLength = cdisc > 0.0 ? max(segOut - segIn, 0.0) : 0.0;
-    float fineCap = mix(12.0, 20.0, clamp(budgetIn, 0.0, 1.0));
+    float fineCap = mix(22.0, 34.0, clamp(budgetIn, 0.0, 1.0));
     float fineSteps = farTier ? 0.0 : min(ceil(max(segLength * axial / sp * SAMPLES_PER_CELL, segLength / cylinder * SAMPLES_ACROSS_CORE * 0.5)),
                                          fineCap);
     bool hasFine = fineSteps > 0.0;
@@ -809,9 +813,14 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
         first = -1.0;
         return vec4(0.0);
     }
+    vec3 mapped = plumeExpose(exposed, frame.y, meanTrain > 0.5);
+    if (coverage < 1e-4 && max(max(mapped.x, mapped.y), mapped.z) < 1e-4) {
+        first = -1.0;
+        return vec4(0.0);
+    }
     // where the gas starts: what stands in front of that hides it
     first = max(first < 0.0 ? t0 : first, 0.0);
-    return vec4(plumeAgx(exposed), clamp(coverage, 0.0, 1.0));
+    return vec4(mapped, clamp(coverage, 0.0, 1.0));
 }
 )";
 

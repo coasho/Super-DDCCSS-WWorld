@@ -979,15 +979,17 @@ CarrierDeckEffectConfig CarrierDeckEffectConfig::forAircraft(std::string_view ai
     constexpr double kDeg = 3.14159265358979323846 / 180.0;
     if (key == "fa18c") {
         // Synchronized 1:1 with fa18c.glb measured aft keel belly (z=+0.541 m at x=-4.65 m)
+        // and real F/A-18C ~7.0 ft (2.15 m) arresting shank sitting flush at the aft nozzle exit (x=-6.80 m).
         cfg.hookPivotBodyM[0] = -4.65; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.520;
-        cfg.hookLengthM = 2.55;
-        cfg.hookMaxDeployRad = 54.0 * kDeg;
+        cfg.hookLengthM = 2.15;
+        cfg.hookMaxDeployRad = 56.0 * kDeg;
         cfg.referenceMassKg = 16000.0;
     } else if (key == "ea18g") {
         // Synchronized 1:1 with ea18g.glb measured aft keel belly (z=+0.884 m at x=-4.65 m)
+        // and aft nozzle exit (x=-6.66 m).
         cfg.hookPivotBodyM[0] = -4.65; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.865;
-        cfg.hookLengthM = 2.55;
-        cfg.hookMaxDeployRad = 54.0 * kDeg;
+        cfg.hookLengthM = 2.10;
+        cfg.hookMaxDeployRad = 56.0 * kDeg;
         cfg.referenceMassKg = 21500.0;
     } else if (key == "su33" || key == "j15") {
         cfg.hookPivotBodyM[0] = -5.50; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.070;

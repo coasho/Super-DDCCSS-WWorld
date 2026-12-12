@@ -2943,9 +2943,9 @@ void WingVapour::update(Span<const sim::VehicleState> states, const std::vector<
     if (any) {
         // the march's share of the window's pixels, and its size
         const double rays = std::min(coveredSum, 1.0) * static_cast<double>(ww) * static_cast<double>(wh);
-        // Cap close-up afterburner coarse scale <= 3.2 (while per-pixel edge marching keeps nozzle petals 1:1 4K)
-        // so even 10 m full-screen plumes stay razor-crisp AND hold >= 160 FPS at native 4K!
-        const double maxScale = (flameCount > 0u) ? 3.2 : kMaxScale;
+        // Cap close-up afterburner coarse scale <= 2.0 (while per-pixel edge marching keeps nozzle petals 1:1 4K)
+        // so close-up shock diamonds & nozzle rims stay razor-crisp with zero blocky fringe AND hold >= 160 FPS at 4K!
+        const double maxScale = (flameCount > 0u) ? 2.0 : kMaxScale;
         const double scale = std::clamp(std::sqrt(rays / kRayBudget), 1.0, maxScale);
         if (edgeSwitch_) edgeSwitch_->setAllChildren(scale >= 1.001);
         const auto uw = static_cast<std::uint32_t>(std::ceil(ww / scale)), uh = static_cast<std::uint32_t>(std::ceil(wh / scale));

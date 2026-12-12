@@ -197,11 +197,13 @@ void FogOfWarView::update(const ipc::WorldMirror* mirror,
             const auto& fe = fusionScratch_->entities[i];
             if (fe.state >= 2u) continue;
             AgentTrack at;
+            // FusionEntityWireV1::stateEcef[6] is interleaved [x, vx, y, vy, z, vz];
+            // position diagonals of row-major 6x6 covarianceEcef[36] are (0,0)=0, (2,2)=14, (4,4)=28.
             at.worldEcef[0] = fe.stateEcef[0];
-            at.worldEcef[1] = fe.stateEcef[1];
-            at.worldEcef[2] = fe.stateEcef[2];
-            ecefDeltaEn(ownState_, fe.stateEcef, at.relEastM, at.relNorthM);
-            const double varPos = std::max(0.0, fe.covarianceEcef[0] + fe.covarianceEcef[7] + fe.covarianceEcef[14]);
+            at.worldEcef[1] = fe.stateEcef[2];
+            at.worldEcef[2] = fe.stateEcef[4];
+            ecefDeltaEn(ownState_, at.worldEcef, at.relEastM, at.relNorthM);
+            const double varPos = std::max(0.0, fe.covarianceEcef[0] + fe.covarianceEcef[14] + fe.covarianceEcef[28]);
             at.uncertaintyM = static_cast<float>(std::clamp(std::sqrt(varPos), 120.0, 12000.0));
             at.trackId = fe.id;
             at.linkOnly = (fe.sourceKinds == 2u);

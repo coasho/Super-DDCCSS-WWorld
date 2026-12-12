@@ -6801,9 +6801,15 @@ TEST_CASE("Aircraft-to-carrier 3-D collisions produce authentic physical breakup
         CHECK(fa18.hookPivotBodyM[0] == Catch::Approx(-4.65).margin(1e-4));
         CHECK(fa18.hookPivotBodyM[1] == Catch::Approx(0.0).margin(1e-4));
         CHECK(fa18.hookPivotBodyM[2] == Catch::Approx(0.520).margin(1e-4));
+        // Stowed hook point must sit flush at fa18c.glb aft nozzle exit (x=-6.79 m) while deployed reaches >2.2 m down.
+        CHECK(fa18.hookPivotBodyM[0] - fa18.hookLengthM >= -6.85);
+        CHECK(fa18.hookPivotBodyM[0] - fa18.hookLengthM <= -6.70);
+        CHECK(fa18.hookPivotBodyM[2] + fa18.hookLengthM * std::sin(fa18.hookMaxDeployRad) > 2.20);
         const auto ea18 = effects::CarrierDeckEffectConfig::forAircraft("ea18g");
         CHECK(ea18.hookPivotBodyM[0] == Catch::Approx(-4.65).margin(1e-4));
         CHECK(ea18.hookPivotBodyM[2] == Catch::Approx(0.865).margin(1e-4));
+        CHECK(ea18.hookPivotBodyM[0] - ea18.hookLengthM >= -6.80);
+        CHECK(ea18.hookPivotBodyM[0] - ea18.hookLengthM <= -6.65);
 
         for (const char* hull : {"CVN-68", "CVN-76", "CVN-78", "CV-16", "CV-17", "CV-18"}) {
             const auto spec = effects::makeCarrierPreset(hull);

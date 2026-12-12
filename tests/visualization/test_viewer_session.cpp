@@ -1531,3 +1531,114 @@ TEST_CASE("CameraDirector and CameraController jump Free camera focus cleanly on
     CHECK_FALSE(carPlan.jumpFreeFocus);
     CHECK(controls.focusJumpRequested.load());
 }
+
+TEST_CASE("Pass 30 interleaved FusionEntityWireV1 ECEF coordinates and covariance trace align HUD and FogOfWar",
+          "[viewer][hud][pass30]") {
+    ipc::WorldPublisher::Options popts{};
+    popts.name = "pass30_fusion_ecef_test";
+    popts.capacity = 4;
+    popts.publishIntervalSeconds = 0.0;
+    ipc::WorldPublisher pub(popts);
+    REQUIRE(pub.active());
+
+    // Ownship near equator/prime meridian (lat=0, lon=0, alt=10 km -> ECEF (6388137, 0, 0)),
+    // hostile target 45 km East -> ECEF (6388137, 45000, 0), velocity (-260, -15, 5) m/s.
+    // Interleaved layout MUST be [x, vx, y, vy, z, vz] = {6388137, -260, 45000, -15, 0, 5}.
+    const double ownX = 6388137.0, ownY = 0.0, ownZ = 0.0;
+    const double tgtX = 6388137.0, tgtY = 45000.0, tgtZ = 0.0;
+
+    ipc::FusionRecordV1 frec{};
+    frec.vehicleId = 1u;
+    frec.generation = 1u;
+    frec.timeS = 12.0;
+    frec.count = 1u;
+    frec.total = 1u;
+    auto& fe = frec.entities[0];
+    fe.id = 42u;
+    fe.state = 1u; // Confirmed
+    fe.sourceCount = 1u;
+    fe.sourceKinds = 1u;
+    fe.identityKnown = 1u;
+    fe.standardIdentity = 3u; // Hostile
+    fe.lastUpdateS = 12.0;
+    fe.validUntilS = 15.0;
+    fe.stateEcef[0] = tgtX;
+    fe.stateEcef[1] = -260.0; // vx (MUST NOT be misread as ECEF Y!)
+    fe.stateEcef[2] = tgtY;
+    fe.stateEcef[3] = -15.0;  // vy
+    fe.stateEcef[4] = tgtZ;
+    fe.stateEcef[5] = 5.0;    // vz
+    // Position diagonals at (0,0)=0, (2,2)=14, (4,4)=28 -> 300^2 + 400^2 + 0 = 500^2 -> sigma = 500 m.
+    // Put a huge velocity variance in (1,1)=7 to verify velocity variance is NOT mixed into position sigma!
+    fe.covarianceEcef[0] = 300.0 * 300.0;
+    fe.covarianceEcef[7] = 1.0e9;
+    fe.covarianceEcef[14] = 400.0 * 400.0;
+    fe.covarianceEcef[28] = 0.0;
+    ipc::VehicleRecord vrec{};
+    vrec.id = 1u;
+    vrec.generation = 1u;
+    vrec.alive = 1u;
+    std::snprintf(vrec.name, sizeof vrec.name, "blue-raptor-1");
+    std::snprintf(vrec.type, sizeof vrec.type, "jsbsim:f22a");
+    pub.setVehicle(0u, vrec);
+    pub.setFusion(0u, frec);
+
+    sim::VehicleState own = makeState(12.0, ownX, ownY, ownZ, 260.0);
+    own.latitudeRad = 0.0;
+    own.longitudeRad = 0.0;
+    own.altitudeMslM = 10000.0;
+    std::vector<sim::VehicleState> states{own};
+    std::vector<sim::ControlInputs> inputs(1);
+    pub.publish(12.0, Span<const sim::VehicleState>(states), Span<const sim::ControlInputs>(inputs), true);
+
+    ipc::WorldMirror mirror;
+    REQUIRE(mirror.open(popts.name));
+    REQUIRE(mirror.valid());
+    sim::SnapshotBatch mirrorBatch{};
+    REQUIRE(mirror.pollSnapshot(mirrorBatch));
+
+    std::vector<unsigned char> alive{1u};
+    std::vector<VehicleSlotDescriptor> descs(1);
+    descs[0] = VehicleSlotDescriptor{1u, 1u, true, 0u, "blue-raptor-1", "jsbsim:f22a", ""};
+    std::vector<ui::MonitorGui::VehicleMeta> meta{{"blue-raptor-1", "jsbsim:f22a", true, ""}};
+    sim::SnapshotBatch batch{};
+    batch.states = states;
+
+    SessionFrame f;
+    f.hasBatch = true;
+    f.simTime = 12.0;
+    f.renderTime = 12.0;
+    f.rawBatch = &batch;
+    f.drawnStates = Span<const sim::VehicleState>(batch.states);
+    f.alive = &alive;
+    f.slots = &descs;
+    f.vehicleMeta = &meta;
+
+    const vsg::dvec3 eye(ownX + 200.0, -500.0, 200.0);
+    const vsg::dmat4 view = vsg::lookAt(eye, vsg::dvec3(tgtX, tgtY, tgtZ), vsg::dvec3(1.0, 0.0, 0.0));
+    const vsg::dmat4 proj = vsg::perspective(vsg::radians(60.0), 16.0 / 9.0, 1.0, 1e7);
+
+    // 1. TacticalHudBuilder must compute rangeKm == 45.0 km (NOT ~9,180 km from interleaved vx misread!)
+    TacticalHudBuilder builder;
+    const auto labels = builder.buildLabels(f, &mirror, 0, view, proj, 1920, 1080, eye);
+    REQUIRE(labels.size() == 2u);
+    CHECK(labels[1].glyph == ui::MonitorGui::LabelGlyph::FusedTrack);
+    CHECK(labels[1].rangeKm == Catch::Approx(45.0f).margin(0.25f));
+    CHECK(labels[1].worldPosEcef[0] == Catch::Approx(tgtX).margin(1.0));
+    CHECK(labels[1].worldPosEcef[1] == Catch::Approx(tgtY).margin(1.0));
+    CHECK(labels[1].worldPosEcef[2] == Catch::Approx(tgtZ).margin(1.0));
+
+    // 2. FogOfWarView must decode exact worldEcef, relEastM (~45 km), and 500 m position sigma (ignoring cov[7])
+    auto controls = std::make_shared<ui::ViewerControls>();
+    controls->fogOfWarMode.store(static_cast<int>(ui::FogOfWarMode::AgentFogOfWar), std::memory_order_relaxed);
+    auto fow = ui::FogOfWarView::create(controls);
+    fow->update(&mirror, nullptr, nullptr, &states, &alive, &meta, 0, view, proj, 1920, 1080, 12.0);
+    REQUIRE(fow->agentTracks().size() == 1u);
+    const auto& tr = fow->agentTracks()[0];
+    CHECK(tr.worldEcef[0] == Catch::Approx(tgtX).margin(1.0));
+    CHECK(tr.worldEcef[1] == Catch::Approx(tgtY).margin(1.0));
+    CHECK(tr.worldEcef[2] == Catch::Approx(tgtZ).margin(1.0));
+    CHECK(tr.relEastM == Catch::Approx(45000.0).margin(5.0));
+    CHECK(std::abs(tr.relNorthM) < 5.0);
+    CHECK(tr.uncertaintyM == Catch::Approx(500.0f).margin(2.0f));
+}

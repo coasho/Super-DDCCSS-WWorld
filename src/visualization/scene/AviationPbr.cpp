@@ -294,11 +294,14 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
     vec3 v = normalize(viewDir);    // Vector from surface point to camera
 
     // ------------------------------------------------------------------------
-    // Meter-Scale Procedural Aerospace Skin, Canopy ITO & Titanium Exhaust PBR
+    // Meter-Scale Procedural Aerospace Skin, Polycarbonate/Gold-ITO Canopy & Titanium Exhaust PBR
     // ------------------------------------------------------------------------
-    bool fsimIsCanopy = (baseColor.a < 0.96) || (perceptualRoughness <= 0.14 && metallic >= 0.68);
-    bool fsimIsBareMetal = (!fsimIsCanopy) && (metallic >= 0.62) && (perceptualRoughness >= 0.14) && (perceptualRoughness <= 0.54);
+    // Strict canopy/cockpit-glass detection: matches GLB canopy (rough=0.05, met=0.88..0.92, base<=0.55)
+    // and glass (rough=0.06, met=0.88) without ever misclassifying brushed metal (rough=0.24) or struts.
     float fsimMaxC = max(baseColor.r, max(baseColor.g, baseColor.b));
+    bool fsimIsCanopy = (baseColor.a < 0.96) || (perceptualRoughness <= 0.085 && metallic >= 0.80 && fsimMaxC < 0.56);
+    bool fsimIsGoldCanopy = fsimIsCanopy && (baseColor.r > baseColor.b + 0.06);
+    bool fsimIsBareMetal = (!fsimIsCanopy) && (metallic >= 0.62) && (perceptualRoughness >= 0.12) && (perceptualRoughness <= 0.54);
     bool fsimIsDarkCavity = (!fsimIsCanopy) && (!fsimIsBareMetal) && (fsimMaxC < 0.10) && (metallic < 0.16);
     bool fsimIsWarmNozzle = fsimIsBareMetal && (baseColor.r > baseColor.b + 0.015) && (baseColor.r < 0.52);
 
@@ -310,8 +313,10 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
 
     if (fsimIsCanopy)
     {
-        // Optical armored canopy glazing: razor-smooth finish (thin-film gold-ITO / cyan sheen in IBL below)
-        perceptualRoughness = clamp(perceptualRoughness, 0.04, 0.075);
+        // Optical stretched polycarbonate (n ~= 1.584 -> F0 ~= 0.051) or vacuum-deposited Gold-ITO
+        // stealth canopy coating: razor-smooth glazing with deep shaded cockpit interior straight-on
+        // and crisp grazing Schlick Fresnel reflection of the sky dome & horizon.
+        perceptualRoughness = fsimIsGoldCanopy ? 0.038 : 0.030;
     }
     else if (fsimIsBareMetal)
     {
@@ -337,13 +342,28 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
     }
 
     // Recompute derived PBR lobe terms after procedural aerospace material modulation
-    diffuseColor = baseColor.rgb * (vec3(1.0) - f0) * (1.0 - metallic);
-    alphaRoughness = perceptualRoughness * perceptualRoughness;
-    specularColor = mix(f0, baseColor.rgb, metallic);
-    reflectance = max(max(specularColor.r, specularColor.g), specularColor.b);
-    reflectance90 = clamp(reflectance * 25.0, 0.0, 1.0);
-    specularEnvironmentR0 = specularColor.rgb;
-    specularEnvironmentR90 = vec3(1.0, 1.0, 1.0) * reflectance90;)";
+    if (fsimIsCanopy)
+    {
+        // Deep smoked cockpit interior absorption (eliminates solid opaque pastel-blue / beige plastic look)
+        // paired with physically accurate optical Fresnel F0 for both direct sun GGX and sky/horizon IBL.
+        diffuseColor = fsimIsGoldCanopy ? vec3(0.022, 0.015, 0.006) : vec3(0.012, 0.016, 0.022);
+        alphaRoughness = perceptualRoughness * perceptualRoughness;
+        specularColor = fsimIsGoldCanopy ? vec3(0.24, 0.17, 0.055) : vec3(0.052, 0.058, 0.066);
+        reflectance = max(max(specularColor.r, specularColor.g), specularColor.b);
+        reflectance90 = 0.96;
+        specularEnvironmentR0 = specularColor;
+        specularEnvironmentR90 = fsimIsGoldCanopy ? vec3(0.96, 0.86, 0.62) : vec3(0.95, 0.97, 1.00);
+    }
+    else
+    {
+        diffuseColor = baseColor.rgb * (vec3(1.0) - f0) * (1.0 - metallic);
+        alphaRoughness = perceptualRoughness * perceptualRoughness;
+        specularColor = mix(f0, baseColor.rgb, metallic);
+        reflectance = max(max(specularColor.r, specularColor.g), specularColor.b);
+        reflectance90 = clamp(reflectance * 25.0, 0.0, 1.0);
+        specularEnvironmentR0 = specularColor.rgb;
+        specularEnvironmentR90 = vec3(1.0, 1.0, 1.0) * reflectance90;
+    })";
 
     const std::string ambientAnchor = R"(    if (numAmbientLights>0)
     {
@@ -356,15 +376,26 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
     })";
 
     const std::string ambientReplacement = R"(    vec3 fsimAmbientCol = vec3(0.0);
+    float fsimAtmoBetaM = 4.0e-6;
+    float fsimAtmoOvercast = 0.0;
+    float fsimAtmoEyeAltM = -1.0;
     if (numAmbientLights>0)
     {
-        // ambient lights (energy-conserving split: metals & canopies get crisp atmospheric IBL below)
+        // ambient lights (ambient[0] = sky fill; ambient[1] with intensity < 1e-4 carries live weather/altitude)
         for(int i = 0; i<numAmbientLights; ++i)
         {
             vec4 ambient_color = lightData.values[lightDataIndex++];
+            if (ambient_color.a < 1.0e-4 && ambient_color.r > 1.0e-8)
+            {
+                fsimAtmoBetaM = clamp(ambient_color.r, 1.0e-6, 0.03);
+                fsimAtmoOvercast = clamp(ambient_color.g, 0.0, 1.0);
+                fsimAtmoEyeAltM = max(ambient_color.b * 1000.0, 0.0);
+                continue;
+            }
             fsimAmbientCol += ambient_color.rgb * ambient_color.a;
         }
-        vec3 fsimAmbAlbedo = diffuseColor * 0.92 + baseColor.rgb * (0.10 * metallic);
+        // Canopies absorb straight-through light into the shaded cockpit; airframes receive balanced sky fill.
+        vec3 fsimAmbAlbedo = fsimIsCanopy ? diffuseColor : (diffuseColor * 1.12 + baseColor.rgb * (0.10 * metallic));
         color += fsimAmbAlbedo * fsimAmbientCol * ambientOcclusion;
     })";
 
@@ -474,7 +505,7 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
             }
         }
 
-        // Analytical aviation sky/horizon/sun/ground IBL + Gold-ITO Canopy & Titanium Exhaust Sheen
+        // Analytical aviation sky/horizon/sun/ground IBL + Polycarbonate/Gold-ITO Canopy & Unified Aerial Perspective
         if (fsimHasSky)
         {
             float fsimNdotV = clamp(abs(dot(n, v)), 0.001, 1.0);
@@ -482,36 +513,50 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
             float fsimRUp = dot(fsimRefl, fsimUpDir);
             float fsimNUp = dot(n, fsimUpDir);
 
-            vec3 fsimZenith = fsimSkyCol * vec3(0.88, 1.15, 1.68) * 2.45;
-            vec3 fsimHorizon = mix(fsimSkyCol * 2.15, vec3(dot(fsimSkyCol, vec3(0.30, 0.59, 0.11)) * 2.95), 0.45);
-            vec3 fsimGroundEnv = max(fsimGroundCol * 2.20, fsimAmbientCol * vec3(0.32, 0.36, 0.34));
+            // High-contrast outdoor sky dome reflection: deep cobalt zenith, luminous Mie horizon band,
+            // and realistic darker ocean/terrain below so curved canopies & polished titanium read as real optics.
+            float fsimSkyLum = dot(fsimSkyCol, vec3(0.2126, 0.7152, 0.0722));
+            vec3 fsimZenith = mix(fsimSkyCol * vec3(0.46, 0.84, 1.62) * 2.15, fsimSkyCol * 1.85, fsimAtmoOvercast);
+            vec3 fsimHorizon = mix(fsimSkyCol * vec3(1.12, 1.18, 1.25) * 2.45,
+                                   vec3(fsimSkyLum * 3.10), 0.55 + 0.30 * fsimAtmoOvercast);
+            vec3 fsimGroundEnv = max(fsimGroundCol * 1.95, fsimAmbientCol * vec3(0.24, 0.30, 0.36));
 
-            float fsimHWidth = mix(0.045, 0.55, perceptualRoughness);
+            float fsimHWidth = mix(0.026, 0.48, perceptualRoughness);
             float fsimSkyMask = smoothstep(-fsimHWidth, fsimHWidth, fsimRUp);
-            float fsimZenithBlend = pow(clamp(fsimRUp, 0.0, 1.0), mix(0.42, 0.85, perceptualRoughness));
+            float fsimZenithBlend = pow(clamp(fsimRUp, 0.0, 1.0), mix(0.36, 0.80, perceptualRoughness));
             vec3 fsimUpperEnv = mix(fsimHorizon, fsimZenith, fsimZenithBlend);
-            vec3 fsimLowerEnv = mix(fsimHorizon * 0.55, fsimGroundEnv, smoothstep(0.0, -0.55, fsimRUp));
+            // Crisp Mie horizon glow ribbon right above the horizon line (unmistakable real curved canopy reflection cue!)
+            float fsimHorizBand = exp(-pow(max(fsimRUp, 0.0) / mix(0.09, 0.32, perceptualRoughness), 2.0)) * fsimSkyMask;
+            fsimUpperEnv += fsimHorizon * (fsimHorizBand * mix(0.42, 0.08, perceptualRoughness));
+            vec3 fsimLowerEnv = mix(fsimHorizon * 0.42, fsimGroundEnv, smoothstep(0.0, -0.38, fsimRUp));
             vec3 fsimEnvRad = mix(fsimLowerEnv, fsimUpperEnv, fsimSkyMask);
 
-            // Crisp solar aureole / sky glint reflected in canopies, bare titanium, and stressed-skin oil-canning
+            // Subtle solar sky-aureole reflection strictly gated by direct solar visibility (zero fake glow in shadow!).
             float fsimRdotS = dot(fsimRefl, fsimSunDir);
-            if (fsimRdotS > 0.001)
+            if (fsimRdotS > 0.001 && fsimSunVis > 0.001)
             {
-                float fsimSunExp = mix(150.0, 7.0, perceptualRoughness * perceptualRoughness);
-                float fsimSunGlint = pow(fsimRdotS, fsimSunExp) * mix(1.65, 0.16, perceptualRoughness);
-                fsimEnvRad += fsimSunCol * (fsimSunGlint * (0.20 + 0.80 * fsimSunVis));
+                float fsimSunExp = mix(220.0, 10.0, perceptualRoughness * perceptualRoughness);
+                float fsimSunGlint = pow(fsimRdotS, fsimSunExp) * mix(1.15, 0.10, perceptualRoughness);
+                fsimEnvRad += fsimSunCol * (fsimSunGlint * fsimSunVis);
             }
 
             vec3 fsimF0 = specularEnvironmentR0;
+            vec3 fsimF90 = max(vec3(1.0 - perceptualRoughness), fsimF0);
             if (fsimIsCanopy)
             {
-                // Gold-ITO / radar-absorbing iridescent thin-film Fresnel shift on cockpit canopies
-                float fsimGraz = pow(1.0 - fsimNdotV, 2.2);
-                bool fsimGoldIto = (baseColor.r > baseColor.b + 0.06);
-                vec3 fsimThinFilm = fsimGoldIto
-                                        ? mix(vec3(0.88, 0.66, 0.24), vec3(0.45, 0.86, 0.92), fsimGraz * 0.58)
-                                        : mix(vec3(0.34, 0.48, 0.62), vec3(0.68, 0.84, 0.96), fsimGraz * 0.65);
-                fsimF0 = mix(fsimF0, fsimThinFilm, 0.55);
+                // Exact Schlick Fresnel for stretched polycarbonate (F0 ~= 0.051) or thin-film Gold-ITO coating:
+                // dark translucent cockpit depth straight-on, crisp mirror sky/horizon reflection at grazing angles.
+                if (fsimIsGoldCanopy)
+                {
+                    float fsimGrazShift = pow(1.0 - fsimNdotV, 2.6);
+                    fsimF0 = mix(vec3(0.24, 0.17, 0.055), vec3(0.68, 0.56, 0.24), fsimGrazShift * 0.55);
+                    fsimF90 = mix(vec3(0.95, 0.82, 0.46), vec3(0.76, 0.90, 0.88), fsimGrazShift * 0.35);
+                }
+                else
+                {
+                    fsimF0 = vec3(0.052, 0.058, 0.066);
+                    fsimF90 = vec3(0.94, 0.96, 1.00);
+                }
             }
             else if (fsimIsWarmNozzle)
             {
@@ -521,26 +566,70 @@ float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
                 fsimF0 = mix(fsimF0, fsimHeatTint, 0.42);
             }
 
-            vec3 fsimF90 = max(vec3(1.0 - perceptualRoughness), fsimF0);
             vec3 fsimFresnel = fsimF0 + (fsimF90 - fsimF0) * pow5(1.0 - fsimNdotV);
-            float fsimSpecWeight = mix(1.0, 0.34, perceptualRoughness * perceptualRoughness);
+            float fsimSpecWeight = mix(1.0, 0.36, perceptualRoughness * perceptualRoughness);
             float fsimSpecAO = (ambientOcclusion < 0.995)
                                    ? clamp(pow(fsimNdotV + ambientOcclusion, exp2(-16.0 * perceptualRoughness - 1.0)) - 1.0 + ambientOcclusion, 0.0, 1.0)
                                    : 1.0;
 
-            // Grounded belly/underside shadow contrast so airframes read with heavy real-world volume
-            float fsimBellyOccl = mix(0.76, 1.0, smoothstep(-0.65, 0.20, fsimNUp));
-            vec3 fsimHemiDiff = mix(fsimGroundCol * 0.48, fsimSkyCol * 0.46, 0.5 + 0.5 * fsimNUp);
-            color.rgb += (diffuseColor * fsimHemiDiff * (0.24 * ambientOcclusion * fsimBellyOccl))
+            // Balanced outdoor 2*pi sky-dome + ocean/terrain bounce diffuse irradiance so shaded sides of
+            // Light Compass Ghost Grey / tactical paint schemes read with realistic daylight volume rather than charcoal.
+            float fsimBellyOccl = mix(0.84, 1.0, smoothstep(-0.70, 0.25, fsimNUp));
+            vec3 fsimSkyDomeDiff = fsimSkyCol * (0.68 + 0.22 * fsimAtmoOvercast);
+            vec3 fsimGroundDomeDiff = max(fsimGroundCol * 1.15, fsimSkyCol * 0.28);
+            vec3 fsimHemiDiff = mix(fsimGroundDomeDiff, fsimSkyDomeDiff, 0.5 + 0.5 * fsimNUp);
+            float fsimHemiGain = fsimIsCanopy ? 0.12 : 0.68;
+            color.rgb += (diffuseColor * fsimHemiDiff * (fsimHemiGain * ambientOcclusion * fsimBellyOccl))
                        + (fsimFresnel * fsimEnvRad * (fsimSpecWeight * fsimSpecAO));
 
-            // Gentle luminance-preserving highlight shoulder above 0.78 keeps 3-D cylindrical shading crisp
+            // Gentle luminance-preserving highlight shoulder above 0.82 keeps 3-D cylindrical shading crisp
             // on bright sunlit white missile airframes (Meteor / AIM-120 / PL-15) instead of clipping flat white.
             float fsimLum = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
-            if (fsimLum > 0.78)
+            if (fsimLum > 0.82)
             {
-                float fsimComp = 0.78 + 0.22 * (1.0 - exp(-(fsimLum - 0.78) / 0.32));
+                float fsimComp = 0.82 + 0.24 * (1.0 - exp(-(fsimLum - 0.82) / 0.36));
                 color.rgb *= (fsimComp / max(fsimLum, 1e-4));
+            }
+
+            // Unified physically-based Rayleigh + live Koschmieder Mie aerial perspective for aircraft & missiles:
+            // negligible at close range (< 100 m), blending distant airframes seamlessly into Earth/Ocean/SkyDome haze.
+            float fsimDist = length(eyePos);
+            if (fsimDist > 35.0)
+            {
+                const vec3 fsimBetaR = vec3(5.802e-6, 13.558e-6, 33.100e-6);
+                const float fsimScaleR = 8000.0;
+                const float fsimScaleM = 1200.0;
+                const float fsimG = 0.76;
+                vec3 fsimViewRay = eyePos / fsimDist;
+                float fsimCosZen = max(abs(dot(fsimViewRay, fsimUpDir)), 0.02);
+                float fsimH0 = (fsimAtmoEyeAltM >= 0.0) ? fsimAtmoEyeAltM : 0.0;
+                float fsimH1 = max(fsimH0 + dot(eyePos, fsimUpDir), 0.0);
+                float fsimDhR = (fsimH1 - fsimH0) / fsimScaleR;
+                float fsimPathR = (abs(fsimDhR) > 1e-3)
+                    ? (fsimDist * (exp(-fsimH0 / fsimScaleR) - exp(-fsimH1 / fsimScaleR)) / fsimDhR)
+                    : (fsimDist * exp(-0.5 * (fsimH0 + fsimH1) / fsimScaleR));
+                float fsimDhM = (fsimH1 - fsimH0) / fsimScaleM;
+                float fsimPathM = (abs(fsimDhM) > 1e-3)
+                    ? (fsimDist * (exp(-fsimH0 / fsimScaleM) - exp(-fsimH1 / fsimScaleM)) / fsimDhM)
+                    : (fsimDist * exp(-0.5 * (fsimH0 + fsimH1) / fsimScaleM));
+                fsimPathR = min(max(fsimPathR, 0.0), fsimScaleR / fsimCosZen);
+                fsimPathM = min(max(fsimPathM, 0.0), fsimScaleM / fsimCosZen);
+
+                vec3 fsimTauR = fsimBetaR * fsimPathR;
+                vec3 fsimTauM = vec3(fsimAtmoBetaM * fsimPathM);
+                vec3 fsimTauT = max(fsimTauR + fsimTauM, vec3(1e-7));
+                vec3 fsimFex = exp(-fsimTauT);
+
+                float fsimCosTh = dot(fsimViewRay, fsimSunDir);
+                float fsimPhR = 0.0596831 * (1.0 + fsimCosTh * fsimCosTh);
+                float fsimGG = fsimG * fsimG;
+                float fsimDen = max(1.0 + fsimGG - 2.0 * fsimG * fsimCosTh, 1e-4);
+                float fsimPhM = 0.1193662 * (1.0 - fsimGG) * (1.0 + fsimCosTh * fsimCosTh) / ((2.0 + fsimGG) * fsimDen * sqrt(fsimDen));
+                float fsimMultiH = 0.85 * (1.0 - fsimCosZen);
+                vec3 fsimSkyT = mix(vec3(0.84, 1.06, 1.42), vec3(0.96, 0.99, 1.04), fsimAtmoOvercast);
+                vec3 fsimInScat = ((fsimTauR * (fsimPhR + fsimMultiH) + fsimTauM * fsimPhM) / fsimTauT * (fsimSunCol * 1.16)
+                                  + fsimAmbientCol * fsimSkyT * mix(1.08, 1.38, fsimAtmoOvercast)) * (vec3(1.0) - fsimFex);
+                color.rgb = color.rgb * fsimFex + fsimInScat;
             }
         }
     })";

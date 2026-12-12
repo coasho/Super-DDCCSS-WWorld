@@ -531,9 +531,10 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
             if (fe.state >= 2u) continue;
             ++trackDisplayCount;
             double eM = 0.0, nM = 0.0;
-            ecefDeltaToLocalEn(ownState_, fe.stateEcef, eM, nM);
+            const double fePos[3] = {fe.stateEcef[0], fe.stateEcef[2], fe.stateEcef[4]};
+            ecefDeltaToLocalEn(ownState_, fePos, eM, nM);
             const ImVec2 pt = projectRel(eM, nM);
-            const double varPos = std::max(0.0, fe.covarianceEcef[0] + fe.covarianceEcef[7] + fe.covarianceEcef[14]);
+            const double varPos = std::max(0.0, fe.covarianceEcef[0] + fe.covarianceEcef[14] + fe.covarianceEcef[28]);
             const float uncPx = std::clamp(static_cast<float>(std::sqrt(varPos) / scaleM) * radius, 4.5f * k, 22.0f * k);
             const ImU32 col = (fe.identityKnown == 1u && fe.standardIdentity == 2u) ? colour(74, 224, 168, 240)
                             : (fe.identityKnown == 1u && fe.standardIdentity == 3u) ? colour(255, 92, 82, 245)
@@ -891,9 +892,10 @@ void AvionicsMfdGui::drawInlineHsdBody(float fontScale) const {
             if (fe.state >= 2u) continue;
             ++trackDisplayCount;
             double eM = 0.0, nM = 0.0;
-            ecefDeltaToLocalEn(ownState_, fe.stateEcef, eM, nM);
+            const double fePos[3] = {fe.stateEcef[0], fe.stateEcef[2], fe.stateEcef[4]};
+            ecefDeltaToLocalEn(ownState_, fePos, eM, nM);
             const ImVec2 pt = projectRel(eM, nM);
-            const double varPos = std::max(0.0, fe.covarianceEcef[0] + fe.covarianceEcef[7] + fe.covarianceEcef[14]);
+            const double varPos = std::max(0.0, fe.covarianceEcef[0] + fe.covarianceEcef[14] + fe.covarianceEcef[28]);
             const float uncPx = std::clamp(static_cast<float>(std::sqrt(varPos) / scaleM) * radius, 4.5f * k, 22.0f * k);
             const ImU32 col = (fe.identityKnown == 1u && fe.standardIdentity == 2u) ? colour(74, 224, 168, 240)
                             : (fe.identityKnown == 1u && fe.standardIdentity == 3u) ? colour(255, 92, 82, 245)
@@ -1193,7 +1195,8 @@ void AvionicsMfdGui::drawInlineDatalinkC2Body(float fontScale) const {
             const auto& fe = ownFusion_->entities[i];
             if (fe.state >= 2u) continue;
             double eM = 0.0, nM = 0.0;
-            ecefDeltaToLocalEn(ownState_, fe.stateEcef, eM, nM);
+            const double fePos[3] = {fe.stateEcef[0], fe.stateEcef[2], fe.stateEcef[4]};
+            ecefDeltaToLocalEn(ownState_, fePos, eM, nM);
             maxDistM = std::max(maxDistM, std::hypot(eM, nM) * 1.15);
         }
     }
@@ -1240,9 +1243,10 @@ void AvionicsMfdGui::drawInlineDatalinkC2Body(float fontScale) const {
             const auto& fe = ownFusion_->entities[i];
             if (fe.state >= 2u) continue;
             double eM = 0.0, nM = 0.0;
-            ecefDeltaToLocalEn(ownState_, fe.stateEcef, eM, nM);
+            const double fePos[3] = {fe.stateEcef[0], fe.stateEcef[2], fe.stateEcef[4]};
+            ecefDeltaToLocalEn(ownState_, fePos, eM, nM);
             const ImVec2 pt = toScreen(eM, nM);
-            const double sigM = std::sqrt(std::max(0.0, fe.covarianceEcef[0] + fe.covarianceEcef[7] + fe.covarianceEcef[14]));
+            const double sigM = std::sqrt(std::max(0.0, fe.covarianceEcef[0] + fe.covarianceEcef[14] + fe.covarianceEcef[28]));
             const float sigPx = std::clamp(static_cast<float>((sigM / scaleM) * mapRad), 3.0f * k, 14.0f * k);
             const bool isHostile = (fe.identityKnown == 1u && fe.standardIdentity == 3u);
             const bool isFriendly = (fe.identityKnown == 1u && fe.standardIdentity == 2u);

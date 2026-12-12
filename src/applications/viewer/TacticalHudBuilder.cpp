@@ -321,7 +321,8 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildLabels(const Session
             for (std::uint32_t fi = 0; fi < fogFusion_->count; ++fi) {
                 const auto& fe = fogFusion_->entities[fi];
                 if (fe.state >= 2u) continue;
-                const vsg::dvec3 pos(fe.stateEcef[0], fe.stateEcef[1], fe.stateEcef[2]);
+                // FusionEntityWireV1::stateEcef[6] uses interleaved [x, vx, y, vy, z, vz] layout.
+                const vsg::dvec3 pos(fe.stateEcef[0], fe.stateEcef[2], fe.stateEcef[4]);
                 if (vsg::length2(pos) < 1e10 || nearEmitted(pos, 750.0)) continue;
                 ui::MonitorGui::Label l;
                 ui::MonitorGui::projectLabel(pos, viewMat, projMat, width, height, l);

@@ -240,7 +240,7 @@ void main() {
         bool isJammed = (burnFrac < 0.985);
         bool inBlindZone = isJammed && (rNorm > burnFrac);
         float rMeters = rNorm * max(scaleM, 100.0);
-        float apexFade = smoothstep(4.2, 9.5, rMeters);
+        float apexFade = mix(smoothstep(4.2, 9.5, rMeters), smoothstep(16.0, 46.0, rMeters), isTacview);
 
         float rangeKm = rMeters * 1e-3;
         // True-distance harmonic range rings (50 km major + 10 km minor + 5 km close) with smooth
@@ -695,7 +695,7 @@ void main() {
     // -------------------------------------------------------------------------
     if (style < 8.5) {
         float rMeters = rNorm * max(scaleM, 100.0);
-        float apexFade = smoothstep(4.2, 9.5, rMeters);
+        float apexFade = mix(smoothstep(4.2, 9.5, rMeters), smoothstep(16.0, 46.0, rMeters), isTacview);
         float vertProfile = 1.0 - pow(abs(uCoord), 2.2);
         float centerCore = exp(-abs(uCoord) * 4.5);
         float edgeHighlight = aaLine(1.0 - abs(uCoord), 1.25 * dpiScale);

@@ -169,17 +169,17 @@ Daylight daylightAt(const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, doubl
     d.ambientColour = mix(vsg::vec3(0.48f, 0.58f, 0.86f), mix(vsg::vec3(0.96f, 0.88f, 0.80f), vsg::vec3(1.0f, 1.0f, 1.0f), highSun),
                           civilTwilight);
 
-    // Under a cloud deck: Beer-Lambert direct solar attenuation + neutral overcast diffuse sky transfer.
+    // Under a cloud deck: Beer-Lambert direct solar attenuation + CIE Standard Overcast diffuse sky transfer.
     const float o = static_cast<float>(std::clamp(overcast, 0.0, 1.0));
     if (o > 0.0f) {
         const float sunTrans = std::max(0.0f, 1.0f - o);
         d.sun *= sunTrans;
-        d.sky *= 1.0f + 0.55f * o;
-        d.ambient *= 1.0f + 0.30f * o;
-        const vsg::vec3 overcastGrey = vsg::vec3(0.80f, 0.83f, 0.88f) * (0.85f + 0.15f * civilTwilight);
+        d.sky *= 1.0f + 0.85f * o;
+        d.ambient *= 1.0f + 0.55f * o;
+        const vsg::vec3 overcastGrey = vsg::vec3(0.84f, 0.87f, 0.92f) * (0.88f + 0.12f * civilTwilight);
         d.skyColour = mix(d.skyColour, overcastGrey, o);
         d.ambientColour = mix(d.ambientColour, overcastGrey, o * 0.65f);
-        d.ground *= 1.0f - 0.60f * o;
+        d.ground *= 1.0f - 0.52f * o;
     }
     return d;
 }
@@ -189,6 +189,14 @@ vsg::ref_ptr<vsg::Node> createSunLight(int dayOfYear, double utcHours) {
     auto ambientLight = vsg::AmbientLight::create();
     ambientLight->name = "ambient";
     group->addChild(ambientLight);
+    // Zero-luminance atmospheric telemetry carrier (`intensity = 1e-6f`, skipped by standard PBR/Phong
+    // energy terms) packing live (betaM m^-1, overcast 0..1, eyeAltKm) into lightData.values[2] so
+    // Earth terrain (`Scattering.cpp`) and aircraft (`AviationPbr.cpp`) share live weather & altitude.
+    auto atmoCarrier = vsg::AmbientLight::create();
+    atmoCarrier->name = "atmo";
+    atmoCarrier->color.set(4.0e-6f, 0.0f, 0.0f);
+    atmoCarrier->intensity = 1.0e-6f;
+    group->addChild(atmoCarrier);
     // the sun first: the haze (world/Scattering) takes its light from the first directional light
     auto sun = vsg::DirectionalLight::create();
     sun->name = "sun";
@@ -201,7 +209,7 @@ vsg::ref_ptr<vsg::Node> createSunLight(int dayOfYear, double utcHours) {
     group->addChild(sky);
     auto ground = vsg::DirectionalLight::create();
     ground->name = "ground";
-    ground->color.set(0.85f, 0.80f, 0.70f); // the ground's colour, more or less
+    ground->color.set(0.70f, 0.66f, 0.58f);
     group->addChild(ground);
     const vsg::dvec3 toSun = sunDirectionEcef(dayOfYear, utcHours);
     setDaylight(group, toSun, toSun); // (lit as under the sun until a place is given)
@@ -221,11 +229,19 @@ void utcOf(double unixSeconds, int& dayOfYear, double& utcHours) {
 }
 
 void setDaylight(vsg::Node* sunLight, const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, double overcast,
-                 double visibilityM) {
+                 double visibilityM, double eyeAltM, const vsg::vec3& groundColour) {
     auto* group = dynamic_cast<vsg::Group*>(sunLight);
     if (!group) return;
     const Daylight d = daylightAt(toSunEcef, upEcef, overcast, -1.0, visibilityM);
     const vsg::dvec3 up = vsg::normalize(upEcef);
+    double resolvedEyeAltM = eyeAltM;
+    if (!std::isfinite(resolvedEyeAltM) || resolvedEyeAltM < 0.0) {
+        const double upLen = vsg::length(upEcef);
+        resolvedEyeAltM = (upLen > 1.0e6) ? std::max(0.0, upLen - 6371008.8) : 0.0;
+    }
+    const float betaM = static_cast<float>(koschmiederBetaM(visibilityM));
+    const float ov = static_cast<float>(std::clamp(overcast, 0.0, 1.0));
+    const float eyeAltKm = static_cast<float>(std::clamp(resolvedEyeAltM * 1.0e-3, 0.0, 500.0));
     for (auto& child : group->children) {
         if (auto* light = dynamic_cast<vsg::DirectionalLight*>(child.get())) { // direction: the way the light travels
             if (light->name == "sun") {
@@ -238,11 +254,17 @@ void setDaylight(vsg::Node* sunLight, const vsg::dvec3& toSunEcef, const vsg::dv
                 light->intensity = d.sky;
             } else if (light->name == "ground") {
                 light->direction = up;
+                light->color = groundColour;
                 light->intensity = d.ground;
             }
         } else if (auto* ambient = dynamic_cast<vsg::AmbientLight*>(child.get())) {
-            ambient->color = d.ambientColour;
-            ambient->intensity = d.ambient;
+            if (ambient->name == "atmo") {
+                ambient->color.set(betaM, ov, eyeAltKm);
+                ambient->intensity = 1.0e-6f;
+            } else {
+                ambient->color = d.ambientColour;
+                ambient->intensity = d.ambient;
+            }
         }
     }
 }

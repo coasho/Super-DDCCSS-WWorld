@@ -453,9 +453,10 @@ void main() {
         float paveSeam = (1.0 - smoothstep(max(0.020, fw.y * 0.65), max(0.060, fw.y * 1.45), laneDistM)) * slabFade;
         float transDistM = min(fract((alongM + macroN * 0.55) / 9.0), 1.0 - fract((alongM + macroN * 0.55) / 9.0)) * 9.0;
         float tarCrack = (1.0 - smoothstep(max(0.016, fw.x * 0.60), max(0.048, fw.x * 1.35), transDistM)) * slabFade;
-        float groove = (0.5 + 0.5 * sin(alongM * 38.0)) * 0.045 * grooveFade;
-        surfCol = vec3(0.142, 0.145, 0.152) + laneTone + (macroN - 0.5) * 0.052 + (midN - 0.5) * 0.035 + (grain - 0.5) * 0.048 - groove;
-        surfCol = mix(surfCol, vec3(0.052, 0.053, 0.058), max(paveSeam * 0.55, tarCrack * 0.46));
+        float groove = (0.5 + 0.5 * sin(alongM * 38.0)) * 0.042 * grooveFade;
+        // Weathered grey aviation asphalt concrete (linear reflectance ~0.185, matching real aged runways like KSFO 28R)
+        surfCol = vec3(0.182, 0.186, 0.194) + laneTone + (macroN - 0.5) * 0.056 + (midN - 0.5) * 0.036 + (grain - 0.5) * 0.048 - groove;
+        surfCol = mix(surfCol, vec3(0.062, 0.064, 0.070), max(paveSeam * 0.55, tarCrack * 0.46));
         roughness = clamp(0.85 - 0.25 * max(paveSeam, tarCrack) + laneTone * 0.5, 0.52, 0.94);
     }
 

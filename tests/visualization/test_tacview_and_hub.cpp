@@ -5,6 +5,7 @@
 #include "visualization/scene/CarrierVisuals.h"
 #include "visualization/scene/Clouds.h"
 #include "visualization/scene/RunwayVisuals.h"
+#include "visualization/scene/Scattering.h"
 #include "visualization/scene/Sky.h"
 #include "visualization/scene/SkyDome.h"
 #include "visualization/scene/VehicleVisuals.h"
@@ -2178,4 +2179,67 @@ TEST_CASE("Pass 25 ICAO PAPI optical glide path, runway shaders, EMALS steam, oc
     CHECK(wilsonDryDesert == 0.0);
     CHECK(wilsonMidAlt < wilsonHumidSea * 0.5);
     CHECK(wilsonStrato == 0.0);
+}
+
+TEST_CASE("Pass 30 optical canopy PBR, unified live Koschmieder scattering, maritime bounce, and plume shaders",
+          "[render][pass30]") {
+    auto opts = vsg::Options::create();
+    auto compiler = vsg::ShaderCompiler::create();
+    REQUIRE(compiler);
+    REQUIRE(compiler->supported());
+
+    // 1. Sky::createSunLight + setDaylight pack live (betaM, overcast, eyeAltKm) into "atmo" carrier
+    //    and update maritime vs. land ground bounce color cleanly.
+    auto sunNode = world::createSunLight(172, 12.0);
+    REQUIRE(sunNode);
+    const vsg::dvec3 zenith(0.0, 0.0, 1.0);
+    const vsg::dvec3 sunDir = vsg::normalize(vsg::dvec3(0.4, 0.0, 0.9));
+    const vsg::vec3 seaBounce(0.28f, 0.46f, 0.62f);
+    world::setDaylight(sunNode.get(), sunDir, zenith, 0.65, 6000.0, 4200.0, seaBounce);
+
+    auto* grp = dynamic_cast<vsg::Group*>(sunNode.get());
+    REQUIRE(grp != nullptr);
+    vsg::AmbientLight* atmo = nullptr;
+    vsg::DirectionalLight* ground = nullptr;
+    for (auto& ch : grp->children) {
+        if (auto* a = dynamic_cast<vsg::AmbientLight*>(ch.get()); a && a->name == "atmo") atmo = a;
+        if (auto* d = dynamic_cast<vsg::DirectionalLight*>(ch.get()); d && d->name == "ground") ground = d;
+    }
+    REQUIRE(atmo != nullptr);
+    REQUIRE(ground != nullptr);
+    CHECK(atmo->intensity == Catch::Approx(1.0e-6f));
+    CHECK(atmo->color.r == Catch::Approx(static_cast<float>(world::koschmiederBetaM(6000.0))).epsilon(1e-3));
+    CHECK(atmo->color.g == Catch::Approx(0.65f).margin(1e-4f));
+    CHECK(atmo->color.b == Catch::Approx(4.2f).margin(1e-3f));
+    CHECK(ground->color.b > ground->color.r * 1.8f); // Maritime ocean bounce is cool blue-teal
+
+    // 2. Terrain Scattering & Aviation PBR shaders inject unified live atmosphere + optical canopy Fresnel
+    //    and compile cleanly to valid SPIR-V.
+    auto phongSet = vsg::createPhongShaderSet(opts);
+    REQUIRE(phongSet);
+    world::addAerialPerspective(*phongSet);
+    std::string phongFrag;
+    for (auto& st : phongSet->stages) {
+        if (st && st->module && st->stage == VK_SHADER_STAGE_FRAGMENT_BIT) phongFrag = st->module->source;
+    }
+    CHECK(phongFrag.find("fsimEyeAltM") != std::string::npos);
+    CHECK(phongFrag.find("fsimBetaM = clamp(fsimAtmo.r") != std::string::npos);
+    CHECK(compiler->compile(phongSet->stages));
+
+    auto pbrSet = vsg::createPhysicsBasedRenderingShaderSet(opts);
+    REQUIRE(pbrSet);
+    world::addAviationPbrEnvironment(*pbrSet);
+    std::string pbrFrag;
+    for (auto& st : pbrSet->stages) {
+        if (st && st->module && st->stage == VK_SHADER_STAGE_FRAGMENT_BIT) pbrFrag = st->module->source;
+    }
+    CHECK(pbrFrag.find("fsimIsGoldCanopy") != std::string::npos);
+    CHECK(pbrFrag.find("fsimAtmoBetaM") != std::string::npos);
+    CHECK(pbrFrag.find("fsimInScat") != std::string::npos);
+    CHECK(compiler->compile(pbrSet->stages));
+
+    // 3. Exhaust plumeExpose daylight shader (replaces isolated AgX desaturation blowout)
+    const std::string exhaustSrc(world::Exhaust::marchSource());
+    CHECK(exhaustSrc.find("plumeExpose") != std::string::npos);
+    CHECK(exhaustSrc.find("plumeAgx") == std::string::npos);
 }

@@ -119,11 +119,13 @@ TailhookGeomSpec resolveTailhookGeomSpec(const std::string& stem) {
     // Land-based fighters (su27s, f35a, rafale-C, j20a, f15c, f16c, f22a) NEVER mount an exposed carrier hook.
     TailhookGeomSpec s{};
     if (stem == "fa18c") {
-        // Measured fa18c.glb tail belly at x=-4.65, y=0 is z=+0.541 m -> trunnion seated +2.1 cm flush into keel.
-        s = {vsg::dvec3(-4.65, 0.0, 0.520), 2.55, 54.0, true};
+        // Measured fa18c.glb tail belly at x=-4.65, y=0 is z=+0.541 m -> trunnion seated +2.1 cm flush into keel;
+        // 2.15 m shank seats stowed hook point flush at aft nozzle exit (x=-6.80 m), 1:1 with CarrierDeckEffectConfig.
+        s = {vsg::dvec3(-4.65, 0.0, 0.520), 2.15, 56.0, true};
     } else if (stem == "ea18g") {
-        // Measured ea18g.glb tail belly at x=-4.65, y=0 is z=+0.884 m -> trunnion seated +1.9 cm flush into keel.
-        s = {vsg::dvec3(-4.65, 0.0, 0.865), 2.55, 54.0, true};
+        // Measured ea18g.glb tail belly at x=-4.65, y=0 is z=+0.884 m -> trunnion seated +1.9 cm flush into keel;
+        // 2.10 m shank seats stowed hook point flush at aft nozzle exit (x=-6.75 m), 1:1 with CarrierDeckEffectConfig.
+        s = {vsg::dvec3(-4.65, 0.0, 0.865), 2.10, 56.0, true};
     } else if (stem == "su33" || stem == "j15") {
         // Future navalized Flanker variants (distinct from land-based su27s).
         s = {vsg::dvec3(-5.50, 0.0, 0.070), 2.80, 55.0, true};
@@ -176,24 +178,24 @@ vsg::ref_ptr<vsg::MatrixTransform> buildArticulatedTailhookNode(
     hookMt->addChild(box(builder, vsg::vec3(0.0f, 0.48f, -0.02f), vsg::vec3(0.14f, 0.16f, 0.11f), darkSteel));
 
     // 2. Tapered forged steel shank with alternating black/white USN/PLAN hazard stripes
-    const float shankStart = 0.46f;
-    const float shankEnd = std::max(L - 0.26f, shankStart + 0.50f);
+    const float shankStart = 0.44f;
+    const float shankEnd = std::max(L - 0.22f, shankStart + 0.50f);
     constexpr int kBands = 8;
     const float bandLen = (shankEnd - shankStart) / static_cast<float>(kBands);
     for (int b = 0; b < kBands; ++b) {
         const float yMid = shankStart + (static_cast<float>(b) + 0.5f) * bandLen;
         const float frac = static_cast<float>(b) / static_cast<float>(kBands);
-        const float w = 0.085f - 0.022f * frac;
-        const float h = 0.095f - 0.024f * frac;
+        const float w = 0.072f - 0.020f * frac;
+        const float h = 0.078f - 0.022f * frac;
         const vsg::vec4& col = (b % 2 == 0) ? stripeWhite : stripeBlack;
         hookMt->addChild(box(builder, vsg::vec3(0.0f, yMid, 0.0f), vsg::vec3(w, bandLen * 1.02f, h), col));
     }
 
-    // 3. Forged gunmetal arresting hook head & J-throat shoe centered right at y = L
-    hookMt->addChild(box(builder, vsg::vec3(0.0f, L - 0.16f, 0.03f), vsg::vec3(0.075f, 0.28f, 0.10f), darkSteel));
+    // 3. Forged gunmetal arresting hook head & compact J-throat shoe centered right at y = L
+    hookMt->addChild(box(builder, vsg::vec3(0.0f, L - 0.13f, 0.02f), vsg::vec3(0.064f, 0.22f, 0.080f), darkSteel));
     // Downward curved throat & aft barb catching the cross-deck pendant
-    hookMt->addChild(box(builder, vsg::vec3(0.0f, L - 0.02f, 0.08f), vsg::vec3(0.085f, 0.10f, 0.17f), gunmetal));
-    hookMt->addChild(box(builder, vsg::vec3(0.0f, L - 0.10f, 0.14f), vsg::vec3(0.085f, 0.20f, 0.065f), gunmetal));
+    hookMt->addChild(box(builder, vsg::vec3(0.0f, L - 0.02f, 0.055f), vsg::vec3(0.070f, 0.085f, 0.115f), gunmetal));
+    hookMt->addChild(box(builder, vsg::vec3(0.0f, L - 0.085f, 0.095f), vsg::vec3(0.070f, 0.16f, 0.052f), gunmetal));
     return hookMt;
 }
 
@@ -3531,18 +3533,24 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                     const vsg::dmat4 parentLivePre = (joint.parentJoint >= 0 && static_cast<std::size_t>(joint.parentJoint) < j)
                                                          ? (liveInModel[static_cast<std::size_t>(joint.parentJoint)] * joint.preJoint)
                                                          : joint.preJoint;
-                    const double cmdAng = joint.gearRad * std::clamp(joint.opening, 0.0, 1.0);
+                    const double openFrac = std::clamp(joint.opening, 0.0, 1.0);
+                    // Real carrier uplock tucks the stowed hook ~2.5 deg upward into the aft keel recess
+                    // (0.0 -> -2.5 deg tucked, blending smoothly to exact physical angle as hook deploys).
+                    constexpr double kStowedUplockRad = -2.5 * (3.14159265358979323846 / 180.0);
+                    const double cmdAng = (openFrac < 0.06)
+                        ? (kStowedUplockRad * (1.0 - openFrac / 0.06) + joint.gearRad * openFrac)
+                        : (joint.gearRad * openFrac);
                     double clampedAng = cmdAng;
                     const TailhookGeomSpec hookSpec = slotModel ? resolveTailhookGeomSpec(slotModel->aircraftStem) : TailhookGeomSpec{};
-                    const double hookL = (hookSpec.lengthM > 0.2) ? hookSpec.lengthM : 2.50;
+                    const double hookL = (hookSpec.lengthM > 0.2) ? hookSpec.lengthM : 2.15;
                     // Analytical deck/runway anti-penetration clamp so the forged J-hook shoe rides flush
                     // ON TOP of the flight deck or runway (0.00 m through-deck clipping!)
-                    if (std::abs(cmdAng) > 1e-4 && ellipsoid_ && (carrierDeckQuery_ || groundQuery_)) {
+                    if (cmdAng > 1e-4 && ellipsoid_ && (carrierDeckQuery_ || groundQuery_)) {
                         const vsg::dmat4 hingeToEcef = m * parentLivePre * joint.rest;
                         auto evalShoeBottomClearance = [&](double angRad, double& outTipAlt, double& outSurfH) -> bool {
                             const vsg::dmat4 rot = vsg::rotate(angRad, vsg::dvec3(1.0, 0.0, 0.0));
-                            // Shoe bottom tip sits at local (0, hookL, 0.165) in buildArticulatedTailhookNode frame
-                            const vsg::dvec3 shoeEcef = hingeToEcef * (rot * vsg::dvec3(0.0, hookL, 0.165));
+                            // Shoe bottom tip sits at local (0, hookL, 0.12) in buildArticulatedTailhookNode frame
+                            const vsg::dvec3 shoeEcef = hingeToEcef * (rot * vsg::dvec3(0.0, hookL, 0.12));
                             const vsg::dvec3 lla = ellipsoid_->convertECEFToLatLongAltitude(shoeEcef);
                             const double latR = vsg::radians(lla.x);
                             const double lonR = vsg::radians(lla.y);

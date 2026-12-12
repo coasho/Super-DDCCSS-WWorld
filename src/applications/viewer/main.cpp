@@ -2088,25 +2088,35 @@ int main(int argc, char** argv) {
 
     world::Clouds clouds(viewer.options(), *cloudFiles, earthClouds, seaMap, viewer.coarseShading());
     std::optional<world::Clouds::Weather> ownSky;
-    auto applyWeatherPreset = [&](const std::string& preset) {
+    // `lockOverride == true` ONLY for explicit CLI `--clouds <preset>` or static/replay manual overrides;
+    // normal scenario startup seeds initial visuals WITHOUT blocking live simulation EnvironmentState updates!
+    auto applyWeatherPreset = [&](const std::string& preset, bool lockOverride = false) {
         if (preset.empty() || preset == "world") {
             ownSky.reset();
             return;
         }
         world::Clouds::Weather w;
-        if (preset == "clear") { w.visibilityM = 50000.0; ownSky = w; }
-        else if (preset == "few") { w.cover = 0.2; w.baseM = 1500.0; w.visibilityM = 50000.0; ownSky = w; }
-        else if (preset == "scattered") { w.cover = 0.4; w.baseM = 1500.0; w.visibilityM = 45000.0; ownSky = w; }
-        else if (preset == "broken") { w.cover = 0.7; w.baseM = 1200.0; w.visibilityM = 30000.0; ownSky = w; }
-        else if (preset == "overcast") { w.cover = 0.95; w.baseM = 900.0; w.visibilityM = 18000.0; ownSky = w; }
-        else if (preset == "rain") { w.cover = 1.0; w.baseM = 600.0; w.precipitation = 0.8; w.visibilityM = 6000.0; ownSky = w; }
-        else if (preset != "off") LOG_WARN("app") << "--clouds " << preset << ": not a sky; the world's weather instead";
-        if (ownSky) clouds.setWeather(*ownSky);
+        bool known = true;
+        if (preset == "clear") { w.visibilityM = 50000.0; }
+        else if (preset == "few") { w.cover = 0.2; w.baseM = 1500.0; w.visibilityM = 50000.0; }
+        else if (preset == "scattered") { w.cover = 0.4; w.baseM = 1500.0; w.visibilityM = 45000.0; }
+        else if (preset == "broken") { w.cover = 0.7; w.baseM = 1200.0; w.visibilityM = 30000.0; }
+        else if (preset == "overcast") { w.cover = 0.95; w.baseM = 900.0; w.visibilityM = 18000.0; }
+        else if (preset == "rain") { w.cover = 1.0; w.baseM = 600.0; w.precipitation = 0.8; w.visibilityM = 6000.0; }
+        else {
+            known = false;
+            if (preset != "off") LOG_WARN("app") << "--clouds " << preset << ": not a sky; the world's weather instead";
+        }
+        if (known) {
+            clouds.setWeather(w);
+            if (lockOverride) ownSky = w;
+            else ownSky.reset();
+        }
     };
     const std::string initialWeather = opt.cloudsSet ? opt.clouds
                                      : !initialScenarioWeather.empty() ? initialScenarioWeather
                                      : activeDefaultWeather;
-    applyWeatherPreset(initialWeather);
+    applyWeatherPreset(initialWeather, opt.cloudsSet);
     if (opt.seaWindMs >= 0.0) clouds.setSeaWind(opt.seaWindMs);
     else if (!initialScenarioPath.empty() || !initialPythonScenarioId.empty()) clouds.setSeaWind(seaWindMsForSeaState(activeSeaState));
     addBackdrop(clouds.under());
@@ -2714,6 +2724,16 @@ int main(int argc, char** argv) {
             w.windMs = std::isfinite(env.windSpeedMs) ? env.windSpeedMs : 0.0;
             w.visibilityM = (std::isfinite(env.visibilityM) && env.visibilityM > 50.0) ? env.visibilityM : 50000.0;
             clouds.setWeather(w);
+            // Synchronize top-bar HUD weather chip directly with live simulation EnvironmentState
+            // so dynamic scenario weather (e.g. wet/rainy KSFO rollout) never disagrees with HUD labels.
+            const ui::WeatherPreset livePreset =
+                (w.precipitation >= 0.25) ? ui::WeatherPreset::Rain :
+                (w.cover >= 0.85)         ? ui::WeatherPreset::Overcast :
+                (w.cover >= 0.55)         ? ui::WeatherPreset::Broken :
+                (w.cover >= 0.30)         ? ui::WeatherPreset::Scattered :
+                (w.cover >= 0.08)         ? ui::WeatherPreset::Few :
+                                            ui::WeatherPreset::Clear;
+            controls->weatherPreset.store(static_cast<int>(livePreset), std::memory_order_relaxed);
         }
         {
             world::Airflow::Air a;
@@ -3173,7 +3193,7 @@ int main(int argc, char** argv) {
             const std::string effWx = (savedWeatherPreset >= 0)
                 ? std::string(ui::weatherPresetCode(savedWeatherPreset))
                 : activeDefaultWeather;
-            applyWeatherPreset(effWx);
+            applyWeatherPreset(effWx, opt.cloudsSet);
             controls->weatherPreset.store(savedWeatherPreset, std::memory_order_relaxed);
             activeSeaState = std::clamp(savedSeaState, 0, 6);
             controls->seaState.store(activeSeaState, std::memory_order_relaxed);
@@ -3214,7 +3234,7 @@ int main(int argc, char** argv) {
             controls->viewMode.store(targetViewMode, std::memory_order_relaxed);
 
             applySolarImmediately(pyMeta.localSolarHour, activeOriginLonDeg);
-            applyWeatherPreset(activeDefaultWeather);
+            applyWeatherPreset(activeDefaultWeather, opt.cloudsSet);
             controls->weatherPreset.store(ui::weatherPresetFromCode(activeDefaultWeather), std::memory_order_relaxed);
 
             activeSeaState = std::clamp(pyMeta.seaState, 0, 6);
@@ -3353,7 +3373,7 @@ int main(int argc, char** argv) {
         applySolarImmediately(parentMeta.localSolarHour, activeOriginLonDeg);
 
         activeDefaultWeather = !parentMeta.weather.empty() ? parentMeta.weather : "few";
-        applyWeatherPreset(activeDefaultWeather);
+        applyWeatherPreset(activeDefaultWeather, opt.cloudsSet);
         controls->weatherPreset.store(ui::weatherPresetFromCode(activeDefaultWeather), std::memory_order_relaxed);
         activeSeaState = std::clamp(parentMeta.seaState, 0, 6);
         controls->seaState.store(activeSeaState, std::memory_order_relaxed);
@@ -4223,7 +4243,7 @@ int main(int argc, char** argv) {
         if (controls->weatherChanged.exchange(false, std::memory_order_relaxed)) {
             const int wp = controls->weatherPreset.load(std::memory_order_relaxed);
             const std::string wxCode = (wp < 0) ? activeDefaultWeather : std::string(ui::weatherPresetCode(wp));
-            applyWeatherPreset(wxCode);
+            applyWeatherPreset(wxCode, isReplay || !liveRunner.isRunning());
             if (!isReplay && liveRunner.isRunning()) {
                 (void)liveRunner.sendControlJson(
                     std::string(R"({"cmd":"set_environment","weather":")") + jsonEscapeString(wxCode) + R"("})");
@@ -4438,7 +4458,7 @@ int main(int argc, char** argv) {
             }
             case app::ViewerCommandKind::SetEnvironment: {
                 if (!cmd.weather.empty()) {
-                    applyWeatherPreset(cmd.weather);
+                    applyWeatherPreset(cmd.weather, isReplay || !liveRunner.isRunning());
                     controls->weatherPreset.store(ui::weatherPresetFromCode(cmd.weather), std::memory_order_relaxed);
                 }
                 if (cmd.seaState >= 0 && cmd.seaState <= 6) {
@@ -5168,7 +5188,19 @@ int main(int argc, char** argv) {
             ? lastEnvState.windDirectionDeg : clouds.weather().windFromDeg;
         sky.setWeather(liveVisM, overcast);
         sky.update(viewer.lookAt()->eye);
-        if (sunLight) world::setDaylight(sunLight, sunDir, viewer.lookAt()->center, overcast, liveVisM);
+        if (sunLight) {
+            const double eyeAltM = std::max(0.0, ellipsoid->convertECEFToLatLongAltitude(viewer.lookAt()->eye).z);
+            // Physical maritime ocean vs. land ground-bounce tint: open sea reflects cool marine blue-teal
+            // onto aircraft bellies rather than warm desert tan (smooth transition across coastal elevation 0..8 m).
+            const bool seaActive = (!effView.showGrid || !frameCarriers.empty());
+            const float seaMix = seaActive
+                ? static_cast<float>(1.0 - std::clamp((groundM - 0.5) / 7.5, 0.0, 1.0))
+                : 0.0f;
+            const vsg::vec3 landBounce(0.66f, 0.63f, 0.56f);
+            const vsg::vec3 seaBounce(0.28f, 0.46f, 0.62f);
+            const vsg::vec3 groundCol = landBounce * (1.0f - seaMix) + seaBounce * seaMix;
+            world::setDaylight(sunLight, sunDir, viewer.lookAt()->center, overcast, liveVisM, eyeAltM, groundCol);
+        }
         atmosphere->update(viewer.lookAt()->eye);
 
         // 8. Volumetric VFX, Debris, GPU Particles, Wing Vapour & 3-D Tactical Overlays

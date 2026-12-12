@@ -559,7 +559,7 @@ void RunwayVisuals::update(const vsg::dvec3& focusEcef, const vsg::dvec3& eyeEce
     frameUbo_->set(2, vsg::vec4(static_cast<float>(up.x), static_cast<float>(up.y),
                                 static_cast<float>(up.z), 1.0f));
     frameUbo_->set(3, vsg::vec4(sunCol.x, sunCol.y, sunCol.z,
-                                dl.sky + dl.ambient * 0.45f));
+                                dl.sky * 1.15f + dl.ambient * 0.72f));
     frameUbo_->set(4, vsg::vec4(betaM, precip, static_cast<float>(eyeAltM), static_cast<float>(rwyAltM)));
     frameUbo_->dirty();
 }
